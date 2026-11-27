@@ -66,6 +66,21 @@ function groupAssignments(rows: AssignmentRow[]): Assignment[] {
   return [...assignments.values()];
 }
 
+export async function issueOracleIdentity(
+  connection: Connection,
+  identities: string,
+  userId: string,
+  provider: string,
+) {
+  const raw = token();
+  await connection.execute(
+    `INSERT INTO ${identities} (ID,USER_ID,PROVIDER,TOKEN_HASH,EXPIRES_AT)
+     VALUES (:id,:userId,:provider,:tokenHash,SYSTIMESTAMP + INTERVAL '1' HOUR)`,
+    { id: randomUUID(), userId, provider, tokenHash: hash(raw) },
+  );
+  return raw;
+}
+
 export function createOracleAuthRepository(pool: OraclePool): AuthRepository {
   const users = oracleTable(pool, "STL_USERS");
   const sessions = oracleTable(pool, "STL_SESSIONS");
@@ -365,16 +380,9 @@ export function createOracleAuthRepository(pool: OraclePool): AuthRepository {
       });
     },
     notify,
-    async issueIdentity(userId, provider) {
-      const raw = token();
-      await pool.transaction(async (connection) => {
-        await connection.execute(
-          `INSERT INTO ${identities} (ID,USER_ID,PROVIDER,TOKEN_HASH,EXPIRES_AT)
-           VALUES (:id,:userId,:provider,:tokenHash,SYSTIMESTAMP + INTERVAL '1' HOUR)`,
-          { id: randomUUID(), userId, provider, tokenHash: hash(raw) },
-        );
-      });
-      return raw;
-    },
+    issueIdentity: (userId, provider) =>
+      pool.transaction((connection) =>
+        issueOracleIdentity(connection, identities, userId, provider),
+      ),
   };
 }

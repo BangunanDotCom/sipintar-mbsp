@@ -6,7 +6,7 @@ import {
 } from "./synthetic-letter-pdf.js";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { origin, safeUser } from "./core.js";
+import { safeUser } from "./core.js";
 import { authorize, fail } from "./auth.js";
 import { postgresAuth } from "./auth-repository.js";
 import { postgresAdmin } from "./admin-repository.js";
@@ -30,7 +30,7 @@ export async function routes(
   auth = postgresAuth,
   trainingSandbox = () => Boolean(syntheticPortalDatabase()),
 ) {
-  const { audit, notify, issueIdentity } = auth;
+  const { audit } = auth;
   const allow = (req: Parameters<typeof authorize>[0], action: string) =>
     authorize(req, action, auth);
   app.get("/api/admin/users", async (req) => {
@@ -79,15 +79,7 @@ export async function routes(
         endsAt: endsAt ? new Date(endsAt) : null,
         authorizedBy: s.userId,
       },
-      { actorId: s.userId, activeRole: s.activeRole, action: "OFFICER_INVITE" },
-    );
-    const token = await issueIdentity(u.id, "OFFICER_INVITE");
-    await notify(
-      u.id,
-      "INVITATION",
-      "Jemputan pegawai STAYLink",
-      "Sila aktifkan akaun dan daftar MFA.",
-      `${origin}/aktifkan?type=OFFICER_INVITE&token=${token}`,
+      s,
     );
     reply.code(201);
     return safeUser(u);
@@ -103,21 +95,7 @@ export async function routes(
         reason: z.string().min(5).max(500),
       })
       .parse(req.body);
-    await repository.status(target, b.status);
-    await audit(
-      s.userId,
-      s.activeRole,
-      "ACCOUNT_STATUS_CHANGED",
-      target,
-      "SUCCESS",
-      { reason: b.reason },
-    );
-    await notify(
-      target,
-      "SECURITY",
-      "Status akaun berubah",
-      `${b.status}: ${b.reason}`,
-    );
+    await repository.status(target, b.status, b.reason, s);
     return { ok: true };
   });
   app.post("/api/admin/users/:id/mfa-reset", async (req) => {
@@ -127,16 +105,7 @@ export async function routes(
       .object({ reason: z.string().min(10).max(500) })
       .parse(req.body);
     if (target === s.userId) fail(403, "Pemulihan memerlukan pentadbir lain.");
-    await repository.resetMfa(target);
-    await audit(s.userId, s.activeRole, "MFA_ADMIN_RESET", target, "SUCCESS", {
-      reason,
-    });
-    await notify(
-      target,
-      "SECURITY",
-      "MFA ditetapkan semula",
-      "Daftar faktor MFA baharu pada login seterusnya.",
-    );
+    await repository.resetMfa(target, reason, s);
     return { ok: true };
   });
   app.post("/api/admin/users/:id/roles", async (req) => {
@@ -153,17 +122,13 @@ export async function routes(
         endsAt: z.iso.datetime().optional(),
       })
       .parse(req.body);
-    const u = await repository.officer(userId);
-    if (
-      u.kind !== "OFFICER" ||
-      ["PEMOHON", "WAKIL_SYARIKAT"].includes(b.roleId)
-    )
+    if (["PEMOHON", "WAKIL_SYARIKAT"].includes(b.roleId))
       fail(400, "Pelantikan pegawai sahaja.");
     if (b.endsAt && new Date(b.endsAt) <= new Date(b.startsAt))
       fail(400, "Julat tarikh tidak sah.");
     if (!(await repository.departmentExists(b.departmentId)))
       fail(400, "Jabatan tidak sah.");
-    const a = await repository.assignRole(
+    return repository.assignRole(
       userId,
       {
         ...b,
@@ -172,32 +137,17 @@ export async function routes(
         endsAt: b.endsAt ? new Date(b.endsAt) : null,
         authorizedBy: s.userId,
       },
-      s.userId,
-      s.activeRole,
+      s,
       trainingSandbox() &&
         process.env.STAYLINK_SYNTHETIC_APPOINTMENT_CONFLICTS === "true",
     );
-    await notify(
-      userId,
-      "ROLE",
-      "Pelantikan peranan",
-      `Peranan ${b.roleId} ditambah.`,
-    );
-    return a;
   });
   app.delete("/api/admin/appointments/:id", async (req) => {
     const s = await allow(req, "roles.manage");
     const a = await repository.appointment(id(req));
     if (a.userId === s.userId)
       fail(403, "Perubahan pelantikan sendiri tidak dibenarkan.");
-    if (!(await repository.revoke(a.id, a.userId, s.userId, s.activeRole)))
-      return { ok: true };
-    await notify(
-      a.userId,
-      "ROLE",
-      "Pelantikan ditamatkan",
-      `Peranan ${a.roleId} ditamatkan.`,
-    );
+    await repository.revoke(a, s);
     return { ok: true };
   });
   app.get("/api/areas", async (req) => {
@@ -237,9 +187,7 @@ export async function routes(
     const districts = scopedDistricts(s);
     if (districts && !districts.includes(b.districtId))
       fail(403, "Di luar skop daerah.");
-    const a = await repository.newArea(b);
-    await audit(s.userId, s.activeRole, "AREA_CREATED", a.id);
-    return a;
+    return repository.newArea(b, s);
   });
   app.post("/api/areas/assign", async (req) => {
     const s = await allow(req, "areas.assign");
@@ -254,19 +202,7 @@ export async function routes(
     const districts = scopedDistricts(s);
     if (districts && !districts.includes(area.districtId))
       fail(403, "Di luar kawasan kuasa.");
-    if (!(await repository.activePic(b.userId, area.districtId)))
-      fail(400, "PIC tidak mempunyai pelantikan aktif bagi daerah ini.");
-    const record = await repository.replaceArea(
-      { ...b, assignedBy: s.userId },
-      s.activeRole,
-    );
-    await notify(
-      b.userId,
-      "AREA_ASSIGNMENT",
-      "Pelantikan kawasan",
-      `Anda ditugaskan ke ${area.name}. Sebab: ${b.reason}`,
-    );
-    return record;
+    return repository.replaceArea(b, area.districtId, s);
   });
   app.get("/api/areas/:id/resolve", async (req) => {
     const s = await allow(req, "areas.read");
@@ -294,14 +230,7 @@ export async function routes(
         content: z.string().min(5).max(50000),
       })
       .parse(req.body);
-    const t = await repository.createTemplate(
-      b.name,
-      b.category,
-      b.content,
-      s.userId,
-    );
-    await audit(s.userId, s.activeRole, "TEMPLATE_CREATED", t.id);
-    return t;
+    return repository.createTemplate(b.name, b.category, b.content, s);
   });
   app.post("/api/templates/:id/versions", async (req) => {
     const s = await allow(req, "templates.write");
@@ -309,13 +238,7 @@ export async function routes(
     const { content } = z
       .object({ content: z.string().min(5).max(50000) })
       .parse(req.body);
-    const t = await repository.newTemplateVersion(
-      templateId,
-      content,
-      s.userId,
-    );
-    await audit(s.userId, s.activeRole, "TEMPLATE_VERSION_CREATED", t.id);
-    return t;
+    return repository.newTemplateVersion(templateId, content, s);
   });
   app.get("/api/template-versions/:id/preview", async (req, reply) => {
     reply.header("Cache-Control", "private, no-store");
@@ -357,7 +280,7 @@ export async function routes(
   app.post("/api/template-versions/:id/activate", async (req) => {
     const s = await allow(req, "templates.write");
     const versionId = id(req);
-    await repository.activateTemplate(versionId, s.userId, s.activeRole);
+    await repository.activateTemplate(versionId, s);
     return { ok: true };
   });
 }

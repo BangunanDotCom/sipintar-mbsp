@@ -49,12 +49,11 @@ export async function managementRoutes(
         400,
         `Had ${category} mesti nombor bulat 1 hingga ${UPLOAD_CATEGORIES[category].ceilingMiB} MiB.`,
       );
-    await repository.changeConfiguration({
-      ...b,
-      key: `${scope}.${b.key}`,
-      userId: s.userId,
-      activeRole: s.activeRole,
-    });
+    await repository.changeConfiguration(
+      { ...b, key: `${scope}.${b.key}` },
+      scope,
+      s,
+    );
     return { ok: true };
   });
 
