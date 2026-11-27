@@ -1,10 +1,12 @@
-import type { Prisma, SyntheticSubmission } from "@prisma/client";
+import type { SyntheticSubmission } from "@prisma/client";
 import {
   completionEvent,
   type CompletionRole,
 } from "../../../packages/shared/src/synthetic-completion-contract.js";
 import { db } from "./core.js";
 import type { AuditEntry } from "./oracle/audit.js";
+import { postgresCompletionHistory } from "./postgres-completion-history.js";
+import type { CompletionHistory } from "./synthetic-completion-journal.js";
 import { authorizedDraft } from "./premise-floors.js";
 import {
   postgresSyntheticReviewTransaction,
@@ -16,14 +18,8 @@ import {
   type ObservedPortalSession,
 } from "./synthetic-portal-session.js";
 
-export interface CompletionTransaction extends SyntheticReviewTransaction {
-  events(id: string): Promise<
-    {
-      actorId: string | null;
-      activeRole: string | null;
-      metadata: Prisma.JsonValue;
-    }[]
-  >;
+export interface CompletionTransaction
+  extends SyntheticReviewTransaction, CompletionHistory {
   appendCompletion(entry: AuditEntry): Promise<void>;
   lockActor(
     operator: ObservedPortalSession,
@@ -63,17 +59,7 @@ export const postgresCompletion: CompletionRepository = {
         return operation({
           ...review,
           appendCompletion: review.audit,
-          async events(id) {
-            return tx.auditLog.findMany({
-              where: {
-                target: id,
-                action: completionEvent,
-                outcome: "SUCCESS",
-              },
-              select: { actorId: true, activeRole: true, metadata: true },
-              take: 501,
-            });
-          },
+          ...postgresCompletionHistory(tx),
           lockActor: (operator, role, district) =>
             lockSyntheticPortalSession(tx, operator, role, district),
           lockApplicant: (operator) =>

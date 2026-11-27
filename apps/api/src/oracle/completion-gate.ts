@@ -1,5 +1,6 @@
 import type { Connection } from "oracledb";
 import { completionEvent } from "../../../../packages/shared/src/synthetic-completion-contract.js";
+import { trainingStaffingEnabled } from "../training-staffing.js";
 import { fail } from "../auth.js";
 import type { OraclePool } from "./pool.js";
 import { oracleTable, queryRows } from "./query.js";
@@ -10,12 +11,11 @@ export const oracleCompletionEnabled = (env = process.env) =>
   env.STAYLINK_SYNTHETIC_COMPLETION === "true" &&
   env.STAYLINK_DEMO_HOST !== "true";
 
-export async function assertOracleCompletionMigration(
-  pool: OraclePool,
-  reminders = false,
-) {
+export async function assertOracleCompletionMigration(pool: OraclePool) {
   const history = oracleTable(pool, "STL_SCHEMA_MIGRATIONS");
-  const version = reminders ? "007-reminder-kind-width" : "004-core-journals";
+  const version = trainingStaffingEnabled("oracle")
+    ? "009-training-staffing"
+    : "008-completion-replay-segments";
   await pool.use(async (connection) => {
     const [row] = await queryRows(
       connection,

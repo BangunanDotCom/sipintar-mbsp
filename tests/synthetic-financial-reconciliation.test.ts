@@ -28,7 +28,7 @@ it.each([
         Object.assign(new Error("unique"), { code: "ORA-00001" }),
       );
     const tx = {
-      events: async () => [],
+      history: async function* () {},
       ledgerEvents: async () => [
         {
           action: "SYNTHETIC_PORTAL_INVOICE_ISSUED",

@@ -184,6 +184,8 @@ export async function migrateOracle(connection: Connection, apply: boolean) {
   const caseAudit = await loadMigration("005-audit-case-lookup");
   const caseReminders = await loadMigration("006-training-case-reminders");
   const reminderWidth = await loadMigration("007-reminder-kind-width");
+  const replaySegments = await loadMigration("008-completion-replay-segments");
+  const staffing = await loadMigration("009-training-staffing");
   const migrations = [
     baseline,
     completion,
@@ -192,12 +194,21 @@ export async function migrateOracle(connection: Connection, apply: boolean) {
     caseAudit,
     caseReminders,
     reminderWidth,
+    replaySegments,
+    staffing,
   ];
   const inventoryThrough = (count: number) => {
     const expected = new Set(
       migrations.slice(0, count).flatMap(({ expected }) => [...expected]),
     );
     if (count >= 6) expected.delete("CONSTRAINT:STL_CK_TR_KIND");
+    if (count >= 9)
+      for (const constraint of [
+        "STL_NN_TR_DRAFT",
+        "STL_NN_TR_VERSION",
+        "STL_CK_TR_CASE_KIND",
+      ])
+        expected.delete(`CONSTRAINT:${constraint}`);
     return expected;
   };
   const existing = await namespace(connection);
@@ -219,7 +230,7 @@ export async function migrateOracle(connection: Connection, apply: boolean) {
       CHECKSUM: string;
       STATE: string;
     }>(
-      "SELECT VERSION,CHECKSUM,STATE FROM STL_SCHEMA_MIGRATIONS ORDER BY VERSION FETCH FIRST 8 ROWS ONLY",
+      "SELECT VERSION,CHECKSUM,STATE FROM STL_SCHEMA_MIGRATIONS ORDER BY VERSION FETCH FIRST 10 ROWS ONLY",
       {},
       { outFormat: oracledb.OUT_FORMAT_OBJECT },
     ));

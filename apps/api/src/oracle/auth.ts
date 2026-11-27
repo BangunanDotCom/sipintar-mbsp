@@ -197,6 +197,7 @@ export function createOracleAuthRepository(pool: OraclePool): AuthRepository {
           `SELECT A.ID AS "id", A.USER_ID AS "userId", A.ROLE_ID AS "roleId",
           A.DEPARTMENT_ID AS "departmentId", A.DISTRICT_ID AS "districtId",
           A.STARTS_AT AS "startsAt", A.ENDS_AT AS "endsAt", A.STATUS AS "status",
+          A.APPOINTMENT_KIND AS "appointmentKind",
           A.AUTHORIZED_BY AS "authorizedBy", A.REFERENCE AS "reference", A.CREATED_AT AS "createdAt",
           R.LABEL AS "roleLabel", P.ID AS "permissionId", P.ACTION AS "permissionAction"
          FROM ${assignments} A JOIN ${roles} R ON R.ID=A.ROLE_ID

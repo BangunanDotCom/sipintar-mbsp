@@ -28,7 +28,7 @@ type Eligibility = Pick<
   | "requireSnapshotAuthority"
   | "reviewEvents"
   | "ledgerEvents"
-  | "events"
+  | "history"
   | "databaseNow"
 >;
 const base = z.strictObject({ submissionId: z.uuid() });

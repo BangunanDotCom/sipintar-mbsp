@@ -1730,7 +1730,7 @@ for (const { name, enabled } of variants) {
                 const candidate = randomUUID();
                 const crossCase = {
                   ...tx,
-                  events: async () => [],
+                  history: async function* () {},
                   ledgerEvents: async () => [
                     {
                       ...source,

@@ -3,6 +3,7 @@ import {
   syntheticRetentionDays,
   syntheticRetentionReview,
 } from "./synthetic-record-overlay.js";
+import { postgresCompletionHistory } from "./postgres-completion-history.js";
 import { stateFor } from "./synthetic-completion-journal.js";
 import { completionEvent } from "../../../packages/shared/src/synthetic-completion-contract.js";
 import {
@@ -155,7 +156,7 @@ export async function retentionPage(
     | "lockOfficer"
     | "reviewEvents"
   >,
-  events: Parameters<typeof stateFor>[0]["events"],
+  journal: Parameters<typeof stateFor>[0],
   rows: AsyncIterable<ArchiveRow>,
   officer: Awaited<ReturnType<typeof syntheticReviewOfficer>>,
   page: number,
@@ -176,7 +177,7 @@ export async function retentionPage(
       const scopes = units.flatMap(({ id, floorIds }) =>
         floorIds.map((floorId) => ({ unitId: id, floorId })),
       );
-      if (!(await stateFor({ events }, row.id, scopes)).closed)
+      if (!(await stateFor(journal, row.id, scopes)).closed)
         fail(409, "Penutupan arkib latihan tidak konsisten.");
       const overlay = await syntheticRecordOverlay(tx, row.id);
       const assessment = syntheticRetentionReview(
@@ -382,16 +383,7 @@ export async function syntheticAnalyticsRoutes(
             }
             return retentionPage(
               postgresSyntheticReviewTransaction(tx),
-              (id) =>
-                tx.auditLog.findMany({
-                  where: {
-                    target: id,
-                    outcome: "SUCCESS",
-                    action: completionEvent,
-                  },
-                  select: { actorId: true, activeRole: true, metadata: true },
-                  take: 501,
-                }),
+              postgresCompletionHistory(tx),
               batches(),
               officer,
               page,

@@ -86,7 +86,7 @@ export function createOracleRepositories(
           : null;
       const reminders = oracleTrainingRemindersEnabled();
       if (config || reminders)
-        await assertOracleCompletionMigration(pool, reminders);
+        await assertOracleCompletionMigration(pool);
       await registerSyntheticPortal(
         app,
         owner,

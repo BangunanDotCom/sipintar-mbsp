@@ -1,0 +1,6 @@
+[
+  {"type": "CONSTRAINT", "name": "STL_NN_APPT_KIND"},
+  {"type": "CONSTRAINT", "name": "STL_CK_APPT_KIND"},
+  {"type": "CONSTRAINT", "name": "STL_CK_TR_STAFF_KIND"},
+  {"type": "CONSTRAINT", "name": "STL_CK_TR_SUBJECT"}
+]

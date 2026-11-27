@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { CompletionState } from "../../../packages/shared/src/synthetic-completion.js";
 import { isCurrent } from "../../../packages/shared/src/index.js";
 import { completionSandbox } from "./synthetic-completion-gate.js";
-import { completionEvent } from "../../../packages/shared/src/synthetic-completion-contract.js";
+import { postgresCompletionHistory } from "./postgres-completion-history.js";
 import { stateFor } from "./synthetic-completion-journal.js";
 import { requireSyntheticSnapshotAuthority } from "./synthetic-submissions.js";
 
@@ -116,7 +116,8 @@ export async function eligibleTechnicalRecipient(
   tx: Tx,
   row: TrainingReminderOutbox,
 ) {
-  if (!completionSandbox()) return null;
+  if (!completionSandbox() || row.draftId === null || row.draftVersion === null)
+    return null;
   const parsed = technicalReminderContext.safeParse(row.context);
   if (!parsed.success) return null;
   const { submissionId, referralVersion, district, role } = parsed.data;
@@ -180,14 +181,7 @@ export async function eligibleTechnicalRecipient(
       floorIds.map((floorId) => ({ unitId: id, floorId })),
     );
     const state = await stateFor(
-      {
-        events: (id) =>
-          tx.auditLog.findMany({
-            where: { target: id, action: completionEvent, outcome: "SUCCESS" },
-            select: { actorId: true, activeRole: true, metadata: true },
-            take: 501,
-          }),
-      },
+      postgresCompletionHistory(tx),
       submissionId,
       scopes,
     );

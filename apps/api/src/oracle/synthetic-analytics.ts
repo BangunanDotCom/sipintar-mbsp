@@ -175,7 +175,7 @@ export function createOracleSyntheticAnalytics(
         }
         return retentionPage(
           tx,
-          (id) => journal.events(connection, id),
+          journal.onConnection(connection),
           candidates(),
           officer,
           page,
