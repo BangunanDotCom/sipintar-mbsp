@@ -80,6 +80,7 @@ for (const { name, enabled } of variants) {
             await prepareOracleLab({
               ...ownerEnv,
               ORACLE_LAB_ENABLE_AUTH: "true",
+              ORACLE_LAB_ENABLE_ADMIN: "true",
               ORACLE_LAB_ENABLE_APPLICANTS: "true",
               ORACLE_LAB_ENABLE_DRAFTS: "true",
               ORACLE_LAB_ENABLE_SUBMISSIONS: "true",
