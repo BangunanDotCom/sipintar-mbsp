@@ -52,10 +52,15 @@ export function oracleDelegationEvidence(pool: OraclePool) {
       : null;
   }
 
-  async function bytes(connection: Connection, doc: DelegationMetadata) {
-    if (!cleanDelegation(doc, new Date())) fail(404, "Dokumen tidak ditemui.");
+  async function bytes(
+    connection: Connection,
+    doc: DelegationMetadata,
+    verifiedAt?: Date,
+  ) {
+    if (!cleanDelegation(doc, verifiedAt ?? new Date()))
+      fail(404, "Dokumen tidak ditemui.");
     const data = await content(connection, doc);
-    if (!data || !cleanDelegation(doc, new Date()))
+    if (!data || !cleanDelegation(doc, verifiedAt ?? new Date()))
       fail(404, "Dokumen tidak ditemui.");
     return data;
   }

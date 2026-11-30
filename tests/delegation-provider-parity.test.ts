@@ -204,12 +204,13 @@ for (const oracle of [false, true]) {
         expectedRevision = 1,
         who = reviewer,
         target = rep,
+        reason = "P0 synthetic verification",
       ) =>
         request(who, `/api/representations/${target}/verify`, "POST", {
           documentId,
           expectedRevision,
           status: "VERIFIED",
-          reason: "P0 synthetic verification",
+          reason,
         });
       return { applicant, reviewer, companyId, rep, id, upload, verify };
     }
@@ -527,6 +528,90 @@ for (const oracle of [false, true]) {
       expect(await stale).toBe(false);
       expect((await f.verify(f.id, 2)).statusCode).toBe(409);
     });
+
+    it.each(["appointment", "verdict"] as const)(
+      "rolls back representation verification when the %s expires after writes",
+      async (expiry) => {
+        const f = await fixture();
+        expect(await scan(f.id)).toBe(true);
+        const reason = "P0 final verification clock probe";
+        if (oracle) {
+          await sql(`CREATE TRIGGER STL_P0_TEST_VERIFY_CLOCK BEFORE INSERT ON STL_NOTIFICATIONS FOR EACH ROW
+            BEGIN IF :NEW.TITLE='Status perwakilan berubah'
+              AND DBMS_LOB.SUBSTR(:NEW.MESSAGE,60,1)='P0 final verification clock probe'
+              THEN DBMS_SESSION.SLEEP(2.2); END IF; END;`);
+        } else {
+          await db.$executeRaw`CREATE FUNCTION p0_verify_clock() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN IF NEW.title='Status perwakilan berubah' AND NEW.message='P0 final verification clock probe'
+              THEN PERFORM pg_sleep(2.2); END IF; RETURN NEW; END $$`;
+          await db.$executeRaw`CREATE TRIGGER p0_verify_clock BEFORE INSERT ON notifications
+            FOR EACH ROW EXECUTE FUNCTION p0_verify_clock()`;
+        }
+        try {
+          if (oracle) {
+            if (expiry === "appointment") {
+              await sql(
+                `UPDATE STL_USER_ROLE_ASSIGNMENTS SET ENDS_AT=SYSTIMESTAMP + INTERVAL '2' SECOND
+                WHERE USER_ID=:id AND ROLE_ID='PIC_KAWASAN'`,
+                { id: f.reviewer.id },
+              );
+            } else {
+              await sql(
+                `UPDATE STL_DELEGATION_DOCUMENTS SET SCAN_VALID_UNTIL=SYSTIMESTAMP + INTERVAL '2' SECOND
+                WHERE ID=:id`,
+                { id: f.id },
+              );
+            }
+          } else if (expiry === "appointment") {
+            await db.$executeRaw`UPDATE user_role_assignments
+              SET "endsAt"=(clock_timestamp() AT TIME ZONE 'UTC') + INTERVAL '2 seconds'
+              WHERE "userId"=${f.reviewer.id} AND "roleId"='PIC_KAWASAN'`;
+          } else {
+            await db.$executeRaw`UPDATE delegation_documents
+              SET "scanValidUntil"=(clock_timestamp() AT TIME ZONE 'UTC') + INTERVAL '2 seconds'
+              WHERE id=${f.id}`;
+          }
+          const started = performance.now();
+          const response = await f.verify(f.id, 1, f.reviewer, f.rep, reason);
+          expect(response.statusCode, response.body).toBe(
+            expiry === "appointment" ? 403 : 409,
+          );
+          // The trigger runs after the representative update and success audit.
+          // Verify elapsed time so an early rejection cannot satisfy this assertion.
+          expect(performance.now() - started).toBeGreaterThanOrEqual(2_100);
+          expect(await proof(f.rep)).toEqual({
+            verificationRevision: 1,
+            verifiedDocumentId: null,
+          });
+          expect(await decisions(f.rep)).toBe(0);
+          const notificationCount = oracle
+            ? (
+                await owner!.use((connection) =>
+                  queryRows<{ N: number }>(
+                    connection,
+                    `SELECT COUNT(*) AS N FROM STL_NOTIFICATIONS WHERE USER_ID=:id
+                  AND TITLE='Status perwakilan berubah'`,
+                    { id: f.applicant.id },
+                  ),
+                )
+              )[0].N
+            : await db.notification.count({
+                where: {
+                  userId: f.applicant.id,
+                  title: "Status perwakilan berubah",
+                },
+              });
+          expect(notificationCount).toBe(0);
+        } finally {
+          if (oracle) {
+            await sql("DROP TRIGGER STL_P0_TEST_VERIFY_CLOCK");
+          } else {
+            await db.$executeRaw`DROP TRIGGER p0_verify_clock ON notifications`;
+            await db.$executeRaw`DROP FUNCTION p0_verify_clock()`;
+          }
+        }
+      },
+    );
 
     it("B-N01/B-N02/B-N03/B-N04/B-N05/B-P01 binds one proof, rolls back, rejects stale actions and preserves mandate", async () => {
       const f = await fixture();

@@ -31,15 +31,17 @@ export function oracleDelegationPrincipal(pool: OraclePool) {
       `SELECT ID FROM ${sessions} WHERE ID=:id FOR UPDATE WAIT 5`,
       { id },
     );
-    const [current] = await queryRows(
+    const [current] = await queryRows<{ now: Date }>(
       connection,
-      `SELECT 1 FROM ${sessions} S JOIN ${users} U ON U.ID=S.USER_ID
+      `WITH clock AS (SELECT SYSTIMESTAMP AS INSTANT FROM DUAL)
+       SELECT C.INSTANT AS "now" FROM ${sessions} S JOIN ${users} U ON U.ID=S.USER_ID
+       CROSS JOIN clock C
        WHERE S.ID=:id AND S.USER_ID=:userId AND S.CSRF_HASH=:csrfHash AND S.ACTIVE_ROLE=:activeRole
-         AND S.EXPIRES_AT>SYSTIMESTAMP AND U.KIND=:kind AND U.STATUS='ACTIVE' AND U.EMAIL_VERIFIED=1
+         AND S.EXPIRES_AT>C.INSTANT AND U.KIND=:kind AND U.STATUS='ACTIVE' AND U.EMAIL_VERIFIED=1
          ${pic ? "AND S.MFA_VERIFIED=1" : ""} AND EXISTS (
            SELECT 1 FROM ${assignments} A JOIN ${permissions} P ON P.ROLE_ID=A.ROLE_ID
            WHERE A.USER_ID=S.USER_ID AND A.ROLE_ID=S.ACTIVE_ROLE AND A.STATUS='ACTIVE'
-             AND A.STARTS_AT<=SYSTIMESTAMP AND (A.ENDS_AT IS NULL OR A.ENDS_AT>SYSTIMESTAMP)
+             AND A.STARTS_AT<=C.INSTANT AND (A.ENDS_AT IS NULL OR A.ENDS_AT>C.INSTANT)
              AND P.ACTION=:action ${pic ? "AND A.DISTRICT_ID IS NULL" : ""})`,
       {
         id,
@@ -51,5 +53,6 @@ export function oracleDelegationPrincipal(pool: OraclePool) {
       },
     );
     if (!current) fail(403, "Skop sesi tidak sah untuk surat kuasa.");
+    return current.now;
   };
 }
