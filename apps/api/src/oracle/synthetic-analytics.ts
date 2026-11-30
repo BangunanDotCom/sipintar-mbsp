@@ -1,3 +1,5 @@
+import { setTimeout as delay } from "node:timers/promises";
+import { fail } from "../auth.js";
 import { createOracleCompletionRepository } from "./synthetic-completion.js";
 import type { Prisma } from "@prisma/client";
 import oracledb, { type Connection } from "oracledb";
@@ -210,52 +212,70 @@ export function createOracleSyntheticAnalytics(
           a.status.localeCompare(b.status),
         );
       }),
-    archive: (officer, page, retention) =>
-      pool.transaction(async (connection) => {
-        const readOnly = retention === null;
-        await connection.execute(
-          readOnly
-            ? "SET TRANSACTION READ ONLY"
-            : "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
-        );
-        const tx = review.onConnection(connection, readOnly);
-        await tx.lockOfficer(officer);
-        const latest = new Map<string, Event>();
-        for await (const ids of eligible(
-          connection,
-          officer,
-          {
-            from: null,
-            until: null,
-          },
-          readOnly,
-        )) {
-          for (const event of await events(connection, ids, true)) {
-            const prior = latest.get(event.target);
-            if (!prior || prior.stamp < event.stamp)
-              latest.set(event.target, event);
-          }
-        }
-        const start = (page - 1) * 20;
-        const rows = [...latest.values()]
-          .sort(
-            (a, b) =>
-              b.stamp.localeCompare(a.stamp) ||
-              b.target.localeCompare(a.target),
+    async archive(officer, page, retention) {
+      const readOnly = retention === null;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return await pool.transaction(async (connection) => {
+            await connection.execute(
+              readOnly
+                ? "SET TRANSACTION READ ONLY"
+                : "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
+            );
+            const tx = review.onConnection(connection, readOnly);
+            await tx.lockOfficer(officer);
+            const latest = new Map<string, Event>();
+            for await (const ids of eligible(
+              connection,
+              officer,
+              {
+                from: null,
+                until: null,
+              },
+              readOnly,
+            )) {
+              for (const event of await events(connection, ids, true)) {
+                const prior = latest.get(event.target);
+                if (!prior || prior.stamp < event.stamp)
+                  latest.set(event.target, event);
+              }
+            }
+            const start = (page - 1) * 20;
+            const rows = [...latest.values()]
+              .sort(
+                (a, b) =>
+                  b.stamp.localeCompare(a.stamp) ||
+                  b.target.localeCompare(a.target),
+              )
+              .map((e) => ({ id: e.target, closedAt: e.createdAt }));
+            if (retention === null) return rows.slice(start, start + 21);
+            async function* candidates() {
+              yield* rows;
+            }
+            return retentionPage(
+              tx,
+              journal.onConnection(connection),
+              candidates(),
+              officer,
+              page,
+              retention,
+            );
+          });
+        } catch (error) {
+          if (
+            readOnly ||
+            !(error instanceof Error) ||
+            !("code" in error) ||
+            error.code !== "ORA-08177"
           )
-          .map((e) => ({ id: e.target, closedAt: e.createdAt }));
-        if (retention === null) return rows.slice(start, start + 21);
-        async function* candidates() {
-          yield* rows;
+            throw error;
+          // Oracle rolled back this serializable attempt before we retry the
+          // reads and audit together. Connection/commit uncertainty is never retried.
+          if (attempt >= 4)
+            fail(409, "Semakan retensi bertindih. Sila cuba semula.");
+          await delay(25 * 2 ** attempt);
         }
-        return retentionPage(
-          tx,
-          journal.onConnection(connection),
-          candidates(),
-          officer,
-          page,
-          retention,
-        );
-      }),
+      }
+    },
   };
 }

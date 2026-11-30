@@ -74,6 +74,10 @@ Jalankan `scripts/benchmark-provider-reports.ts` dengan pemasangan dan akaun mak
 - Penerima tidak disahkan dan keputusan yang diganti menghasilkan `CANCELLED`. SMTP 421 menghasilkan `FAILED` dan satu penghantaran Mailpit selepas backoff. Sambungan terputus selepas `DATA` menghasilkan `UNCERTAIN` tanpa cubaan automatik. Ujian membezakan ID mesej yang disahkan oleh Mailpit daripada status baris penjadualan.
 - Pemulihan logik Oracle 010 memadankan checksum 33 jadual data dengan 12,943 baris. Probe mengesahkan SHA-256 untuk 252 dokumen, 11 ketidakpadanan warisan kekal dengan verdict LEGACY, 164 catatan lejar, 372 item outbox dan satu faktor MFA sintetik dengan kunci lab yang sepadan. Pemulihan 007 berasingan memadankan checksum 33 jadual dan 7,545 rekod baseline. Sejarah migrasi dipasang semula untuk versi sasaran dan dikira secara berasingan.
 
+## Regresi semakan retensi
+
+Semakan arkib Oracle selepas perubahan legal hold pernah memulangkan HTTP 500 kerana Oracle mengembalikan `ORA-08177`. Calon mengulang transaksi bersiri yang telah digulung, bersama bacaan dan audit pada snapshot baharu. Percubaan dihadkan kepada lima. Konflik yang berterusan dipulangkan sebagai 409. Ralat sambungan dan bacaan arkib biasa tidak diulang. Tiga ujian fokus dan keempat-empat perjalanan API Completion lulus pada pangkalan data sintetik baharu selepas pembetulan ini.
+
 ## Gerbang operasi
 
 Kelulusan P0 operasi dan pengesahan FA-02 secara bebas kekal terbuka. Oracle Free menyediakan bukti makmal bagi enjin 23.26.4. JTIK masih perlu mengesahkan Oracle 19.30 SE2 dalam PDB terasing, integrasi INDECS, pengecualian SYS_IL, grants operasi, ClamAV, proksi TLS, redaksi/cache, RMAN, RPO/RTO, pemulihan bencana dan cutover. Complete Release dan Go Live kekal **NO-GO**. [Checklist JTIK](ORACLE-JTIK-CHECKLIST.md)
