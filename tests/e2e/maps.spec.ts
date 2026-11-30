@@ -47,6 +47,7 @@ const syntheticStyle = {
 };
 test("map primary: complete tile batch ready, HTTPS/referer and no fallback loaded", async ({
   page,
+  baseURL,
 }) => {
   const errors: string[] = [],
     alternatives: string[] = [],
@@ -54,9 +55,7 @@ test("map primary: complete tile batch ready, HTTPS/referer and no fallback load
   page.on("pageerror", (e) => errors.push(e.message));
   await page.route("https://tile.openstreetmap.org/**", async (route) => {
     zooms.push(Number(new URL(route.request().url()).pathname.split("/")[1]));
-    expect(route.request().headers().referer).toMatch(
-      /^http:\/\/localhost:5173\//,
-    );
+    expect(new URL(route.request().headers().referer).origin).toBe(baseURL);
     await route.fulfill({ status: 200, contentType: "image/png", body: pixel });
   });
   await page.route("https://tiles.openfreemap.org/**", (route) => {
@@ -214,7 +213,9 @@ test("portal fallback preserves click, drag, zoom, coordinates and real draft sa
       .getByRole("status")
       .filter({ hasText: "Maklumat premis berjaya disimpan" }),
   ).toBeVisible();
-  const saved = await page.request.get(`/api/application-drafts/${id}/premises`);
+  const saved = await page.request.get(
+    `/api/application-drafts/${id}/premises`,
+  );
   expect(saved.ok()).toBeTruthy();
   const { premises: stored } = await saved.json();
   expect(stored.latitude).toBe(Number(latitude));

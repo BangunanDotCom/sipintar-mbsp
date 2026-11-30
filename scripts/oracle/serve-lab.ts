@@ -1,6 +1,7 @@
 import { buildOracleLabApp } from "../../apps/api/src/app.js";
 import { origin } from "../../apps/api/src/core.js";
 import { oracleConfig } from "../../apps/api/src/oracle/config.js";
+import { oracleLabHttpsEnabled } from "../../apps/api/src/oracle/lab-https.js";
 import { createOraclePool } from "../../apps/api/src/oracle/pool.js";
 import { createOracleRepositories } from "../../apps/api/src/oracle/provider.js";
 
@@ -13,12 +14,12 @@ if (
   !Number.isInteger(port) ||
   port < 1 ||
   port > 65535 ||
-  allowedOrigin.protocol !== "http:" ||
+  (allowedOrigin.protocol !== "http:" && !oracleLabHttpsEnabled()) ||
   !["localhost", "127.0.0.1"].includes(allowedOrigin.hostname) ||
   allowedOrigin.origin !== origin
 )
   throw Error(
-    "API Oracle makmal memerlukan proses ujian dan HTTP loopback sintetik.",
+    "API Oracle makmal memerlukan origin loopback sintetik dalam proses ujian.",
   );
 
 const pool = await createOraclePool(oracleConfig(process.env, "runtime"));

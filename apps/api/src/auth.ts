@@ -1,3 +1,4 @@
+import { oracleLabHttpsEnabled } from "./oracle/lab-https.js";
 import { protectIdentification } from "./identity.js";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -112,7 +113,10 @@ async function makeSession(
   reply.setCookie("staylink", raw, {
     httpOnly: true,
     sameSite: "strict",
-    secure: production || process.env.STAYLINK_DEMO_HOST === "true",
+    secure:
+      production ||
+      process.env.STAYLINK_DEMO_HOST === "true" ||
+      (repository !== postgresAuth && oracleLabHttpsEnabled()),
     path: "/",
     maxAge: 28800,
   });
