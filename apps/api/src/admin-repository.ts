@@ -11,6 +11,10 @@ import {
   withStaffAuthority,
   type StaffOperator,
 } from "./staff-mutation-authority.js";
+import {
+  queueStaffAppointment,
+  trainingStaffingEnabled,
+} from "./training-staffing.js";
 
 export const publicAccountFields = {
   id: true,
@@ -34,7 +38,14 @@ export type Appointment = Pick<
   | "authorizedBy"
 >;
 
+type AppointmentScope = {
+  districts: (string | null)[];
+  appointmentKind?: "TEMPORARY" | "ACTING";
+  guard: boolean;
+};
+
 export const postgresAdmin = {
+  staffingEnabled: () => trainingStaffingEnabled("postgres"),
   async users() {
     return db.user.findMany({
       take: 100,
@@ -158,11 +169,11 @@ export const postgresAdmin = {
   },
   async assignRole(
     userId: string,
-    data: Appointment,
+    data: Omit<Appointment, "districtId">,
     operator: StaffOperator,
-    guard: boolean,
+    { districts, appointmentKind, guard }: AppointmentScope,
   ) {
-    const { role, mail } = await db.$transaction((tx) =>
+    const { appointments, mail } = await db.$transaction((tx) =>
       withStaffAuthority(
         tx,
         operator,
@@ -170,60 +181,79 @@ export const postgresAdmin = {
         async () => {
           const user = await tx.user.findUniqueOrThrow({
             where: { id: userId },
-            select: { kind: true },
+            select: { kind: true, email: true },
           });
           if (user.kind !== "OFFICER") fail(400, "Pelantikan pegawai sahaja.");
-          if (
-            guard &&
-            (await tx.userRoleAssignment.findFirst({
-              where: {
-                userId,
-                roleId: data.roleId,
-                status: "ACTIVE",
-                ...(data.endsAt && { startsAt: { lt: data.endsAt } }),
-                AND: [
-                  { OR: [{ endsAt: null }, { endsAt: { gt: data.startsAt } }] },
-                  ...(data.districtId
-                    ? [
-                        {
-                          OR: [
-                            { districtId: null },
-                            { districtId: data.districtId },
-                          ],
-                        },
-                      ]
-                    : []),
-                ],
+          if (appointmentKind) {
+            const actor = await tx.user.findUniqueOrThrow({
+              where: { id: operator.userId },
+              select: { email: true },
+            });
+            if (
+              !trainingStaffingEnabled("postgres") ||
+              !user.email.toLowerCase().endsWith("@example.test") ||
+              !actor.email.toLowerCase().endsWith("@example.test")
+            )
+              fail(404, "Pelantikan latihan tidak tersedia.");
+          }
+          const appointments = [];
+          for (const districtId of districts) {
+            if (
+              guard &&
+              (await tx.userRoleAssignment.findFirst({
+                where: {
+                  userId,
+                  roleId: data.roleId,
+                  status: "ACTIVE",
+                  ...(data.endsAt && { startsAt: { lt: data.endsAt } }),
+                  AND: [
+                    {
+                      OR: [{ endsAt: null }, { endsAt: { gt: data.startsAt } }],
+                    },
+                    ...(districtId
+                      ? [{ OR: [{ districtId: null }, { districtId }] }]
+                      : []),
+                  ],
+                },
+                select: { id: true },
+              }))
+            )
+              fail(409, "Pelantikan latihan bertindih dalam skop yang sama.");
+            const appointment = await tx.userRoleAssignment.create({
+              data: { ...data, userId, districtId, appointmentKind },
+            });
+            appointments.push(appointment);
+            await tx.auditLog.create({
+              data: {
+                actorId: operator.userId,
+                activeRole: operator.activeRole,
+                action: "ROLE_ASSIGNED",
+                target: appointment.id,
+                metadata: {
+                  districtId,
+                  appointmentKind: appointment.appointmentKind,
+                },
               },
-              select: { id: true },
-            }))
-          )
-            fail(409, "Pelantikan latihan bertindih dalam skop yang sama.");
-          const role = await tx.userRoleAssignment.create({
-            data: { ...data, userId },
-          });
-          await tx.auditLog.create({
-            data: {
-              actorId: operator.userId,
-              activeRole: operator.activeRole,
-              action: "ROLE_ASSIGNED",
-              target: role.id,
-            },
-          });
-          const mail = await queueNotification(
-            tx,
-            userId,
-            "ROLE",
-            "Pelantikan peranan",
-            `Peranan ${data.roleId} ditambah.`,
-          );
-          return { role, mail };
+            });
+            if (appointmentKind)
+              await queueStaffAppointment(tx, appointment, "START");
+          }
+          const mail = appointmentKind
+            ? null
+            : await queueNotification(
+                tx,
+                userId,
+                "ROLE",
+                "Pelantikan peranan",
+                `Peranan ${data.roleId} ditambah.`,
+              );
+          return { appointments, mail };
         },
         { targets: [userId] },
       ),
     );
-    await dispatchMail(mail.id);
-    return role;
+    if (mail) await dispatchMail(mail.id);
+    return appointments;
   },
   async appointment(id: string) {
     return db.userRoleAssignment.findUniqueOrThrow({ where: { id } });
@@ -249,6 +279,10 @@ export const postgresAdmin = {
               target: id,
             },
           });
+          if (appointment.appointmentKind !== "STANDARD") {
+            await queueStaffAppointment(tx, appointment, "REVOKE");
+            return null;
+          }
           return queueNotification(
             tx,
             userId,

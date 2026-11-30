@@ -108,6 +108,10 @@ export async function routes(
     await repository.resetMfa(target, reason, s);
     return { ok: true };
   });
+  app.get("/api/admin/staff-training", async (req) => {
+    await allow(req, "roles.manage");
+    return { enabled: repository.staffingEnabled() };
+  });
   app.post("/api/admin/users/:id/roles", async (req) => {
     const s = await allow(req, "roles.manage"),
       userId = id(req);
@@ -117,6 +121,12 @@ export async function routes(
         roleId: roleSchema,
         departmentId: z.string(),
         districtId: z.enum(["SPU", "SPT", "SPS"]).optional(),
+        districtIds: z
+          .array(z.enum(["SPU", "SPT", "SPS"]))
+          .min(1)
+          .max(3)
+          .optional(),
+        appointmentKind: z.enum(["TEMPORARY", "ACTING"]).optional(),
         reference: z.string().min(5).max(200),
         startsAt: z.iso.datetime(),
         endsAt: z.iso.datetime().optional(),
@@ -124,23 +134,64 @@ export async function routes(
       .parse(req.body);
     if (["PEMOHON", "WAKIL_SYARIKAT"].includes(b.roleId))
       fail(400, "Pelantikan pegawai sahaja.");
-    if (b.endsAt && new Date(b.endsAt) <= new Date(b.startsAt))
+    const {
+      districtIds,
+      appointmentKind,
+      districtId,
+      startsAt,
+      endsAt,
+      ...assignment
+    } = b;
+    const training = Boolean(appointmentKind || districtIds);
+    if (training && !repository.staffingEnabled())
+      fail(404, "Pelantikan latihan tidak tersedia.");
+    if (
+      districtIds &&
+      (districtId || new Set(districtIds).size !== districtIds.length)
+    )
+      fail(400, "Pilih satu senarai daerah tanpa pendua.");
+    const districts = districtIds ?? [districtId ?? null];
+    if (
+      training &&
+      (!appointmentKind ||
+        !endsAt ||
+        districts.includes(null) ||
+        ![
+          "PIC_KAWASAN",
+          "PPSK",
+          "PERANCANG_BANDAR",
+          "KEJURUTERAAN",
+          "URUS_SETIA_JK",
+          "PEGAWAI_PENANDATANGAN",
+        ].includes(b.roleId))
+    )
+      fail(
+        400,
+        "Pelantikan latihan memerlukan peranan operasi, daerah dan tarikh tamat.",
+      );
+    if (endsAt && new Date(endsAt) <= new Date(startsAt))
       fail(400, "Julat tarikh tidak sah.");
     if (!(await repository.departmentExists(b.departmentId)))
       fail(400, "Jabatan tidak sah.");
-    return repository.assignRole(
+    const appointments = await repository.assignRole(
       userId,
       {
-        ...b,
-        districtId: b.districtId ?? null,
-        startsAt: new Date(b.startsAt),
-        endsAt: b.endsAt ? new Date(b.endsAt) : null,
+        ...assignment,
+        startsAt: new Date(startsAt),
+        endsAt: endsAt ? new Date(endsAt) : null,
         authorizedBy: s.userId,
       },
       s,
-      trainingSandbox() &&
-        process.env.STAYLINK_SYNTHETIC_APPOINTMENT_CONFLICTS === "true",
+      {
+        districts,
+        appointmentKind,
+        guard:
+          training ||
+          (trainingSandbox() &&
+            process.env.STAYLINK_SYNTHETIC_APPOINTMENT_CONFLICTS === "true"),
+      },
     );
+    return training ? { appointments } : appointments[0];
   });
   app.delete("/api/admin/appointments/:id", async (req) => {
     const s = await allow(req, "roles.manage");

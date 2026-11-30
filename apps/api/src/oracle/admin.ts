@@ -22,10 +22,12 @@ import type {
   StaffMutationOptions,
   StaffOperator,
 } from "../staff-mutation-authority.js";
+import { trainingStaffingEnabled } from "../training-staffing.js";
 import { createOracleAuditRepository } from "./audit.js";
 import { issueOracleIdentity } from "./auth.js";
 import { createOracleNotificationRepository } from "./notification.js";
 import { oracleStaffAuthority } from "./staff-mutation-authority.js";
+import { queueOracleStaffAppointment } from "./training-staffing.js";
 import { fromOracleBoolean } from "./codecs.js";
 import type { OraclePool } from "./pool.js";
 import {
@@ -45,7 +47,7 @@ type AccountRow = Omit<PublicAccount, "emailVerified"> & {
 const userFields = `ID AS "id", NAME AS "name", EMAIL AS "email", PHONE AS "phone", KIND AS "kind",
   STATUS AS "status", EMAIL_VERIFIED AS "emailVerified", IDENTIFICATION_MASKED AS "identificationMasked"`;
 const roleFields = `ID AS "id", USER_ID AS "userId", ROLE_ID AS "roleId", DEPARTMENT_ID AS "departmentId", DISTRICT_ID AS "districtId",
-  STARTS_AT AS "startsAt", ENDS_AT AS "endsAt", STATUS AS "status", AUTHORIZED_BY AS "authorizedBy", REFERENCE AS "reference", CREATED_AT AS "createdAt"`;
+  STARTS_AT AS "startsAt", ENDS_AT AS "endsAt", STATUS AS "status", AUTHORIZED_BY AS "authorizedBy", REFERENCE AS "reference", CREATED_AT AS "createdAt", APPOINTMENT_KIND AS "appointmentKind"`;
 const assignmentFields = `ID AS "id", AREA_ID AS "areaId", USER_ID AS "userId", STARTS_AT AS "startsAt", ENDS_AT AS "endsAt",
   REASON AS "reason", ASSIGNED_BY AS "assignedBy", CREATED_AT AS "createdAt"`;
 const templateFields = `ID AS "id", TEMPLATE_ID AS "templateId", VERSION AS "version", CONTENT AS "content", STATUS AS "status",
@@ -121,17 +123,19 @@ export function createOracleAdmin(pool: OraclePool): AdminRepository {
     connection: Connection,
     userId: string,
     data: Appointment,
+    appointmentKind = "STANDARD",
   ) {
     const id = randomUUID();
     const { startsAt, endsAt, ...row } = data;
     await connection.execute(
       `INSERT INTO ${appointments}
-      (ID,USER_ID,ROLE_ID,DEPARTMENT_ID,DISTRICT_ID,STARTS_AT,ENDS_AT,REFERENCE,AUTHORIZED_BY)
-      VALUES (:id,:userId,:roleId,:departmentId,:districtId,:startsAt,:endsAt,:reference,:authorizedBy)`,
+      (ID,USER_ID,ROLE_ID,DEPARTMENT_ID,DISTRICT_ID,STARTS_AT,ENDS_AT,REFERENCE,AUTHORIZED_BY,APPOINTMENT_KIND)
+      VALUES (:id,:userId,:roleId,:departmentId,:districtId,:startsAt,:endsAt,:reference,:authorizedBy,:appointmentKind)`,
       {
         ...row,
         id,
         userId,
+        appointmentKind,
         startsAt: timestamp(startsAt),
         endsAt: timestamp(endsAt),
       },
@@ -192,6 +196,7 @@ export function createOracleAdmin(pool: OraclePool): AdminRepository {
   }
 
   return {
+    staffingEnabled: () => trainingStaffingEnabled("oracle"),
     users: () =>
       pool.transaction(async (connection) => {
         await connection.execute("SET TRANSACTION READ ONLY");
@@ -361,56 +366,96 @@ export function createOracleAdmin(pool: OraclePool): AdminRepository {
       );
       await notice.send(mail);
     },
-    async assignRole(userId, data, operator, guard) {
-      const { role, mail } = await staffTransaction(
+    async assignRole(
+      userId,
+      data,
+      operator,
+      { districts, appointmentKind, guard },
+    ) {
+      const { appointments: assigned, mail } = await staffTransaction(
         operator,
         "roles.manage",
         async (connection) => {
-          const user = await first<{ KIND: string }>(
+          const user = await first<{ KIND: string; EMAIL: string }>(
             connection,
-            `SELECT KIND FROM ${users} WHERE ID=:userId`,
+            `SELECT KIND,EMAIL FROM ${users} WHERE ID=:userId`,
             { userId },
           );
           if (user.KIND !== "OFFICER") fail(400, "Pelantikan pegawai sahaja.");
-          if (guard) {
-            const duplicate = await queryRows(
+          if (appointmentKind) {
+            const actor = await first<{ EMAIL: string }>(
               connection,
-              `SELECT ID FROM ${appointments}
-            WHERE USER_ID=:userId AND ROLE_ID=:role AND STATUS='ACTIVE'
-              AND (ENDS_AT IS NULL OR ENDS_AT>:startsAt)
-              AND (:endsAt IS NULL OR STARTS_AT<:endsAt)
-              AND (:district IS NULL OR DISTRICT_ID IS NULL OR DISTRICT_ID=:district) AND ROWNUM=1`,
-              {
-                userId,
-                role: data.roleId,
-                startsAt: timestamp(data.startsAt),
-                endsAt: timestamp(data.endsAt),
-                district: data.districtId,
-              },
+              `SELECT EMAIL FROM ${users} WHERE ID=:id`,
+              { id: operator.userId },
             );
-            if (duplicate.length)
-              fail(409, "Pelantikan latihan bertindih dalam skop yang sama.");
+            if (
+              !trainingStaffingEnabled("oracle") ||
+              !user.EMAIL.toLowerCase().endsWith("@example.test") ||
+              !actor.EMAIL.toLowerCase().endsWith("@example.test")
+            )
+              fail(404, "Pelantikan latihan tidak tersedia.");
           }
-          const role = await insertAppointment(connection, userId, data);
-          await audit.append(connection, {
-            actorId: operator.userId,
-            activeRole: operator.activeRole,
-            action: "ROLE_ASSIGNED",
-            target: role.id,
-          });
-          const mail = await notice.queue(
-            connection,
-            userId,
-            "ROLE",
-            "Pelantikan peranan",
-            `Peranan ${data.roleId} ditambah.`,
-          );
-          return { role, mail };
+          const assigned = [];
+          for (const districtId of districts) {
+            if (guard) {
+              const duplicate = await queryRows(
+                connection,
+                `SELECT ID FROM ${appointments}
+                WHERE USER_ID=:userId AND ROLE_ID=:role AND STATUS='ACTIVE'
+                  AND (ENDS_AT IS NULL OR ENDS_AT>:startsAt)
+                  AND (:endsAt IS NULL OR STARTS_AT<:endsAt)
+                  AND (:district IS NULL OR DISTRICT_ID IS NULL OR DISTRICT_ID=:district) AND ROWNUM=1`,
+                {
+                  userId,
+                  role: data.roleId,
+                  startsAt: timestamp(data.startsAt),
+                  endsAt: timestamp(data.endsAt),
+                  district: districtId,
+                },
+              );
+              if (duplicate.length)
+                fail(409, "Pelantikan latihan bertindih dalam skop yang sama.");
+            }
+            const appointment = await insertAppointment(
+              connection,
+              userId,
+              { ...data, districtId },
+              appointmentKind,
+            );
+            assigned.push(appointment);
+            await audit.append(connection, {
+              actorId: operator.userId,
+              activeRole: operator.activeRole,
+              action: "ROLE_ASSIGNED",
+              target: appointment.id,
+              metadata: {
+                districtId,
+                appointmentKind: appointment.appointmentKind,
+              },
+            });
+            if (appointmentKind)
+              await queueOracleStaffAppointment(
+                pool,
+                connection,
+                appointment,
+                "START",
+              );
+          }
+          const mail = appointmentKind
+            ? null
+            : await notice.queue(
+                connection,
+                userId,
+                "ROLE",
+                "Pelantikan peranan",
+                `Peranan ${data.roleId} ditambah.`,
+              );
+          return { appointments: assigned, mail };
         },
         { targets: [userId] },
       );
-      await notice.send(mail);
-      return role;
+      if (mail) await notice.send(mail);
+      return assigned;
     },
     appointment: (id) =>
       pool.use((connection) => readAppointment(connection, id)),
@@ -434,6 +479,15 @@ export function createOracleAdmin(pool: OraclePool): AdminRepository {
             action: "ROLE_REVOKED",
             target: id,
           });
+          if (appointment.appointmentKind !== "STANDARD") {
+            await queueOracleStaffAppointment(
+              pool,
+              connection,
+              appointment,
+              "REVOKE",
+            );
+            return null;
+          }
           return notice.queue(
             connection,
             userId,

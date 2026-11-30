@@ -461,6 +461,142 @@ for (const oracle of [false, true]) {
           await app.close();
         }
       });
+      it.runIf(process.env.STAYLINK_SYNTHETIC_STAFFING === "true")(
+        "creates acting assignments atomically across districts, rejects overlap, and revokes one scope with deduplicated outbox",
+        async () => {
+          const operator = await actor("PENTADBIR_ICT");
+          const operations = await actor("PENTADBIR_OPERASI");
+          const target = await actor("PENTADBIR_TEMPLAT");
+          const auth = oracle
+            ? createOracleAuthRepository(runtime!)
+            : postgresAuth;
+          const app = Fastify();
+          await app.register(cookie);
+          try {
+            await routes(
+              app,
+              oracle ? createOracleAdmin(runtime!) : undefined,
+              auth,
+            );
+            const staffing = await app.inject({
+              url: "/api/admin/staff-training",
+              headers: operator.headers,
+            });
+            expect(staffing.json()).toEqual({ enabled: true });
+            const areaIds: string[] = [];
+            for (const districtId of ["SPU", "SPT", "SPS"]) {
+              const area = await app.inject({
+                method: "POST",
+                url: "/api/areas",
+                headers: operations.headers,
+                payload: {
+                  name: `Operasi sintetik ${randomUUID()}`,
+                  districtId,
+                },
+              });
+              expect(area.statusCode, area.body).toBe(200);
+              areaIds.push(area.json().id);
+            }
+            const startsAt = new Date(Date.now() - 60_000).toISOString();
+            const endsAt = new Date(Date.now() + 1_800_000).toISOString();
+            const appoint = (districtIds: string[]) =>
+              app.inject({
+                method: "POST",
+                url: `/api/admin/users/${target.userId}/roles`,
+                headers: operator.headers,
+                payload: {
+                  roleId: "PIC_KAWASAN",
+                  departmentId: "BANGUNAN",
+                  appointmentKind: "ACTING",
+                  districtIds,
+                  reference: "Data sintetik pemangku berbilang daerah",
+                  startsAt,
+                  endsAt,
+                },
+              });
+            const valid = await appoint(["SPU", "SPT"]);
+            expect(valid.statusCode, valid.body).toBe(200);
+            const created = valid.json().appointments as {
+              id: string;
+              districtId: string;
+              appointmentKind: string;
+            }[];
+            expect(
+              created.map(({ districtId, appointmentKind }) => [
+                districtId,
+                appointmentKind,
+              ]),
+            ).toEqual([
+              ["SPU", "ACTING"],
+              ["SPT", "ACTING"],
+            ]);
+            const conflict = await appoint(["SPS", "SPU"]);
+            expect(conflict.statusCode, conflict.body).toBe(409);
+            await auth.switchRole(target.sessionId, "PIC_KAWASAN");
+            const areaScope = async () => {
+              const result = await app.inject({
+                url: "/api/areas",
+                headers: target.headers,
+              });
+              expect(result.statusCode, result.body).toBe(200);
+              return (result.json() as { id: string }[])
+                .map(({ id }) => id)
+                .filter((id) => areaIds.includes(id))
+                .sort();
+            };
+            expect(await areaScope()).toEqual(areaIds.slice(0, 2).sort());
+            const revoke = () =>
+              app.inject({
+                method: "DELETE",
+                url: `/api/admin/appointments/${created[0].id}`,
+                headers: operator.headers,
+              });
+            expect((await revoke()).statusCode).toBe(200);
+            expect(await auth.loadSession(target.sessionId)).toBeNull();
+            expect((await revoke()).statusCode).toBe(200);
+            await auth.createSession({
+              id: target.sessionId,
+              userId: target.userId,
+              csrfHash: hash(target.headers["x-csrf-token"]),
+              mfaVerified: true,
+              expiresAt: new Date(Date.now() + 60_000),
+            });
+            await auth.switchRole(target.sessionId, "PIC_KAWASAN");
+            expect(await areaScope()).toEqual([areaIds[1]]);
+            const keys = oracle
+              ? (
+                  await owner!.use((connection) =>
+                    queryRows<{ key: string }>(
+                      connection,
+                      `SELECT DEDUPE_KEY AS "key" FROM STL_TRAINING_REMINDER_OUTBOX
+                  WHERE RECIPIENT_ID=:id AND KIND='STAFF_APPOINTMENT' AND DRAFT_ID IS NULL AND DRAFT_VERSION IS NULL`,
+                      { id: target.userId },
+                    ),
+                  )
+                ).map(({ key }) => key)
+              : (
+                  await db.trainingReminderOutbox.findMany({
+                    where: {
+                      recipientId: target.userId,
+                      kind: "STAFF_APPOINTMENT",
+                      draftId: null,
+                      draftVersion: null,
+                    },
+                    select: { dedupeKey: true },
+                  })
+                ).map(({ dedupeKey }) => dedupeKey);
+            expect(keys.sort()).toEqual(
+              [
+                `staff-appointment:${created[0].id}:START`,
+                `staff-appointment:${created[0].id}:REVOKE`,
+                `staff-appointment:${created[1].id}:START`,
+              ].sort(),
+            );
+          } finally {
+            await app.close();
+          }
+        },
+      );
     },
   );
 }
