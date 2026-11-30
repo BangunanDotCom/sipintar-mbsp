@@ -53,6 +53,13 @@ describe.skipIf(!ownerFile || !runtimeFile)(
         ORACLE_LAB_ENABLE_DOCUMENT_SCAN: "true",
         ORACLE_LAB_ENABLE_COMPANY_INVITATIONS: "true",
       });
+      await owner.transaction((connection) =>
+        connection.execute(
+          `UPDATE STL_SESSIONS SET EXPIRES_AT=SYSTIMESTAMP + INTERVAL '15' MINUTE
+           WHERE ID=:id AND USER_ID=:actor AND EXPIRES_AT<=SYSTIMESTAMP`,
+          { id: labSessionHash, actor: labActorId },
+        ),
+      );
     });
 
     afterAll(async () => {

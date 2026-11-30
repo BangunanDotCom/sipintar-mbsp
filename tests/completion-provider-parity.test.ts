@@ -50,7 +50,10 @@ for (const { name, enabled } of variants) {
       "preserves the full published %s contract, role boundaries and closure",
       async (capacity) => {
         const oracle = name === "Oracle";
-        const postgresName = "staylink_issue62_personal_completionparity_test";
+        const suffix = process.env.STAYLINK_COMPLETION_PARITY_DB_SUFFIX;
+        if (suffix !== undefined && !/^[a-f0-9]{6}$/.test(suffix))
+          throw Error("Invalid isolated completion parity database suffix.");
+        const postgresName = `staylink_issue62_personal_completionparity${suffix ?? ""}_test`;
         const ownerEnv = oracle
           ? parse(await readFile(process.env.ORACLE_LAB_COMPLETION_OWNER_ENV!))
           : undefined;
