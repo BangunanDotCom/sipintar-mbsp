@@ -1,6 +1,6 @@
 import { createOracleCompletionRepository } from "./synthetic-completion.js";
 import type { Prisma } from "@prisma/client";
-import type { Connection } from "oracledb";
+import oracledb, { type Connection } from "oracledb";
 import { completionEvent } from "../../../../packages/shared/src/synthetic-completion-contract.js";
 import {
   countReportCases,
@@ -13,6 +13,8 @@ import type { ReviewOfficer } from "../synthetic-portal-review.js";
 import type { OraclePool } from "./pool.js";
 import { oracleInList, oracleTable, queryRows, timestamp } from "./query.js";
 import { createOracleSyntheticReviewRepository } from "./synthetic-review.js";
+
+const reportFetchSize = 750;
 
 type Filters = Parameters<AnalyticsRepository["applications"]>[1];
 type CaseRow = { id: string; actorId: string; snapshot: string };
@@ -104,32 +106,105 @@ export function createOracleSyntheticAnalytics(
       { ...targets.binds, ...(onlyClosed && { completion: completionEvent }) },
     );
   }
+  type ReportRow = Omit<CaseRow, "snapshot"> & {
+    snapshot: string;
+    action: string | null;
+    role: string | null;
+    command: string | null;
+    version: number | null;
+    departments: string | null;
+    department: string | null;
+    timestamp: number | null;
+    createdAt: Date | null;
+  };
+
   return {
     applications: (officer, filters) =>
       pool.transaction(async (connection) => {
         await connection.execute("SET TRANSACTION READ ONLY");
-        await review.onConnection(connection, true).lockOfficer(officer);
+        const tx = review.onConnection(connection, true);
+        await tx.lockOfficer(officer);
         const now = Date.now();
+        const result = await connection.execute<ReportRow>(
+          `WITH SCOPED_CASES AS (
+             SELECT /*+ INDEX(S STL_IX_REPORT_SCOPE) */ S.ID,S.ACTOR_ID,S.SNAPSHOT
+             FROM ${submissions} S
+             WHERE JSON_VALUE(S.SNAPSHOT,'$.districtId' RETURNING VARCHAR2(8))=:district
+               AND S.ACTOR_ID<>:actor AND S.POLICY_VERSION LIKE 'SYNTHETIC-%'
+               AND NOT EXISTS (SELECT 1 FROM ${submissions} C WHERE C.DRAFT_ID=S.DRAFT_ID AND C.PREVIOUS_ID=S.ID)
+               ${filters.from ? "AND SYS_EXTRACT_UTC(S.CREATED_AT)>=SYS_EXTRACT_UTC(:fromTime)" : ""}
+               ${filters.until ? "AND SYS_EXTRACT_UTC(S.CREATED_AT)<SYS_EXTRACT_UTC(:untilTime)" : ""}
+               ${filters.category ? "AND LOWER(JSON_VALUE(S.SNAPSHOT,'$.buildingType' RETURNING VARCHAR2(640)))=LOWER(:category)" : ""}
+           )
+           SELECT S.ID AS "id",S.ACTOR_ID AS "actorId",S.SNAPSHOT AS "snapshot",
+             A.ACTION AS "action",A.ACTIVE_ROLE AS "role",A.CREATED_AT AS "createdAt",
+             CASE WHEN A.ACTION=:completion THEN JSON_VALUE(A.METADATA,'$.command.action') END AS "command",
+             CASE WHEN A.ACTION=:completion THEN JSON_VALUE(A.METADATA,'$.version' RETURNING NUMBER NULL ON ERROR) END AS "version",
+             CASE WHEN A.ACTION=:completion THEN JSON_VALUE(A.METADATA,'$.command.department') END AS "department",
+             CASE WHEN A.ACTION=:completion THEN JSON_VALUE(A.METADATA,'$.timestamp' RETURNING NUMBER NULL ON ERROR) END AS "timestamp",
+             CASE WHEN A.ACTION=:completion THEN JSON_QUERY(A.METADATA,'$.command.departments') END AS "departments"
+           FROM SCOPED_CASES S LEFT JOIN ${audit} A ON A.TARGET=S.ID AND A.OUTCOME='SUCCESS'
+             AND A.ACTION IN (:completion,'SYNTHETIC_PORTAL_REGISTERED','SYNTHETIC_PORTAL_CORRECTION_REQUESTED',
+                              'SYNTHETIC_PORTAL_COMPLETE','SYNTHETIC_PORTAL_INVOICE_SETTLED')
+           ORDER BY S.ID`,
+          {
+            district: officer.district,
+            actor: officer.operator.userId,
+            completion: completionEvent,
+            ...(filters.from && { fromTime: timestamp(filters.from) }),
+            ...(filters.until && { untilTime: timestamp(filters.until) }),
+            ...(filters.category && { category: filters.category }),
+          },
+          {
+            outFormat: oracledb.OUT_FORMAT_OBJECT,
+            resultSet: true,
+            fetchArraySize: reportFetchSize,
+            fetchTypeHandler: ({ dbType }) =>
+              dbType === oracledb.DB_TYPE_CLOB ? { type: oracledb.STRING } : undefined,
+          },
+        );
+        const cursor = result.resultSet!;
         const counts = new Map<Counts["status"], Counts>();
-        for await (const ids of eligible(connection, officer, filters, true)) {
-          const grouped = new Map<string, Event[]>();
-          for (const e of await events(connection, ids)) {
-            const values = grouped.get(e.target) ?? [];
-            values.push(e);
-            grouped.set(e.target, values);
+        let caseId: string | null = null;
+        let caseEvents: ReportEvent[] = [];
+        let reportable = false;
+        try {
+          for (;;) {
+            const rows = await cursor.getRows(reportFetchSize);
+            for (const row of rows) {
+              if (row.id !== caseId) {
+                if (reportable) countReportCases(counts, caseEvents, now);
+                caseId = row.id;
+                caseEvents = [];
+                reportable = false;
+                try {
+                  await tx.requireSnapshotAuthority({
+                    actorId: row.actorId,
+                    snapshot: JSON.parse(row.snapshot) as Prisma.JsonValue,
+                  });
+                  reportable = true;
+                } catch (err) {
+                  if (
+                    !(err instanceof Error) ||
+                    !("statusCode" in err) ||
+                    ![404, 409].includes(Number(err.statusCode))
+                  )
+                    throw err;
+                }
+              }
+              if (reportable && row.action)
+                caseEvents.push({
+                  ...row,
+                  action: row.action,
+                  timestamp: row.timestamp ?? row.createdAt?.getTime() ?? null,
+                  departments: row.departments ? JSON.parse(row.departments) : null,
+                });
+            }
+            if (rows.length < reportFetchSize) break;
           }
-          for (const id of ids)
-            countReportCases(
-              counts,
-              (grouped.get(id) ?? []).map((row) => ({
-                ...row,
-                timestamp: row.timestamp ?? row.createdAt.getTime(),
-                departments: row.departments
-                  ? JSON.parse(row.departments)
-                  : null,
-              })),
-              now,
-            );
+          if (reportable) countReportCases(counts, caseEvents, now);
+        } finally {
+          await cursor.close();
         }
         return [...counts.values()].sort((a, b) =>
           a.status.localeCompare(b.status),

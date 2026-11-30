@@ -186,6 +186,7 @@ export async function migrateOracle(connection: Connection, apply: boolean) {
   const reminderWidth = await loadMigration("007-reminder-kind-width");
   const replaySegments = await loadMigration("008-completion-replay-segments");
   const staffing = await loadMigration("009-training-staffing");
+  const reportScope = await loadMigration("010-report-scope-index");
   const migrations = [
     baseline,
     completion,
@@ -196,6 +197,7 @@ export async function migrateOracle(connection: Connection, apply: boolean) {
     reminderWidth,
     replaySegments,
     staffing,
+    reportScope,
   ];
   const inventoryThrough = (count: number) => {
     const expected = new Set(
@@ -230,7 +232,7 @@ export async function migrateOracle(connection: Connection, apply: boolean) {
       CHECKSUM: string;
       STATE: string;
     }>(
-      "SELECT VERSION,CHECKSUM,STATE FROM STL_SCHEMA_MIGRATIONS ORDER BY VERSION FETCH FIRST 10 ROWS ONLY",
+      `SELECT VERSION,CHECKSUM,STATE FROM STL_SCHEMA_MIGRATIONS ORDER BY VERSION FETCH FIRST ${migrations.length + 1} ROWS ONLY`,
       {},
       { outFormat: oracledb.OUT_FORMAT_OBJECT },
     ));
