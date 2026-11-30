@@ -551,15 +551,7 @@ export async function requireSyntheticSnapshotAuthority(
   );
 }
 
-export async function assertSnapshotAuthority(
-  row: { snapshot: Prisma.JsonValue; actorId: string },
-  locateAuthority: (
-    userId: string,
-    companyId: string,
-  ) => Promise<NonNullable<Authority>>,
-  proof: (authority: NonNullable<Authority>) => Promise<DelegationProof>,
-) {
-  const context = z
+const snapshotAuthority = z
     .object({
       capacity: z.enum(["INDIVIDUAL", "COMPANY"]),
       companyId: z.uuid().nullable(),
@@ -572,8 +564,17 @@ export async function assertSnapshotAuthority(
         })
         .nullable()
         .optional(),
-    })
-    .safeParse(row.snapshot);
+    });
+
+export async function assertSnapshotAuthority(
+  row: { snapshot: Prisma.JsonValue; actorId: string },
+  locateAuthority: (
+    userId: string,
+    companyId: string,
+  ) => Promise<NonNullable<Authority>>,
+  proof: (authority: NonNullable<Authority>) => Promise<DelegationProof>,
+) {
+  const context = snapshotAuthority.safeParse(row.snapshot);
   if (
     !context.success ||
     (context.data.capacity === "COMPANY") !== Boolean(context.data.companyId)

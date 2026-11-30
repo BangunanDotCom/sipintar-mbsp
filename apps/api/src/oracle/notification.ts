@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { Connection } from "oracledb";
 import { dispatchMail, encrypt, type MailOutbox } from "../core.js";
 import type { OraclePool } from "./pool.js";
 import {
@@ -59,6 +60,44 @@ export function createOracleNotificationRepository(pool: OraclePool) {
       }),
   };
 
+  async function queue(
+    connection: Connection,
+    userId: string,
+    type: string,
+    title: string,
+    message: string,
+    emailText?: string,
+  ) {
+    assertLabSmtp();
+    const id = randomUUID();
+    const payload = clob(
+      encrypt(JSON.stringify({ subject: title, text: emailText || message })),
+    );
+    const [recipient] = await queryRows<{ EMAIL: string }>(
+      connection,
+      `SELECT EMAIL FROM ${user} WHERE ID=:userId`,
+      { userId },
+    );
+    await connection.execute(
+      `INSERT INTO ${notification} (ID,USER_ID,TYPE,TITLE,MESSAGE)
+        VALUES (:id,:userId,:type,:title,:message)`,
+      { id: randomUUID(), userId, type, title, message: clob(message) },
+    );
+    await connection.execute(
+      `INSERT INTO ${email} (ID,USER_ID,RECIPIENT,TYPE,ENCRYPTED_PAYLOAD)
+        VALUES (:id,:userId,:recipient,:type,:payload)`,
+      {
+        id,
+        userId,
+        type,
+        recipient: requireRecord(recipient).EMAIL,
+        payload,
+      },
+    );
+    return id;
+  }
+  const send = (id: string) => dispatchMail(id, outbox);
+
   return {
     async retryPending() {
       assertLabSmtp();
@@ -73,6 +112,8 @@ export function createOracleNotificationRepository(pool: OraclePool) {
       for (const { ID } of pending) await dispatchMail(ID, outbox);
       return pending.length;
     },
+    queue,
+    send,
     async notify(
       userId: string,
       type: string,
@@ -80,35 +121,10 @@ export function createOracleNotificationRepository(pool: OraclePool) {
       message: string,
       emailText?: string,
     ) {
-      assertLabSmtp();
-      const id = randomUUID();
-      const payload = clob(
-        encrypt(JSON.stringify({ subject: title, text: emailText || message })),
+      const id = await pool.transaction((connection) =>
+        queue(connection, userId, type, title, message, emailText),
       );
-      await pool.transaction(async (connection) => {
-        const [recipient] = await queryRows<{ EMAIL: string }>(
-          connection,
-          `SELECT EMAIL FROM ${user} WHERE ID=:userId`,
-          { userId },
-        );
-        await connection.execute(
-          `INSERT INTO ${notification} (ID,USER_ID,TYPE,TITLE,MESSAGE)
-          VALUES (:id,:userId,:type,:title,:message)`,
-          { id: randomUUID(), userId, type, title, message: clob(message) },
-        );
-        await connection.execute(
-          `INSERT INTO ${email} (ID,USER_ID,RECIPIENT,TYPE,ENCRYPTED_PAYLOAD)
-          VALUES (:id,:userId,:recipient,:type,:payload)`,
-          {
-            id,
-            userId,
-            type,
-            recipient: requireRecord(recipient).EMAIL,
-            payload,
-          },
-        );
-      });
-      await dispatchMail(id, outbox);
+      await send(id);
     },
   };
 }

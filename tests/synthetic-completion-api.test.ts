@@ -317,9 +317,18 @@ it.runIf(Boolean(kitFile))(
         expect((await read()).json().version).toBe(499);
         expect((await command(council,499-phaseOffset,"RETURN_PAPER",{reason:"Versi ke-500"})).statusCode).toBe(200);
         expect((await read()).json().version).toBe(500);
-        expect((await command(pic,500-phaseOffset,"SUBMIT_PAPER",{summary:"Versi ke-501"})).statusCode).toBe(409);
-        expect(await db.auditLog.count({where:eventWhere})).toBe(500);
-        await db.auditLog.create({data:extraEvent(501)});
+        expect((await command(pic,500-phaseOffset,"SUBMIT_PAPER",{summary:"Versi ke-501"})).statusCode).toBe(200);
+        expect((await read()).json().version).toBe(501);
+        expect(await db.auditLog.count({where:eventWhere})).toBe(501);
+        for (const [start, end] of [[501, 1000], [1000, 5000]]) {
+          await db.auditLog.createMany({
+            data: Array.from({length:end-start},(_,i)=>extraEvent(i+start+1)),
+          });
+          expect((await read()).json().version).toBe(end);
+        }
+        expect((await command(pic,5000-phaseOffset,"SUBMIT_PAPER",{summary:"Versi ke-5001"})).statusCode).toBe(409);
+        expect(await db.auditLog.count({where:eventWhere})).toBe(5000);
+        await db.auditLog.create({data:extraEvent(5001)});
         expect((await read()).statusCode).toBe(409);
       } finally {
         await db.auditLog.deleteMany({where:{...eventWhere,id:{notIn:keep}}});

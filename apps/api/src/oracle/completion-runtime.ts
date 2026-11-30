@@ -31,7 +31,7 @@ export function createOracleCompletionRuntime(
           const review = reviews.onConnection(connection, consistentRead);
           return operation({
             ...review,
-            events: (id) => journal.events(connection, id),
+            ...journal.onConnection(connection),
             appendCompletion: (entry) => journal.appendEvent(connection, entry),
             lockActor: (operator, role, district) =>
               lockSession(

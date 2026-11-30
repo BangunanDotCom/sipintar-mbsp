@@ -1,11 +1,13 @@
 import { db } from "./core.js";
+import {
+  withStaffAuthority,
+  type StaffOperator,
+} from "./staff-mutation-authority.js";
 
 type ConfigChange = {
   key: string;
   value: string | number | boolean;
   reason: string;
-  userId: string;
-  activeRole: string | null;
 };
 
 export const postgresManagement = {
@@ -21,31 +23,31 @@ export const postgresManagement = {
       include: { versions: { orderBy: { createdAt: "desc" }, take: 10 } },
     });
   },
-  async changeConfiguration({
-    key,
-    value,
-    reason,
-    userId,
-    activeRole,
-  }: ConfigChange) {
-    await db.$transaction(async (tx) => {
-      await tx.systemConfiguration.upsert({
-        where: { key },
-        create: { key, value },
-        update: { value },
-      });
-      await tx.configurationVersion.create({
-        data: { key, value, changedBy: userId, reason },
-      });
-      await tx.auditLog.create({
-        data: {
-          actorId: userId,
-          activeRole,
-          action: "CONFIG_CHANGED",
-          target: key,
-        },
-      });
-    });
+  async changeConfiguration(
+    { key, value, reason }: ConfigChange,
+    scope: "technical" | "operations",
+    operator: StaffOperator,
+  ) {
+    await db.$transaction((tx) =>
+      withStaffAuthority(tx, operator, `config.${scope}`, async () => {
+        await tx.systemConfiguration.upsert({
+          where: { key },
+          create: { key, value },
+          update: { value },
+        });
+        await tx.configurationVersion.create({
+          data: { key, value, changedBy: operator.userId, reason },
+        });
+        await tx.auditLog.create({
+          data: {
+            actorId: operator.userId,
+            activeRole: operator.activeRole,
+            action: "CONFIG_CHANGED",
+            target: key,
+          },
+        });
+      }),
+    );
   },
   async auditHistory(userId?: string) {
     if (!userId)

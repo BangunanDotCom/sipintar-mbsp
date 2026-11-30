@@ -413,12 +413,17 @@ export async function oracleDelegationRoutes(
           fail(403, "Pengesah bebas diperlukan.");
         if (input.expectedRevision !== rep.verificationRevision)
           fail(409, "Versi pengesahan sudah berubah.");
+        const [{ now }] = await queryRows<{ now: Date }>(
+          connection,
+          `SELECT SYSTIMESTAMP AS "now" FROM DUAL`,
+          {},
+        );
         if (
           doc.authorityType !== rep.authorityType ||
-          !cleanDelegation(doc, new Date())
+          !cleanDelegation(doc, now)
         )
           fail(409, "Surat kuasa versi semasa belum layak.");
-        await evidence.bytes(connection, doc);
+        await evidence.bytes(connection, doc, now);
         const verificationRevision = rep.verificationRevision + 1;
         await connection.execute(
           `UPDATE ${reps} SET STATUS=:status,VERIFIED_BY=:userId,
@@ -451,6 +456,9 @@ export async function oracleDelegationRoutes(
           VALUES (:id,:userId,'COMPANY','Status perwakilan berubah',:message)`,
           { id: randomUUID(), userId: rep.userId, message: clob(input.reason) },
         );
+        const finalizedAt = await principalAtUse(connection, s, true);
+        if (!cleanDelegation(doc, finalizedAt))
+          fail(409, "Surat kuasa versi semasa belum layak.");
         return { ok: true, verificationRevision, documentVersion: doc.version };
       });
     } catch (error) {

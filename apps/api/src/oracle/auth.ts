@@ -66,6 +66,21 @@ function groupAssignments(rows: AssignmentRow[]): Assignment[] {
   return [...assignments.values()];
 }
 
+export async function issueOracleIdentity(
+  connection: Connection,
+  identities: string,
+  userId: string,
+  provider: string,
+) {
+  const raw = token();
+  await connection.execute(
+    `INSERT INTO ${identities} (ID,USER_ID,PROVIDER,TOKEN_HASH,EXPIRES_AT)
+     VALUES (:id,:userId,:provider,:tokenHash,SYSTIMESTAMP + INTERVAL '1' HOUR)`,
+    { id: randomUUID(), userId, provider, tokenHash: hash(raw) },
+  );
+  return raw;
+}
+
 export function createOracleAuthRepository(pool: OraclePool): AuthRepository {
   const users = oracleTable(pool, "STL_USERS");
   const sessions = oracleTable(pool, "STL_SESSIONS");
@@ -182,6 +197,7 @@ export function createOracleAuthRepository(pool: OraclePool): AuthRepository {
           `SELECT A.ID AS "id", A.USER_ID AS "userId", A.ROLE_ID AS "roleId",
           A.DEPARTMENT_ID AS "departmentId", A.DISTRICT_ID AS "districtId",
           A.STARTS_AT AS "startsAt", A.ENDS_AT AS "endsAt", A.STATUS AS "status",
+          A.APPOINTMENT_KIND AS "appointmentKind",
           A.AUTHORIZED_BY AS "authorizedBy", A.REFERENCE AS "reference", A.CREATED_AT AS "createdAt",
           R.LABEL AS "roleLabel", P.ID AS "permissionId", P.ACTION AS "permissionAction"
          FROM ${assignments} A JOIN ${roles} R ON R.ID=A.ROLE_ID
@@ -365,16 +381,9 @@ export function createOracleAuthRepository(pool: OraclePool): AuthRepository {
       });
     },
     notify,
-    async issueIdentity(userId, provider) {
-      const raw = token();
-      await pool.transaction(async (connection) => {
-        await connection.execute(
-          `INSERT INTO ${identities} (ID,USER_ID,PROVIDER,TOKEN_HASH,EXPIRES_AT)
-           VALUES (:id,:userId,:provider,:tokenHash,SYSTIMESTAMP + INTERVAL '1' HOUR)`,
-          { id: randomUUID(), userId, provider, tokenHash: hash(raw) },
-        );
-      });
-      return raw;
-    },
+    issueIdentity: (userId, provider) =>
+      pool.transaction((connection) =>
+        issueOracleIdentity(connection, identities, userId, provider),
+      ),
   };
 }

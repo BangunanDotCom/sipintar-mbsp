@@ -67,12 +67,26 @@ if (
 )
   throw Error("Synthetic fixture users do not match the benchmark scope.");
 
-const category = "stl-bench-" + randomUUID();
+const run = process.env.STAYLINK_BENCH_RUN ?? randomUUID();
+if (!/^[a-z0-9-]{4,48}$/.test(run))
+  throw Error("A synthetic benchmark run identifier is required.");
+const district = process.env.STAYLINK_SYNTHETIC_DISTRICT ?? "SPU";
+if (!["SPU", "SPT", "SPS"].includes(district))
+  throw Error("Invalid benchmark district.");
+const reuse = process.env.STAYLINK_BENCH_REUSE === "true";
+const waves = Number(process.env.STAYLINK_BENCH_WAVES ?? 7);
+const repeats = Number(process.env.STAYLINK_BENCH_REPEATS ?? 2);
+if (![waves, repeats].every(Number.isSafeInteger) || waves < 3 || waves > 50 || repeats < 1 || repeats > 5)
+  throw Error("Invalid benchmark waves or repeats.");
+const category = "stl-bench-" + run;
 const snapshot = {
   capacity: "INDIVIDUAL",
   companyId: null,
-  districtId: "SPU",
+  districtId: district,
   buildingType: category,
+  // Include a nontrivial payload. The report should not need unrelated fields.
+  floorLabels: Array.from({ length: 10 }, (_, index) => `Tingkat latihan ${index}`),
+  notes: "DATA UJIAN ".repeat(100),
 };
 const raw = randomUUID();
 const volumes = [
@@ -82,7 +96,7 @@ const volumes = [
 ];
 
 try {
-  for (const [index, { size, day }] of volumes.entries()) {
+  for (const [index, { size, day }] of (reuse ? [] : volumes).entries()) {
     const createdAt = new Date(day + "T12:00:00Z");
     const batch = Array.from(
       { length: size - (volumes[index - 1]?.size ?? 0) },
@@ -162,7 +176,7 @@ try {
     id: hash(raw),
     userId: officer.id,
     csrfHash: hash(randomUUID()),
-    expiresAt: new Date(Date.now() + 600_000),
+    expiresAt: new Date(Date.now() + 3_600_000),
     mfaVerified: true,
   });
   await auth.switchRole(hash(raw), "PPSK");
@@ -170,6 +184,7 @@ try {
     ? await buildOracleLabApp(repositories)
     : await buildApp();
   try {
+    let client = 0;
     for (const { size, day } of volumes) {
       const request = () =>
         app.inject({
@@ -177,65 +192,77 @@ try {
             "/api/synthetic-portal/reports/applications?" +
             new URLSearchParams({ category, to: day }),
           headers: { cookie: "staylink=" + raw },
+          remoteAddress: "198.51.100." + (1 + (client++ % 200)),
         });
       const warm = await request();
       if (warm.statusCode !== 200 || warm.json().rows[0]?.cases !== size)
         throw Error("Unexpected warmup count or status " + warm.statusCode);
-      const sample: number[] = [];
-      const status: Record<number, number> = {};
-      let peakPoolInUse = 0,
-        peakPoolOpen = 0,
-        peakLockWaitSamples = 0;
-      for (let i = 0; i < 7; i++) {
-        const wave = Promise.all(
-          Array.from({ length: 3 }, async () => {
-            const start = performance.now();
-            const result = await request();
-            status[result.statusCode] = (status[result.statusCode] ?? 0) + 1;
-            if (result.statusCode === 200) {
-              if (result.json().rows[0]?.cases !== size)
-                throw Error("Benchmark fixture count diverged.");
-              sample.push(performance.now() - start);
+      for (const concurrency of [1, 3, 5]) {
+        const sample: number[] = [];
+        const status: Record<number, number> = {};
+        let peakPoolInUse = 0;
+        let peakPoolOpen = 0;
+        let peakLockWaitSamples = 0;
+        let peakRssMiB = 0;
+        for (let round = 0; round < repeats; round++) {
+          for (let waveIndex = 0; waveIndex < waves; waveIndex++) {
+            const wave = Promise.all(
+              Array.from({ length: concurrency }, async () => {
+                const start = performance.now();
+                const result = await request();
+                status[result.statusCode] = (status[result.statusCode] ?? 0) + 1;
+                if (result.statusCode === 200) {
+                  if (result.json().rows[0]?.cases !== size)
+                    throw Error("Benchmark fixture count diverged.");
+                  sample.push(performance.now() - start);
+                }
+              }),
+            );
+            await new Promise((resolve) => setTimeout(resolve, 15));
+            if (runtimePool) {
+              const pool = runtimePool.connections();
+              peakPoolInUse = Math.max(peakPoolInUse, pool.inUse);
+              peakPoolOpen = Math.max(peakPoolOpen, pool.open);
+            } else {
+              const [activity] = await db.$queryRaw<
+                { active: number; total: number; locks: number }[]
+              >`
+                SELECT count(*) FILTER (WHERE state IN ('active','idle in transaction'))::integer AS active,
+                  count(*)::integer AS total,
+                  count(*) FILTER (WHERE wait_event_type='Lock')::integer AS locks
+                FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid()
+              `;
+              peakPoolInUse = Math.max(peakPoolInUse, activity.active);
+              peakPoolOpen = Math.max(peakPoolOpen, activity.total);
+              peakLockWaitSamples = Math.max(peakLockWaitSamples, activity.locks);
             }
+            await wave;
+            peakRssMiB = Math.max(peakRssMiB, Math.ceil(process.memoryUsage().rss / 1024 ** 2));
+          }
+        }
+        sample.sort((a, b) => a - b);
+        const percentile = (p: number) =>
+          Math.round(sample[Math.ceil(sample.length * p) - 1]) || null;
+        console.log(
+          JSON.stringify({
+            provider,
+            district,
+            run,
+            size,
+            concurrency,
+            repeats,
+            waves,
+            status,
+            p50Ms: percentile(0.5),
+            p95Ms: percentile(0.95),
+            p99Ms: percentile(0.99),
+            peakPoolInUse,
+            peakPoolOpen,
+            peakRssMiB,
+            sampledDbLockWaits: runtimePool ? null : peakLockWaitSamples,
           }),
         );
-        await new Promise((resolve) => setTimeout(resolve, 15));
-        if (runtimePool) {
-          const pool = runtimePool.connections();
-          peakPoolInUse = Math.max(peakPoolInUse, pool.inUse);
-          peakPoolOpen = Math.max(peakPoolOpen, pool.open);
-        } else {
-          const [activity] = await db.$queryRaw<
-            { active: number; total: number; locks: number }[]
-          >`
-            SELECT count(*) FILTER (WHERE state IN ('active','idle in transaction'))::integer AS active,
-              count(*)::integer AS total,
-              count(*) FILTER (WHERE wait_event_type='Lock')::integer AS locks
-            FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid()
-          `;
-          peakPoolInUse = Math.max(peakPoolInUse, activity.active);
-          peakPoolOpen = Math.max(peakPoolOpen, activity.total);
-          peakLockWaitSamples = Math.max(peakLockWaitSamples, activity.locks);
-        }
-        await wave;
       }
-      sample.sort((a, b) => a - b);
-      const percentile = (p: number) =>
-        Math.round(sample[Math.ceil(sample.length * p) - 1]);
-      console.log(
-        JSON.stringify({
-          provider,
-          size,
-          concurrency: 3,
-          status,
-          p50Ms: percentile(0.5),
-          p95Ms: percentile(0.95),
-          p99Ms: percentile(0.99),
-          peakPoolInUse,
-          peakPoolOpen,
-          sampledDbLockWaits: runtimePool ? null : peakLockWaitSamples,
-        }),
-      );
     }
   } finally {
     await app.close();

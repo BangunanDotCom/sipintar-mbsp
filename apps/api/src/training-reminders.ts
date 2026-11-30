@@ -5,7 +5,11 @@ import {
   eligibleCaseRecipient,
 } from "./training-case-reminders.js";
 import { completionSandbox } from "./synthetic-completion-gate.js";
-import { completionEvent } from "../../../packages/shared/src/synthetic-completion-contract.js";
+import { postgresCompletionHistory } from "./postgres-completion-history.js";
+import {
+  eligibleStaffAppointment,
+  staffAppointmentReminder,
+} from "./training-staffing.js";
 import { eligibleTechnicalRecipient } from "./training-technical-reminders.js";
 import { Prisma } from "@prisma/client";
 import { randomUUID } from "node:crypto";
@@ -214,6 +218,10 @@ export async function deliverTrainingReminders(
         where: { id },
       });
       const caseCopy = caseReminderCopy(row.kind);
+      const staffCopy =
+        row.kind === staffAppointmentReminder
+          ? await eligibleStaffAppointment(tx, row)
+          : null;
       let email: string | null = null;
       if (row.kind === "DRAFT_INACTIVE") {
         const [draft] = await readEligible(
@@ -228,6 +236,8 @@ export async function deliverTrainingReminders(
           });
           email = account?.email ?? null;
         }
+      } else if (row.kind === staffAppointmentReminder) {
+        email = staffCopy?.email ?? null;
       } else if (caseCopy) {
         email = await eligibleCaseRecipient(
           {
@@ -236,16 +246,7 @@ export async function deliverTrainingReminders(
               lockTrainingOutboxCase(tx, row.recipientId, null, id),
             requireSnapshotAuthority: (submission) =>
               requireSyntheticSnapshotAuthority(tx, submission, false),
-            events: (id) =>
-              tx.auditLog.findMany({
-                where: {
-                  target: id,
-                  action: completionEvent,
-                  outcome: "SUCCESS",
-                },
-                select: { actorId: true, activeRole: true, metadata: true },
-                take: 501,
-              }),
+            ...postgresCompletionHistory(tx),
           },
           row,
           async (id) => {
@@ -278,15 +279,17 @@ export async function deliverTrainingReminders(
         });
         return null;
       }
-      const copy = caseCopy ?? reminderCopy(row.kind);
+      const copy = staffCopy ?? caseCopy ?? reminderCopy(row.kind);
       if (row.kind !== "DRAFT_INACTIVE" && !row.notifiedAt) {
         await tx.notification.create({
           select: { id: true },
           data: {
             userId: row.recipientId,
-            type: caseCopy
-              ? "TRAINING_CASE_REMINDER"
-              : "TRAINING_TECHNICAL_REMINDER",
+            type: staffCopy
+              ? "TRAINING_STAFF_APPOINTMENT"
+              : caseCopy
+                ? "TRAINING_CASE_REMINDER"
+                : "TRAINING_TECHNICAL_REMINDER",
             title: copy.subject,
             message: copy.text,
           },
@@ -296,7 +299,12 @@ export async function deliverTrainingReminders(
           data: { notifiedAt: new Date() },
         });
       }
-      return { ...row, email, copy, leaseUntil };
+      return {
+        ...row,
+        email,
+        copy: { subject: copy.subject, text: copy.text },
+        leaseUntil,
+      };
     });
     if (!row) continue;
     const claim = { id, status: "SENDING", leaseUntil: row.leaseUntil };

@@ -8,6 +8,7 @@ import { createOracleAuditRepository } from "./audit.js";
 import { decodeOracleConfig, encodeOracleConfig } from "./config-value.js";
 import type { OraclePool } from "./pool.js";
 import { affected, oracleTable, queryRows } from "./query.js";
+import { oracleStaffAuthority } from "./staff-mutation-authority.js";
 
 type ConfigRow = Omit<Configuration, "versions" | "value"> & { value: string };
 type VersionRow = Omit<Configuration["versions"][number], "value"> & {
@@ -26,6 +27,7 @@ export function createOracleManagementRepository(
   const areas = oracleTable(pool, "STL_AREAS");
   const email = oracleTable(pool, "STL_EMAIL_DELIVERY_LOGS");
   const audit = createOracleAuditRepository(pool);
+  const withStaffAuthority = oracleStaffAuthority(pool);
   return {
     markNotificationRead: (id, userId) =>
       pool.transaction(async (connection) => ({
@@ -67,44 +69,51 @@ export function createOracleManagementRepository(
           versions: grouped.get(row.key) ?? [],
         }));
       }),
-    changeConfiguration: ({ key, value, reason, userId, activeRole }) =>
-      pool.transaction(async (connection) => {
-        const data = { key, value: encodeOracleConfig(value) };
-        const update = () =>
-          affected(
-            connection,
-            `UPDATE ${configs} SET VALUE=:value, UPDATED_AT=SYSTIMESTAMP WHERE KEY=:key`,
-            data,
-          );
-        if (!(await update())) {
-          try {
+    changeConfiguration: ({ key, value, reason }, scope, operator) =>
+      pool.transaction((connection) =>
+        withStaffAuthority(
+          connection,
+          operator,
+          `config.${scope}`,
+          async () => {
+            const data = { key, value: encodeOracleConfig(value) };
+            const update = () =>
+              affected(
+                connection,
+                `UPDATE ${configs} SET VALUE=:value, UPDATED_AT=SYSTIMESTAMP WHERE KEY=:key`,
+                data,
+              );
+            if (!(await update())) {
+              try {
+                await connection.execute(
+                  `INSERT INTO ${configs} (KEY,VALUE,UPDATED_AT) VALUES (:key,:value,SYSTIMESTAMP)`,
+                  data,
+                );
+              } catch (error) {
+                if (
+                  !(
+                    error instanceof Error &&
+                    "code" in error &&
+                    error.code === "ORA-00001"
+                  ) ||
+                  !(await update())
+                )
+                  throw error;
+              }
+            }
             await connection.execute(
-              `INSERT INTO ${configs} (KEY,VALUE,UPDATED_AT) VALUES (:key,:value,SYSTIMESTAMP)`,
-              data,
+              `INSERT INTO ${versions} (ID,KEY,VALUE,CHANGED_BY,REASON) VALUES (:id,:key,:value,:userId,:reason)`,
+              { ...data, id: randomUUID(), userId: operator.userId, reason },
             );
-          } catch (error) {
-            if (
-              !(
-                error instanceof Error &&
-                "code" in error &&
-                error.code === "ORA-00001"
-              ) ||
-              !(await update())
-            )
-              throw error;
-          }
-        }
-        await connection.execute(
-          `INSERT INTO ${versions} (ID,KEY,VALUE,CHANGED_BY,REASON) VALUES (:id,:key,:value,:userId,:reason)`,
-          { ...data, id: randomUUID(), userId, reason },
-        );
-        await audit.append(connection, {
-          actorId: userId,
-          activeRole,
-          action: "CONFIG_CHANGED",
-          target: key,
-        });
-      }),
+            await audit.append(connection, {
+              actorId: operator.userId,
+              activeRole: operator.activeRole,
+              action: "CONFIG_CHANGED",
+              target: key,
+            });
+          },
+        ),
+      ),
     auditHistory: (userId) =>
       pool.use(async (connection) => {
         const where = userId

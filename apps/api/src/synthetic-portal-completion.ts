@@ -2,7 +2,11 @@ import { enqueueCompletionReminders } from "./training-case-reminders.js";
 import { technicalReminderEntries } from "./training-technical-reminders.js";
 import { reconcileSyntheticLedger } from "./synthetic-financial-reconciliation.js";
 import { technicalConsolidation } from "../../../packages/shared/src/synthetic-technical-consolidation.js";
-import { stateFor } from "./synthetic-completion-journal.js";
+import {
+  assertCompletionAppendBudget,
+  replayCompletion,
+  stateFor,
+} from "./synthetic-completion-journal.js";
 import { recordSyntheticFinancialEntry } from "./synthetic-financial-journal.js";
 import {
   recordAction,
@@ -60,7 +64,7 @@ const edit = z.strictObject({
 const idParam = z.strictObject({ id: uuid });
 const letterParam = z.strictObject({
   id: uuid,
-  number: z.coerce.number().int().positive().max(500),
+  number: z.coerce.number().int().positive().max(completionHistoryLimit),
 });
 type Tx = CompletionTransaction;
 type Scope = { unitId: string; floorId: string };
@@ -188,7 +192,7 @@ function registerCompletion(
   async function mutate(
     tx: Tx,
     id: string,
-    state: State,
+    { state, bytes }: Awaited<ReturnType<typeof replayCompletion>>,
     scopes: Scope[],
     actor: Actor,
     command: z.infer<typeof completionCommand>,
@@ -238,22 +242,24 @@ function registerCompletion(
           amountSen: invoice.amountSen,
         });
       }
+      const metadata = {
+        version: result.state.version,
+        timestamp,
+        firstPaid,
+        feeSen,
+        ...(invoiceId && { invoiceId }),
+        ...(command.action === "SIGN" && {
+          letterTemplate: unicodeLetterTemplate,
+        }),
+        command,
+      };
+      assertCompletionAppendBudget(bytes, metadata);
       await tx.appendCompletion({
         target: id,
         action: eventName,
         actorId: actor.userId,
         activeRole: actor.userId === provider ? null : actor.role,
-        metadata: {
-          version: result.state.version,
-          timestamp,
-          firstPaid,
-          feeSen,
-          ...(invoiceId && { invoiceId }),
-          ...(command.action === "SIGN" && {
-            letterTemplate: unicodeLetterTemplate,
-          }),
-          command,
-        },
+        metadata,
       });
       if (remindersEnabled)
         await enqueueCompletionReminders(
@@ -615,7 +621,8 @@ function registerCompletion(
             };
           })()
         : await assignedCase(tx, req, id);
-      const state = await stateFor(tx, id, record.scopes);
+      const replay = await replayCompletion(tx, id, record.scopes);
+      const { state } = replay;
       if (bktEnabled && input.command.action === "REFER" && !state.bkt)
         fail(409, "Rekod penerimaan BKT latihan dahulu.");
       if (state.version !== input.version)
@@ -623,7 +630,7 @@ function registerCompletion(
       const next = await mutate(
         tx,
         id,
-        state,
+        replay,
         record.scopes,
         actor,
         input.command,
@@ -705,13 +712,14 @@ function registerCompletion(
     return repository.transaction(async (tx) => {
       const role = await tx.lockApplicant(operator);
       const record = await applicantRecord(tx, id, operator.userId);
-      const state = await stateFor(tx, record.row.id, record.scopes);
+      const replay = await replayCompletion(tx, record.row.id, record.scopes);
+      const { state } = replay;
       if (state.version !== input.version)
         fail(409, "Versi aliran latihan sudah berubah.");
       const next = await mutate(
         tx,
         record.row.id,
-        state,
+        replay,
         record.scopes,
         { role, userId: operator.userId },
         input.command,
@@ -817,7 +825,8 @@ function registerCompletion(
         fail(401, "Callback latihan tidak sah.");
       return repository.transaction(async (tx) => {
         const record = await lockedRow(tx, id);
-        const state = await stateFor(tx, id, record.scopes);
+        const replay = await replayCompletion(tx, id, record.scopes);
+        const { state } = replay;
         const event = verified.event;
         if (
           !state.invoice ||
@@ -831,7 +840,7 @@ function registerCompletion(
         await mutate(
           tx,
           id,
-          state,
+          replay,
           record.scopes,
           {
             userId: provider,

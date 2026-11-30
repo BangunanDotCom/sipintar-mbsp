@@ -3658,17 +3658,24 @@ describe("Issue 31 integrated synthetic portal", () => {
       expect((await request(ppsk,monitor)).statusCode).toBe(403);
       expect((await request(ict,monitor)).statusCode).toBe(200);
       await db.applicationDraft.update({where:{id:cross.id},data:{version:{increment:1}}});
+      const target = await db.trainingReminderOutbox.findFirstOrThrow({
+        where: { draftId: draft.id },
+      });
+      const envelope = `<staylink-training-${target.id}@example.test>`;
       let attempts = 0;
-      const send = async () => {
+      const send = async ({ messageId }: { messageId: string }) => {
+        if (messageId !== envelope) return;
         attempts++;
-        throw Object.assign(new Error("fixture refused"),{code:"ECONNREFUSED"});
+        throw Object.assign(new Error("fixture refused"), { code: "ECONNREFUSED" });
       };
-      await Promise.all([deliverTrainingReminders(send),deliverTrainingReminders(send)]);
+      await Promise.all([deliverTrainingReminders(send), deliverTrainingReminders(send)]);
       expect(attempts).toBe(1);
-      const target = await db.trainingReminderOutbox.findFirstOrThrow({where:{draftId:draft.id}});
-      expect(target).toMatchObject({status:"FAILED",attempts:1,lastError:"SMTP_TEMPORARY"});
+      expect(await db.trainingReminderOutbox.findUnique({ where: { id: target.id } }))
+        .toMatchObject({ status: "FAILED", attempts: 1, lastError: "SMTP_TEMPORARY" });
       await db.trainingReminderOutbox.update({where:{id:target.id},data:{availableAt:new Date(0)}});
-      await deliverTrainingReminders(async()=>{attempts++;});
+      await deliverTrainingReminders(async ({ messageId }) => {
+        if (messageId === envelope) attempts++;
+      });
       expect(attempts).toBe(2);
       expect(await db.trainingReminderOutbox.findUnique({where:{id:target.id}})).toMatchObject({status:"SENT",attempts:2});
       expect(await db.trainingReminderOutbox.findFirst({where:{draftId:cross.id}})).toMatchObject({status:"CANCELLED"});

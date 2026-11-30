@@ -17,7 +17,7 @@ const key = (
 ) => entry.stage + ":" + entry.event;
 
 export async function reconcileSyntheticLedger(
-  tx: Pick<CompletionTransaction, "events" | "ledgerEvents" | "financial">,
+  tx: Pick<CompletionTransaction, "history" | "ledgerEvents" | "financial">,
   submissionId: string,
   caseId: string,
   unitIds: readonly string[],

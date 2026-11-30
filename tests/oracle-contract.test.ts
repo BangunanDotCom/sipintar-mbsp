@@ -59,7 +59,7 @@ it("preserves date-only, UTC, Boolean and optional text contracts", () => {
 
 it("inventories all Prisma tables and all user-defined DDL names as STL", async () => {
   const inventories = await Promise.all(
-    ["001", "002", "003", "004", "005", "006", "007"].map(
+    ["001", "002", "003", "004", "005", "006", "007", "008", "009"].map(
       async (number) =>
         JSON.parse(
           await readFile(`database/oracle/${number}-inventory.json`, "utf8"),
@@ -94,4 +94,26 @@ it("inventories all Prisma tables and all user-defined DDL names as STL", async 
   expect(ddl).not.toMatch(
     /\b(?:DROP|TRUNCATE|DELETE FROM|CREATE OR REPLACE|CREATE SEQUENCE)\b/i,
   );
+});
+
+it("allows the Oracle TLS rehearsal only for an explicit synthetic loopback origin", async () => {
+  const { oracleLabHttpsEnabled } =
+    await import("../apps/api/src/oracle/lab-https");
+  const options = {
+    NODE_ENV: "test",
+    STAYLINK_ORACLE_LAB_HTTP: "true",
+    STAYLINK_ORACLE_LAB_HTTPS: "true",
+    APP_ORIGIN: "https://localhost:5443",
+  };
+  expect(oracleLabHttpsEnabled(options)).toBe(true);
+  for (const change of [
+    { NODE_ENV: "production" },
+    { STAYLINK_ORACLE_LAB_HTTP: "false" },
+    { STAYLINK_ORACLE_LAB_HTTPS: "false" },
+    { STAYLINK_DEMO_HOST: "true" },
+    { APP_ORIGIN: "https://external.invalid" },
+    { APP_ORIGIN: "http://localhost:5173" },
+    { APP_ORIGIN: "https://localhost:5443/path" },
+  ])
+    expect(oracleLabHttpsEnabled({ ...options, ...change })).toBe(false);
 });

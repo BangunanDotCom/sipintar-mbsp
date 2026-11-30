@@ -96,6 +96,7 @@ model UserRoleAssignment {
  startsAt DateTime @default(now())
  endsAt DateTime?
  status String @default("ACTIVE")
+ appointmentKind String @default("STANDARD")
  authorizedBy String?
  reference String
  createdAt DateTime @default(now())
@@ -455,8 +456,8 @@ model SyntheticSubmission {
 
 model TrainingReminderOutbox {
  id String @id @default(uuid())
- draftId String
- draftVersion Int
+ draftId String?
+ draftVersion Int?
  recipientId String
  source String
  kind String @default("DRAFT_INACTIVE")

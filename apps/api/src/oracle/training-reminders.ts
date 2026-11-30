@@ -6,6 +6,8 @@ import { randomUUID } from "node:crypto";
 import oracledb from "oracledb";
 import { draftInactivityDays } from "../../../../packages/shared/src/draft-inactivity.js";
 import { fail } from "../auth.js";
+import { staffAppointmentReminder } from "../training-staffing.js";
+import { eligibleOracleStaffAppointment } from "./training-staffing.js";
 import { stateFor } from "../synthetic-completion-journal.js";
 import {
   oracleTrainingRemindersEnabled,
@@ -251,8 +253,8 @@ export function createOracleTrainingReminders(pool: OraclePool) {
   };
   type Claimed = {
     id: string;
-    draftId: string;
-    draftVersion: number;
+    draftId: string | null;
+    draftVersion: number | null;
     recipientId: string;
     kind: string;
     context: string | null;
@@ -264,7 +266,8 @@ export function createOracleTrainingReminders(pool: OraclePool) {
     connection: oracledb.Connection,
     row: Claimed,
   ) {
-    if (!oracleCompletionEnabled()) return null;
+    if (!oracleCompletionEnabled() || row.draftId === null || row.draftVersion === null)
+      return null;
     const parsed = technicalReminderContext.safeParse(
       JSON.parse(row.context ?? "null"),
     );
@@ -329,7 +332,7 @@ export function createOracleTrainingReminders(pool: OraclePool) {
         unit.floorIds.map((floorId) => ({ unitId: unit.id, floorId })),
       );
       const state = await stateFor(
-        { events: (id) => journal.events(connection, id) },
+        journal.onConnection(connection),
         submissionId,
         scopes,
       );
@@ -426,34 +429,43 @@ export function createOracleTrainingReminders(pool: OraclePool) {
                 )
               : [];
           const caseCopy = caseReminderCopy(entry.kind);
+          const staffCopy =
+            entry.kind === staffAppointmentReminder
+              ? await eligibleOracleStaffAppointment(pool, connection, entry)
+              : null;
           const email =
             entry.kind === "DRAFT_INACTIVE"
               ? draft?.initiatedByUserId === entry.recipientId
                 ? draft.email
                 : null
-              : caseCopy
-                ? await eligibleCaseRecipient(
-                    {
-                      ...review.onConnection(connection),
-                      events: (id) => journal.events(connection, id),
-                    },
-                    { ...entry, context: JSON.parse(entry.context ?? "null") },
-                    async (id) => {
-                      await connection.execute(
-                        `SELECT ID FROM ${users} WHERE ID=:id FOR UPDATE WAIT 5`,
-                        { id },
-                      );
-                      const [user] = await queryRows<{ EMAIL: string }>(
-                        connection,
-                        `SELECT EMAIL FROM ${users} WHERE ID=:id AND KIND='APPLICANT'
+              : entry.kind === staffAppointmentReminder
+                ? (staffCopy?.email ?? null)
+                : caseCopy
+                  ? await eligibleCaseRecipient(
+                      {
+                        ...review.onConnection(connection),
+                        ...journal.onConnection(connection),
+                      },
+                      {
+                        ...entry,
+                        context: JSON.parse(entry.context ?? "null"),
+                      },
+                      async (id) => {
+                        await connection.execute(
+                          `SELECT ID FROM ${users} WHERE ID=:id FOR UPDATE WAIT 5`,
+                          { id },
+                        );
+                        const [user] = await queryRows<{ EMAIL: string }>(
+                          connection,
+                          `SELECT EMAIL FROM ${users} WHERE ID=:id AND KIND='APPLICANT'
                           AND STATUS='ACTIVE' AND EMAIL_VERIFIED=1 AND IDENTIFICATION_HASH IS NOT NULL`,
-                        { id },
-                      );
-                      return user?.EMAIL ?? null;
-                    },
-                    oracleCompletionEnabled(),
-                  )
-                : await technicalRecipient(connection, entry);
+                          { id },
+                        );
+                        return user?.EMAIL ?? null;
+                      },
+                      oracleCompletionEnabled(),
+                    )
+                  : await technicalRecipient(connection, entry);
           if (!email?.toLowerCase().endsWith("@example.test")) {
             await connection.execute(
               `UPDATE ${outbox} SET STATUS='CANCELLED',LEASE_UNTIL=NULL,LAST_ERROR='SCOPE_CHANGED' WHERE ID=:id`,
@@ -461,14 +473,16 @@ export function createOracleTrainingReminders(pool: OraclePool) {
             );
             return null;
           }
-          const copy = caseCopy ?? reminderCopy(entry.kind);
+          const copy = staffCopy ?? caseCopy ?? reminderCopy(entry.kind);
           if (entry.kind !== "DRAFT_INACTIVE" && !entry.notifiedAt) {
             await notify(
               connection,
               entry.recipientId,
-              caseCopy
-                ? "TRAINING_CASE_REMINDER"
-                : "TRAINING_TECHNICAL_REMINDER",
+              staffCopy
+                ? "TRAINING_STAFF_APPOINTMENT"
+                : caseCopy
+                  ? "TRAINING_CASE_REMINDER"
+                  : "TRAINING_TECHNICAL_REMINDER",
               copy,
             );
             await connection.execute(
@@ -476,7 +490,11 @@ export function createOracleTrainingReminders(pool: OraclePool) {
               { id },
             );
           }
-          return { ...entry, email, copy };
+          return {
+            ...entry,
+            email,
+            copy: { subject: copy.subject, text: copy.text },
+          };
         });
         if (!row) continue;
         let status = "SENT",

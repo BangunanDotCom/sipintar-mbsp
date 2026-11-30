@@ -1,5 +1,9 @@
 import { withOracleBrowserFixture } from "./oracle-fixtures";
-import { activationLink, openPremisesDraft, registerApplicant } from "./applicant-fixtures";
+import {
+  activationLink,
+  openPremisesDraft,
+  registerApplicant,
+} from "./applicant-fixtures";
 import { awaitDraftRequestBudget } from "./request-budget";
 import { expect } from "@playwright/test";
 import { test } from "./parity-browser-test";
@@ -93,6 +97,7 @@ test("mobile menu, responsive layouts and readable forms", async ({ page }) => {
 });
 test("registration, real email activation, login, role selection and company creation", async ({
   page,
+  baseURL,
 }) => {
   const email = `e2e-${randomUUID()}@example.test`;
   const password = `Aa1!${randomBytes(24).toString("hex")}`;
@@ -115,7 +120,20 @@ test("registration, real email activation, login, role selection and company cre
   await page.goto("/log-masuk");
   await page.getByLabel("E-mel", { exact: true }).fill(email);
   await page.getByLabel("Kata laluan", { exact: true }).fill(password);
+  const login = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === "/api/auth/login" &&
+      response.request().method() === "POST",
+  );
   await page.getByRole("button", { name: "Log Masuk", exact: true }).click();
+  const response = await login;
+  expect(response.ok()).toBe(true);
+  if (process.env.STAYLINK_ORACLE_LAB_HTTPS === "true") {
+    const cookies = await page.context().cookies(baseURL);
+    expect(cookies.filter(({ name }) => name === "staylink")).toMatchObject([
+      { httpOnly: true, secure: true, sameSite: "Strict" },
+    ]);
+  }
   await expect(
     page.getByRole("heading", { name: "Pilih peranan untuk meneruskan" }),
   ).toBeVisible();
@@ -148,6 +166,7 @@ test("registration, real email activation, login, role selection and company cre
 test("officer invite, password activation, QR enrollment and MFA verification", async ({
   page,
   request,
+  baseURL,
 }) => {
   // Provision through the authorized API using a local test administrator session.
   const { db, hash, token } = await import("../../apps/api/src/core");
@@ -201,7 +220,7 @@ test("officer invite, password activation, QR enrollment and MFA verification", 
   const invited = await request.post("/api/admin/officers", {
     headers: {
       cookie: `staylink=${raw}`,
-      origin: "http://localhost:5173",
+      origin: new URL(baseURL!).origin,
       "x-csrf-token": csrf,
     },
     data: {
@@ -296,9 +315,11 @@ function delegationPdf() {
 test("Phase 2A: one applicant manages two companies, a private PDF and an invited second representative", async ({
   page,
   browser,
+  baseURL,
 }) => {
   const recipientContext = await browser.newContext({
-    baseURL: "http://localhost:5173",
+    baseURL,
+    ignoreHTTPSErrors: process.env.STAYLINK_HTTPS_REHEARSAL === "true",
     reducedMotion: "reduce",
   });
   const recipientPage = await recipientContext.newPage();
@@ -973,7 +994,7 @@ test("K02 records one physical unit across two floors and keeps its UUID", async
   const root = `/api/application-drafts/${id}`;
   const session = await page.request.get("/api/auth/me");
   const headers = {
-    Origin: "http://localhost:5173",
+    Origin: new URL(page.url()).origin,
     "X-CSRF-Token": (await session.json()).csrf,
   };
   const draft = await page.request.get(root);

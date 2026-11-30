@@ -373,12 +373,15 @@ export async function delegationRoutes(app: FastifyInstance) {
           fail(403, "Pengesah bebas diperlukan.");
         if (input.expectedRevision !== rep.verificationRevision)
           fail(409, "Versi pengesahan sudah berubah.");
+        const [{ now }] = await tx.$queryRaw<
+          { now: Date }[]
+        >`SELECT clock_timestamp() AS now`;
         if (
           doc.authorityType !== rep.authorityType ||
-          !cleanDelegation(doc, new Date())
+          !cleanDelegation(doc, now)
         )
           fail(409, "Surat kuasa versi semasa belum layak.");
-        await delegationBytes(tx, doc);
+        await delegationBytes(tx, doc, now);
         const next = await tx.companyRepresentative.update({
           where: { id },
           data: {
@@ -416,6 +419,9 @@ export async function delegationRoutes(app: FastifyInstance) {
             message: input.reason,
           },
         });
+        const finalizedAt = await principalAtUse(tx, s, "PIC");
+        if (!cleanDelegation(doc, finalizedAt))
+          fail(409, "Surat kuasa versi semasa belum layak.");
         return {
           ok: true,
           verificationRevision: next.verificationRevision,
