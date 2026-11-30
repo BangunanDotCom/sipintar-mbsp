@@ -97,6 +97,7 @@ test("mobile menu, responsive layouts and readable forms", async ({ page }) => {
 });
 test("registration, real email activation, login, role selection and company creation", async ({
   page,
+  baseURL,
 }) => {
   const email = `e2e-${randomUUID()}@example.test`;
   const password = `Aa1!${randomBytes(24).toString("hex")}`;
@@ -128,10 +129,10 @@ test("registration, real email activation, login, role selection and company cre
   const response = await login;
   expect(response.ok()).toBe(true);
   if (process.env.STAYLINK_ORACLE_LAB_HTTPS === "true") {
-    const cookie = response.headers()["set-cookie"];
-    expect(cookie).toMatch(/\bHttpOnly\b/i);
-    expect(cookie).toMatch(/\bSecure\b/i);
-    expect(cookie).toMatch(/\bSameSite=Strict\b/i);
+    const cookies = await page.context().cookies(baseURL);
+    expect(cookies.filter(({ name }) => name === "staylink")).toMatchObject([
+      { httpOnly: true, secure: true, sameSite: "Strict" },
+    ]);
   }
   await expect(
     page.getByRole("heading", { name: "Pilih peranan untuk meneruskan" }),
