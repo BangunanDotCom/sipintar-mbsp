@@ -76,7 +76,7 @@ async function loadMigration(
   if (
     statements.some(
       (step) =>
-        !/^(?:(?:CREATE (?:UNIQUE )?(?:TABLE|INDEX|VIEW|TRIGGER))|ALTER TABLE) STL_[A-Z0-9_]+\b/.test(
+        !/^(?:(?:CREATE (?:UNIQUE )?(?:TABLE|INDEX|VIEW|TRIGGER|PACKAGE(?: BODY)?))|ALTER TABLE) STL_[A-Z0-9_]+\b/.test(
           step,
         ),
     )
@@ -160,6 +160,16 @@ async function applyMigration(
 
 export async function migrateOracle(connection: Connection, apply: boolean) {
   await preflight(connection);
+  // Verify the installation-only dependency before any new DDL.
+  try {
+    await connection.execute("SELECT SYS.DBMS_CRYPTO.HASH(HEXTORAW('53544C'),4) FROM DUAL");
+    const { rows } = await connection.execute(
+      "SELECT 1 FROM SESSION_PRIVS WHERE PRIVILEGE='CREATE PROCEDURE'",
+    );
+    if (!rows?.length) throw Error("CREATE PROCEDURE required");
+  } catch {
+    throw Error("Owner pemasangan 011 memerlukan CREATE PROCEDURE dan EXECUTE SYS.DBMS_CRYPTO secara terus.");
+  }
   const historyDdl = await readFile(
     new URL("000-history.sql", directory),
     "utf8",
@@ -187,6 +197,7 @@ export async function migrateOracle(connection: Connection, apply: boolean) {
   const replaySegments = await loadMigration("008-completion-replay-segments");
   const staffing = await loadMigration("009-training-staffing");
   const reportScope = await loadMigration("010-report-scope-index");
+  const outboxScope = await loadMigration("011-outbox-scope");
   const migrations = [
     baseline,
     completion,
@@ -198,6 +209,7 @@ export async function migrateOracle(connection: Connection, apply: boolean) {
     replaySegments,
     staffing,
     reportScope,
+    outboxScope,
   ];
   const inventoryThrough = (count: number) => {
     const expected = new Set(

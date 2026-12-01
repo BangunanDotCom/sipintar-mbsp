@@ -1,11 +1,9 @@
-import { lockTrainingOutboxCase } from "./training-outbox-locks.js";
-import { requireSyntheticSnapshotAuthority } from "./synthetic-submissions.js";
+import { loadTrainingOutboxCase, postgresOutboxEvents } from "./training-outbox-scope.js";
 import {
   caseReminderCopy,
-  eligibleCaseRecipient,
+  eligibleScopedCaseRecipient,
 } from "./training-case-reminders.js";
 import { completionSandbox } from "./synthetic-completion-gate.js";
-import { postgresCompletionHistory } from "./postgres-completion-history.js";
 import {
   eligibleStaffAppointment,
   staffAppointmentReminder,
@@ -22,7 +20,6 @@ import { loadSyntheticOwnerPolicy } from "./synthetic-owner-policy.js";
 import { syntheticPortalDatabase } from "./synthetic-portal-gate.js";
 import {
   lockSyntheticOfficer,
-  postgresSyntheticReviewTransaction,
   syntheticReviewOfficer,
 } from "./synthetic-portal-review.js";
 import { draftInactivityDays } from "../../../packages/shared/src/draft-inactivity.js";
@@ -141,7 +138,12 @@ export async function scheduleTrainingReminders(database = db) {
       25,
     );
     let queued = 0;
-    for (const draft of due) if (await enqueue(tx, draft, "SCHEDULE")) queued++;
+    for (const draft of due) {
+      const [result] = await tx.$queryRaw<{ queued: boolean }[]>`
+        SELECT public.staylink_outbox_append_draft(${randomUUID()}::text,${draft.id}::text,${draft.version}::integer) AS queued
+      `;
+      if (result.queued) queued++;
+    }
     return queued;
   });
 }
@@ -239,32 +241,22 @@ export async function deliverTrainingReminders(
       } else if (row.kind === staffAppointmentReminder) {
         email = staffCopy?.email ?? null;
       } else if (caseCopy) {
-        email = await eligibleCaseRecipient(
-          {
-            ...postgresSyntheticReviewTransaction(tx),
-            lockSubmission: (id) =>
-              lockTrainingOutboxCase(tx, row.recipientId, null, id),
-            requireSnapshotAuthority: (submission) =>
-              requireSyntheticSnapshotAuthority(tx, submission, false),
-            ...postgresCompletionHistory(tx),
-          },
-          row,
-          async (id) => {
-            await lockTrainingOutboxCase(tx, id, null, null);
-            const user = await tx.user.findFirst({
-              where: {
-                id,
-                kind: "APPLICANT",
-                status: "ACTIVE",
-                emailVerified: true,
-                identificationHash: { not: null },
-              },
-              select: { email: true },
-            });
-            return user?.email ?? null;
-          },
-          completionSandbox(),
-        );
+        try {
+          const claim = await loadTrainingOutboxCase(tx, id);
+          const user = claim && await tx.user.findUnique({
+            where: { id: row.recipientId },
+            select: { email: true },
+          });
+          if (claim?.reviewStatus && user)
+            email = await eligibleScopedCaseRecipient(
+              postgresOutboxEvents(tx, id, claim.id), row, claim.id,
+              user.email, claim.now, claim.reviewStatus, claim.scopes,
+              completionSandbox(),
+            );
+        } catch (error) {
+          if (!(error instanceof Error) || !("statusCode" in error) ||
+            ![403,404,409].includes(Number(error.statusCode))) throw error;
+        }
       } else {
         email = await eligibleTechnicalRecipient(tx, row);
       }
@@ -281,23 +273,9 @@ export async function deliverTrainingReminders(
       }
       const copy = staffCopy ?? caseCopy ?? reminderCopy(row.kind);
       if (row.kind !== "DRAFT_INACTIVE" && !row.notifiedAt) {
-        await tx.notification.create({
-          select: { id: true },
-          data: {
-            userId: row.recipientId,
-            type: staffCopy
-              ? "TRAINING_STAFF_APPOINTMENT"
-              : caseCopy
-                ? "TRAINING_CASE_REMINDER"
-                : "TRAINING_TECHNICAL_REMINDER",
-            title: copy.subject,
-            message: copy.text,
-          },
-        });
-        await tx.trainingReminderOutbox.update({
-          where: { id },
-          data: { notifiedAt: new Date() },
-        });
+        await tx.$queryRaw`SELECT public.staylink_outbox_notify(
+          ${id}::text,${copy.subject}::text,${copy.text}::text
+        )`;
       }
       return {
         ...row,

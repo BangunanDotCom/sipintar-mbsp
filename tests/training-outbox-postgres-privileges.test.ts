@@ -88,6 +88,19 @@ it.runIf(Boolean(workerUrl))(
       await denied(
         worker.$queryRaw`SELECT "passwordHash" FROM users WHERE id=${user.id}`,
       );
+      await denied(worker.$queryRaw`SELECT content FROM delegation_documents WHERE false`);
+      await denied(worker.$queryRaw`SELECT "storageKey" FROM application_documents WHERE false`);
+      await denied(worker.$queryRaw`SELECT snapshot FROM synthetic_submissions WHERE false`);
+      await denied(worker.$queryRaw`SELECT metadata FROM audit_logs WHERE false`);
+      await denied(worker.$executeRaw`INSERT INTO audit_logs (id,action)
+        SELECT 'synthetic-denied','SYNTHETIC_PORTAL_COMPLETION' WHERE false`);
+      await denied(worker.$executeRaw`UPDATE synthetic_submissions SET snapshot='{}' WHERE false`);
+      await denied(worker.$executeRaw`UPDATE training_reminder_outbox SET "recipientId"='synthetic-denied' WHERE false`);
+      await denied(worker.$executeRaw`UPDATE training_reminder_outbox SET "notifiedAt"=now() WHERE false`);
+      await denied(worker.$queryRaw`SELECT public.staylink_lock_outbox_case('missing',NULL,NULL)`);
+      const arbitraryClaim = await worker.$queryRaw`
+        SELECT * FROM public.staylink_outbox_claimed_case('not-a-claim')`;
+      expect(arbitraryClaim).toEqual([]);
       await denied(
         worker.$executeRaw`CREATE TABLE public.stl_p0_outbox_forbidden (id integer)`,
       );

@@ -1,0 +1,5 @@
+[
+  {"type":"VIEW","name":"STL_OUTBOX_DUE_DRAFTS"},
+  {"type":"PACKAGE","name":"STL_OUTBOX_SCOPE"},
+  {"type":"PACKAGE BODY","name":"STL_OUTBOX_SCOPE"}
+]

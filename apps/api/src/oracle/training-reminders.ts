@@ -1,13 +1,13 @@
 import {
   caseReminderCopy,
-  eligibleCaseRecipient,
+  eligibleScopedCaseRecipient,
 } from "../training-case-reminders.js";
 import { randomUUID } from "node:crypto";
 import oracledb from "oracledb";
 import { draftInactivityDays } from "../../../../packages/shared/src/draft-inactivity.js";
 import { fail } from "../auth.js";
-import { staffAppointmentReminder } from "../training-staffing.js";
-import { eligibleOracleStaffAppointment } from "./training-staffing.js";
+import { staffAppointmentReminder, staffReminderContext, staffReminderCopy, trainingStaffingEnabled } from "../training-staffing.js";
+import { oracleTrainingOutboxScope } from "./training-outbox-scope.js";
 import { stateFor } from "../synthetic-completion-journal.js";
 import {
   oracleTrainingRemindersEnabled,
@@ -17,7 +17,6 @@ import {
 } from "../training-reminders.js";
 import {
   technicalReminderContext,
-  technicalReminderInventory,
 } from "../training-technical-reminders.js";
 import { createOracleAuditRepository } from "./audit.js";
 import { oracleCompletionEnabled } from "./completion-gate.js";
@@ -30,7 +29,6 @@ import {
   queryRows,
   timestamp,
 } from "./query.js";
-import { createOracleCompletionRepository } from "./synthetic-completion.js";
 import { createOracleSyntheticReviewRepository } from "./synthetic-review.js";
 
 type StaleDraft = {
@@ -96,14 +94,13 @@ export function createOracleTrainingReminders(pool: OraclePool) {
   const submissions = oracleTable(pool, "STL_SYNTHETIC_SUBMISSIONS");
   const auditTable = oracleTable(pool, "STL_AUDIT_LOGS");
   const notifications = oracleTable(pool, "STL_NOTIFICATIONS");
-  const assignments = oracleTable(pool, "STL_USER_ROLE_ASSIGNMENTS");
-  const permissions = oracleTable(pool, "STL_PERMISSIONS");
   const outbox = oracleTable(pool, "STL_TRAINING_REMINDER_OUTBOX");
   const review = createOracleSyntheticReviewRepository(pool);
-  const journal = createOracleCompletionRepository(pool);
+  const workerScope = oracleTrainingOutboxScope(pool);
+  const dueDrafts = oracleTable(pool, "STL_OUTBOX_DUE_DRAFTS");
   const audit = createOracleAuditRepository(pool);
   const fields = `ID AS "id",DRAFT_ID AS "draftId",DRAFT_VERSION AS "draftVersion",RECIPIENT_ID AS "recipientId",
-     KIND AS "kind",CONTEXT AS "context",AVAILABLE_AT AS "availableAt",ATTEMPTS AS "attempts",NOTIFIED_AT AS "notifiedAt"`;
+     KIND AS "kind",CONTEXT AS "context",AVAILABLE_AT AS "availableAt",ATTEMPTS AS "attempts",NOTIFIED_AT AS "notifiedAt",LEASE_UNTIL AS "leaseUntil"`;
   const scope = `D.STATUS='DRAFT' AND D.UPDATED_AT<=SYSTIMESTAMP-NUMTODSINTERVAL(${draftInactivityDays},'DAY')
     AND P.DISTRICT_ID IN ('SPU','SPT','SPS') AND U.KIND='APPLICANT' AND U.STATUS='ACTIVE'
     AND U.EMAIL_VERIFIED=1 AND LOWER(U.EMAIL) LIKE '%@example.test'
@@ -261,6 +258,7 @@ export function createOracleTrainingReminders(pool: OraclePool) {
     availableAt: Date;
     attempts: number;
     notifiedAt: Date | null;
+    leaseUntil: Date;
   };
   async function technicalRecipient(
     connection: oracledb.Connection,
@@ -290,76 +288,22 @@ export function createOracleTrainingReminders(pool: OraclePool) {
       return null;
     }
     if (assigned !== row.recipientId) return null;
-    await connection.execute(
-      `SELECT ID FROM ${users} WHERE ID=:id FOR UPDATE WAIT 5`,
-      { id: assigned },
-    );
-    await connection.execute(
-      `SELECT ID FROM ${assignments} WHERE USER_ID=:id AND ROLE_ID=:role FOR UPDATE WAIT 5`,
-      { id: assigned, role },
-    );
-    const [user] = await queryRows<{ EMAIL: string }>(
-      connection,
-      `SELECT U.EMAIL FROM ${users} U
-      WHERE U.ID=:id AND U.KIND='OFFICER' AND U.STATUS='ACTIVE' AND U.EMAIL_VERIFIED=1 AND LOWER(U.EMAIL) LIKE '%@example.test'
-      AND EXISTS (SELECT 1 FROM ${assignments} A JOIN ${permissions} P ON A.ROLE_ID=P.ROLE_ID
-        WHERE A.USER_ID=U.ID AND A.ROLE_ID=:role AND A.DISTRICT_ID=:district AND A.STATUS='ACTIVE'
-        AND P.ACTION=:permission AND A.STARTS_AT<=SYSTIMESTAMP AND (A.ENDS_AT IS NULL OR A.ENDS_AT>SYSTIMESTAMP))`,
-      {
-        id: assigned,
-        role,
-        district,
-        permission: role === "PPSK" ? "areas.read" : "profile",
-      },
-    );
-    if (!user) return null;
-    const tx = review.onConnection(connection);
-    await tx.lockSubmission(submissionId);
-    const submission = await tx.activeSubmission(submissionId);
-    if (
-      !submission ||
-      submission.actorId === assigned ||
-      submission.draftId !== row.draftId ||
-      submission.draftVersion !== row.draftVersion
-    )
+    const claim = await workerScope.claim(connection, row.id);
+    if (claim?.case?.id !== submissionId || claim.case.district !== district)
       return null;
-    const inventory = technicalReminderInventory.safeParse(submission.snapshot);
-    if (!inventory.success || inventory.data.districtId !== district)
+    const state = await stateFor(claim.case.tx, submissionId, claim.case.scopes);
+    const referral = state.referral;
+    if (state.closed || referral?.version !== referralVersion) return null;
+    if (row.kind === "TECH_PRE_DUE"
+      ? claim.now.getTime() >= referral.deadline
+      : claim.now.getTime() < referral.deadline)
       return null;
-    try {
-      await tx.requireSnapshotAuthority(submission);
-      const scopes = inventory.data.units.flatMap((unit) =>
-        unit.floorIds.map((floorId) => ({ unitId: unit.id, floorId })),
-      );
-      const state = await stateFor(
-        journal.onConnection(connection),
-        submissionId,
-        scopes,
-      );
-      const referral = state.referral;
-      if (state.closed || referral?.version !== referralVersion) return null;
-      if (
-        row.kind === "TECH_PRE_DUE"
-          ? Date.now() >= referral.deadline
-          : Date.now() < referral.deadline
-      )
-        return null;
-      const outstanding = referral.departments.filter(
-        (dept) => !referral.comments[dept],
-      );
-      return (role === "PPSK" ? outstanding.length : outstanding.includes(role))
-        ? user.EMAIL
-        : null;
-    } catch (err) {
-      if (
-        err instanceof Error &&
-        "statusCode" in err &&
-        [404, 409].includes(Number(err.statusCode))
-      )
-        return null;
-      throw err;
-    }
+    const outstanding = referral.departments.filter((department) => !referral.comments[department]);
+    return (role === "PPSK" ? outstanding.length > 0 : outstanding.includes(role))
+      ? claim.email
+      : null;
   }
+
   function ensureEnabled() {
     if (!oracleTrainingRemindersEnabled())
       throw Error("Gerbang peringatan Oracle makmal tertutup.");
@@ -369,24 +313,17 @@ export function createOracleTrainingReminders(pool: OraclePool) {
     async schedule() {
       ensureEnabled();
       return pool.transaction(async (connection) => {
-        const due = await readEligible(
+        const due = await queryRows<{ ID: string; VERSION: number }>(
           connection,
-          `NOT EXISTS (SELECT 1 FROM ${outbox} O WHERE O.DRAFT_ID=D.ID AND
-          O.DRAFT_VERSION=D.VERSION AND O.KIND='DRAFT_INACTIVE')`,
+          `SELECT D.ID,D.VERSION FROM ${dueDrafts} D WHERE NOT EXISTS (
+             SELECT 1 FROM ${outbox} O WHERE O.DRAFT_ID=D.ID AND O.DRAFT_VERSION=D.VERSION
+             AND O.KIND='DRAFT_INACTIVE'
+           ) ORDER BY D.UPDATED_AT,D.ID FETCH FIRST 25 ROWS ONLY`,
           {},
-          25,
         );
         let queued = 0;
-        for (const { id } of due) {
-          const [locked] = await queryRows(
-            connection,
-            `SELECT ID FROM ${drafts} WHERE ID=:id FOR UPDATE SKIP LOCKED`,
-            { id },
-          );
-          if (!locked) continue;
-          const [fresh] = await readEligible(connection, "D.ID=:id", { id }, 1);
-          if (fresh && (await enqueue(connection, fresh, "SCHEDULE"))) queued++;
-        }
+        for (const { ID, VERSION } of due)
+          if (await workerScope.queueDraft(connection, randomUUID(), ID, VERSION)) queued++;
         return queued;
       });
     },
@@ -403,14 +340,13 @@ export function createOracleTrainingReminders(pool: OraclePool) {
         );
       });
       for (const { ID: id } of ready) {
-        const leaseUntil = timestamp(new Date(Date.now() + 60_000));
         const row = await pool.transaction(async (connection) => {
           if (
             !(await affected(
               connection,
-              `UPDATE ${outbox} SET STATUS='SENDING',LEASE_UNTIL=:leaseUntil,ATTEMPTS=ATTEMPTS+1
+              `UPDATE ${outbox} SET STATUS='SENDING',LEASE_UNTIL=CAST(SYSTIMESTAMP+INTERVAL '60' SECOND AS TIMESTAMP(3) WITH TIME ZONE),ATTEMPTS=ATTEMPTS+1
               WHERE ID=:id AND STATUS IN ('PENDING','FAILED') AND ATTEMPTS<5 AND AVAILABLE_AT<=SYSTIMESTAMP`,
-              { id, leaseUntil },
+              { id },
             ))
           )
             return null;
@@ -419,53 +355,40 @@ export function createOracleTrainingReminders(pool: OraclePool) {
             `SELECT ${fields} FROM ${outbox} WHERE ID=:id`,
             { id },
           );
-          const [draft] =
-            entry.kind === "DRAFT_INACTIVE"
-              ? await readEligible(
-                  connection,
-                  "D.ID=:draftId AND D.VERSION=:version",
-                  { draftId: entry.draftId, version: entry.draftVersion },
-                  1,
-                )
-              : [];
           const caseCopy = caseReminderCopy(entry.kind);
-          const staffCopy =
-            entry.kind === staffAppointmentReminder
-              ? await eligibleOracleStaffAppointment(pool, connection, entry)
-              : null;
-          const email =
-            entry.kind === "DRAFT_INACTIVE"
-              ? draft?.initiatedByUserId === entry.recipientId
-                ? draft.email
-                : null
-              : entry.kind === staffAppointmentReminder
-                ? (staffCopy?.email ?? null)
-                : caseCopy
-                  ? await eligibleCaseRecipient(
-                      {
-                        ...review.onConnection(connection),
-                        ...journal.onConnection(connection),
-                      },
-                      {
-                        ...entry,
-                        context: JSON.parse(entry.context ?? "null"),
-                      },
-                      async (id) => {
-                        await connection.execute(
-                          `SELECT ID FROM ${users} WHERE ID=:id FOR UPDATE WAIT 5`,
-                          { id },
-                        );
-                        const [user] = await queryRows<{ EMAIL: string }>(
-                          connection,
-                          `SELECT EMAIL FROM ${users} WHERE ID=:id AND KIND='APPLICANT'
-                          AND STATUS='ACTIVE' AND EMAIL_VERIFIED=1 AND IDENTIFICATION_HASH IS NOT NULL`,
-                          { id },
-                        );
-                        return user?.EMAIL ?? null;
-                      },
-                      oracleCompletionEnabled(),
-                    )
-                  : await technicalRecipient(connection, entry);
+          const staff = entry.kind === staffAppointmentReminder &&
+            trainingStaffingEnabled("oracle")
+            ? staffReminderContext.safeParse(JSON.parse(entry.context ?? "null"))
+            : null;
+          const staffCopy = staff?.success ? staffReminderCopy(staff.data.action) : null;
+          let email: string | null = null;
+          try {
+            if (
+              entry.kind === "DRAFT_INACTIVE" ||
+              entry.kind === staffAppointmentReminder ||
+              caseCopy
+            ) {
+              const claim = await workerScope.claim(connection, id);
+              if (claim && caseCopy && claim.case)
+                email = await eligibleScopedCaseRecipient(
+                  claim.case.tx,
+                  { ...entry, context: JSON.parse(entry.context ?? "null") },
+                  claim.case.id,
+                  claim.email,
+                  claim.now,
+                  claim.case.reviewStatus,
+                  claim.case.scopes,
+                  oracleCompletionEnabled(),
+                );
+              else if (claim && (entry.kind === "DRAFT_INACTIVE" || staffCopy))
+                email = claim.email;
+            } else {
+              email = await technicalRecipient(connection, entry);
+            }
+          } catch (error) {
+            if (!(error instanceof Error) || !("statusCode" in error) ||
+                ![403, 404, 409].includes(Number(error.statusCode))) throw error;
+          }
           if (!email?.toLowerCase().endsWith("@example.test")) {
             await connection.execute(
               `UPDATE ${outbox} SET STATUS='CANCELLED',LEASE_UNTIL=NULL,LAST_ERROR='SCOPE_CHANGED' WHERE ID=:id`,
@@ -474,22 +397,8 @@ export function createOracleTrainingReminders(pool: OraclePool) {
             return null;
           }
           const copy = staffCopy ?? caseCopy ?? reminderCopy(entry.kind);
-          if (entry.kind !== "DRAFT_INACTIVE" && !entry.notifiedAt) {
-            await notify(
-              connection,
-              entry.recipientId,
-              staffCopy
-                ? "TRAINING_STAFF_APPOINTMENT"
-                : caseCopy
-                  ? "TRAINING_CASE_REMINDER"
-                  : "TRAINING_TECHNICAL_REMINDER",
-              copy,
-            );
-            await connection.execute(
-              `UPDATE ${outbox} SET NOTIFIED_AT=SYSTIMESTAMP WHERE ID=:id`,
-              { id },
-            );
-          }
+          if (entry.kind !== "DRAFT_INACTIVE" && !entry.notifiedAt)
+            await workerScope.notify(connection, id, copy.subject, copy.text);
           return {
             ...entry,
             email,
@@ -525,7 +434,7 @@ export function createOracleTrainingReminders(pool: OraclePool) {
             WHERE ID=:id AND STATUS='SENDING' AND LEASE_UNTIL=:leaseUntil`,
             {
               id,
-              leaseUntil,
+              leaseUntil: timestamp(row.leaseUntil),
               status,
               lastError,
               nextTime: timestamp(
@@ -537,6 +446,9 @@ export function createOracleTrainingReminders(pool: OraclePool) {
       }
     },
     logRun: (outcome: string, metadata: Record<string, unknown>) =>
-      audit.record({ action: "SYNTHETIC_REMINDER_RUN", outcome, metadata }),
+      pool.transaction((connection) => workerScope.recordRun(
+        connection,
+        outcome === "SUCCESS" && typeof metadata.queued === "number" ? metadata.queued : null,
+      )),
   };
 }

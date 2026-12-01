@@ -153,76 +153,13 @@ export async function eligibleCaseRecipient(
       tx,
       submission,
     );
-    if (row.kind === "CASE_CORRECTION")
-      return base.safeParse(row.context).success &&
-        review.status === "CORRECTION_REQUESTED"
-        ? email
-        : null;
-    if (review.status !== "REGISTERED") return null;
-
-    if (row.kind === "CASE_FIRST_PAYMENT") {
-      const expected = reference.safeParse(row.context);
-      if (!expected.success) return null;
-      const payment = await legacyFirstPayment(tx, submissionId);
-      const invoice = payment.invoices[0];
-      return invoice?.id === expected.data.reference &&
-        !payment.settlements.length &&
-        now.getTime() >= invoice.expiresAt
-        ? email
-        : null;
-    }
-    if (!completionEnabled) return null;
-    const scopes = snapshot.units.flatMap(({ id, floorIds }) =>
-      floorIds.map((floorId) => ({ unitId: id, floorId })),
+    return await eligibleScopedCaseRecipient(
+      tx, row, submissionId, email, now, review.status,
+      snapshot.units.flatMap(({ id, floorIds }) =>
+        floorIds.map((floorId) => ({ unitId: id, floorId })),
+      ),
+      completionEnabled,
     );
-    const state = await stateFor(tx, submissionId, scopes);
-    switch (row.kind) {
-      case "CASE_CLOSED":
-        return base.safeParse(row.context).success && state.closed
-          ? email
-          : null;
-      case "CASE_LETTER": {
-        const value = letter.safeParse(row.context);
-        return value.success &&
-          state.letters.some(({ number }) => number === value.data.number)
-          ? email
-          : null;
-      }
-      case "CASE_SECOND_PAYMENT": {
-        const value = reference.safeParse(row.context);
-        return value.success &&
-          !state.closed &&
-          state.invoice?.id === value.data.reference &&
-          !state.invoice.settled &&
-          row.availableAt <= now
-          ? email
-          : null;
-      }
-      case "CASE_SKB_EXPIRY": {
-        const value = expiry.safeParse(row.context);
-        if (
-          !value.success ||
-          state.closed ||
-          now.getTime() < expiryInstant(value.data.date)
-        )
-          return null;
-        const published = new Map(
-          state.letters.flatMap(({ decisions }) =>
-            decisions.map(
-              (item) => [item.unitId + "/" + item.floorId, item] as const,
-            ),
-          ),
-        );
-        return [...published.values()].some(
-          (item) =>
-            item.outcome === "SKB" && item.conditionUntil === value.data.date,
-        )
-          ? email
-          : null;
-      }
-      default:
-        return null;
-    }
   } catch (error) {
     if (
       error instanceof Error &&
@@ -231,5 +168,85 @@ export async function eligibleCaseRecipient(
     )
       return null;
     throw error;
+  }
+}
+
+
+export async function eligibleScopedCaseRecipient(
+  tx: Pick<Eligibility, "history" | "ledgerEvents">,
+  row: Pick<TrainingReminderOutbox, "kind" | "context" | "availableAt">,
+  submissionId: string,
+  email: string,
+  now: Date,
+  reviewStatus: string,
+  scopes: { unitId: string; floorId: string }[],
+  completionEnabled: boolean,
+) {
+  if (row.kind === "CASE_CORRECTION")
+    return base.safeParse(row.context).success &&
+      reviewStatus === "CORRECTION_REQUESTED"
+      ? email
+      : null;
+  if (reviewStatus !== "REGISTERED") return null;
+
+  if (row.kind === "CASE_FIRST_PAYMENT") {
+    const expected = reference.safeParse(row.context);
+    if (!expected.success) return null;
+    const payment = await legacyFirstPayment(tx, submissionId);
+    const invoice = payment.invoices[0];
+    return invoice?.id === expected.data.reference &&
+      !payment.settlements.length &&
+      now.getTime() >= invoice.expiresAt
+      ? email
+      : null;
+  }
+  if (!completionEnabled) return null;
+  const state = await stateFor(tx, submissionId, scopes);
+  switch (row.kind) {
+    case "CASE_CLOSED":
+      return base.safeParse(row.context).success && state.closed
+        ? email
+        : null;
+    case "CASE_LETTER": {
+      const value = letter.safeParse(row.context);
+      return value.success &&
+        state.letters.some(({ number }) => number === value.data.number)
+        ? email
+        : null;
+    }
+    case "CASE_SECOND_PAYMENT": {
+      const value = reference.safeParse(row.context);
+      return value.success &&
+        !state.closed &&
+        state.invoice?.id === value.data.reference &&
+        !state.invoice.settled &&
+        row.availableAt <= now
+        ? email
+        : null;
+    }
+    case "CASE_SKB_EXPIRY": {
+      const value = expiry.safeParse(row.context);
+      if (
+        !value.success ||
+        state.closed ||
+        now.getTime() < expiryInstant(value.data.date)
+      )
+        return null;
+      const published = new Map(
+        state.letters.flatMap(({ decisions }) =>
+          decisions.map(
+            (item) => [item.unitId + "/" + item.floorId, item] as const,
+          ),
+        ),
+      );
+      return [...published.values()].some(
+        (item) =>
+          item.outcome === "SKB" && item.conditionUntil === value.data.date,
+      )
+        ? email
+        : null;
+    }
+    default:
+      return null;
   }
 }

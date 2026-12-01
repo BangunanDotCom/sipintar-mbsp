@@ -1,5 +1,6 @@
 import nodemailer from "nodemailer";
 import { oracleConfig } from "../../apps/api/src/oracle/config.js";
+import { oracleTable, queryRows } from "../../apps/api/src/oracle/query.js";
 import { createOraclePool } from "../../apps/api/src/oracle/pool.js";
 import { createOracleTrainingReminders } from "../../apps/api/src/oracle/training-reminders.js";
 import { oracleTrainingRemindersEnabled } from "../../apps/api/src/training-reminders.js";
@@ -33,6 +34,28 @@ const transport = nodemailer.createTransport({
 });
 const worker = createOracleTrainingReminders(pool);
 try {
+  await pool.use(async (connection) => {
+    const [scope] = await queryRows<{ N: number }>(connection,
+      `SELECT (SELECT COUNT(*) FROM SESSION_PRIVS WHERE PRIVILEGE <> 'CREATE SESSION') +
+              (SELECT COUNT(*) FROM SESSION_ROLES) AS N FROM DUAL`, {});
+    if (scope.N !== 0) throw Error("Hak worker Oracle di luar profil skop.");
+    for (const [name, column] of [
+      ["STL_DELEGATION_DOCUMENTS", "CONTENT"],
+      ["STL_APPLICATION_DOCUMENTS", "ID"],
+      ["STL_USERS", "PASSWORD_HASH"],
+      ["STL_SYNTHETIC_SUBMISSIONS", "SNAPSHOT"],
+      ["STL_AUDIT_LOGS", "METADATA"],
+    ] as const) {
+      try {
+        await connection.execute(`SELECT ${column} FROM ${oracleTable(pool, name)} WHERE 1=0`);
+      } catch (error) {
+        if (error instanceof Error && "code" in error &&
+            ["ORA-00942", "ORA-01031"].includes(String(error.code))) continue;
+        throw error;
+      }
+      throw Error("Worker Oracle mewarisi hak baca sensitif.");
+    }
+  });
   const queued = await worker.schedule();
   await worker.deliver(async (email) => {
     await transport.sendMail({
