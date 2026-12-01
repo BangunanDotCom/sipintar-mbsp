@@ -2860,6 +2860,7 @@ describe("Issue 31 integrated synthetic portal", () => {
       try {
         expect((await request(pic,movedReview+"/precheck")).statusCode).toBe(200);
         expect((await request(newPic,movedReview+"/precheck")).statusCode).toBe(404);
+        expect((await request(newPic,reviewList)).statusCode).toBe(404);
         expect((await request(pic,transferPath,"POST",offer)).statusCode).toBe(403);
         expect((await request(ppsk,transferPath,"POST",{...offer,sourceDistrict:"SPT"})).statusCode).toBe(403);
         await db.$executeRaw`CREATE FUNCTION transfer_rollback_fixture() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -2925,6 +2926,10 @@ describe("Issue 31 integrated synthetic portal", () => {
         const targetPpsk = await actor("PPSK", "SPT");
         expect((await request(targetPpsk,movedReview+"/precheck")).statusCode).toBe(200);
         expect((await request(newPic,reviewList)).json().reviews.map((r:{id:string})=>r.id)).toEqual([movable.id]);
+        const unmatched = await request(newPic, reviewList + "?search=" + randomUUID());
+        expect(unmatched.statusCode).toBe(200);
+        expect(unmatched.json().reviews).toEqual([]);
+        expect((await request(unrelatedPic,reviewList)).statusCode).toBe(404);
         expect((await request(newPic,movedReview+"/precheck","POST",{
           mode:"MANUAL", version:1,reason:"Tugasan diterima dan sudah disemak.",
         })).statusCode).toBe(200);

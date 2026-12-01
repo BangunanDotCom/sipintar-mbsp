@@ -337,6 +337,7 @@ async function findReviewPage(
   tx: Prisma.TransactionClient,
   officer: ReviewOfficer,
   input: z.infer<typeof reviewQuery>,
+  limit = reviewPageSize + 1,
 ) {
   const cursor = readCursor(input.cursor);
   const range = cursor
@@ -389,7 +390,7 @@ async function findReviewPage(
       ${filter}
       ${matches}
     ORDER BY s."createdAt" DESC, s.id DESC
-    LIMIT ${reviewPageSize + 1}
+    LIMIT ${limit}
   `;
 }
 
@@ -451,6 +452,11 @@ export async function syntheticReviewRoutes(portal: FastifyInstance) {
       async (tx) => {
         await lockSyntheticOfficer(tx, officer);
         const rows = await findReviewPage(tx, officer, input);
+        if (!officer.baselineAssignment && rows.length === 0) {
+          const filtered = input.view !== "all" || input.search || input.cursor;
+          const assigned = filtered && (await findReviewPage(tx, officer, { view: "all" }, 1)).length > 0;
+          if (!assigned) fail(404, "Tugasan semakan sintetik tidak tersedia.");
+        }
         const page = rows.slice(0, reviewPageSize);
         const last = page.at(-1);
         const nextCursor =
