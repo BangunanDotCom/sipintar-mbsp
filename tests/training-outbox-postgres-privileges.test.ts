@@ -105,6 +105,11 @@ it.runIf(Boolean(workerUrl))(
         worker.$executeRaw`CREATE TABLE public.stl_p0_outbox_forbidden (id integer)`,
       );
 
+      await denied(
+        worker.$executeRaw`CREATE TEMP TABLE stl_p0_outbox_forbidden (id integer)`,
+      );
+      await denied(worker.$executeRaw`SET ROLE stl_p0_owner`);
+
       vi.stubEnv("NODE_ENV", "test");
       vi.stubEnv("STAYLINK_DEMO_HOST", "false");
       vi.stubEnv("STAYLINK_SYNTHETIC_PORTAL", "true");

@@ -41,6 +41,10 @@ async function main() {
           OR has_column_privilege('public.audit_logs','metadata','SELECT')
           OR has_table_privilege('public.audit_logs','INSERT')
           OR has_schema_privilege('public','CREATE')
+          OR has_database_privilege(current_database(),'CREATE')
+          OR has_database_privilege(current_database(),'TEMPORARY')
+          OR EXISTS(SELECT 1 FROM pg_auth_members WHERE member=(
+                      SELECT oid FROM pg_roles WHERE rolname=current_user))
           OR EXISTS(SELECT 1 FROM pg_roles WHERE rolname=current_user
                     AND (rolsuper OR rolcreaterole OR rolcreatedb OR rolbypassrls))) AS forbidden
     `;
