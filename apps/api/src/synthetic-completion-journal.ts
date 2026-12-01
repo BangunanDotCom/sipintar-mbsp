@@ -21,7 +21,11 @@ export async function replayCompletion(
   tx: Tx,
   id: string,
   scopes: { unitId: string; floorId: string }[],
+  outboxId?: string,
 ) {
+  const journal = outboxId
+    ? Prisma.sql`public.staylink_outbox_claimed_events(${outboxId}::text) WHERE action=${eventName}`
+    : Prisma.sql`audit_logs WHERE target=${id} AND action=${eventName} AND outcome='SUCCESS'`;
   const [head] = await tx.$queryRaw<
     {
       count: number;
@@ -33,7 +37,7 @@ export async function replayCompletion(
     count(DISTINCT ${versionSql})::int AS "distinctCount",
     COALESCE(max(${versionSql}),0)::int AS maximum,
     COALESCE(sum(octet_length(metadata::text)),0)::bigint AS bytes
-    FROM audit_logs WHERE target=${id} AND action=${eventName} AND outcome='SUCCESS'`;
+    FROM ${journal}`;
   try {
     assertCompletionHistoryCount(head.count);
   } catch {
@@ -61,8 +65,7 @@ export async function replayCompletion(
         activeRole: string | null;
         metadata: Prisma.JsonValue;
       }[]
-    >`SELECT "actorId","activeRole",metadata FROM audit_logs
-      WHERE target=${id} AND action=${eventName} AND outcome='SUCCESS'
+    >`SELECT "actorId","activeRole",metadata FROM ${journal}
         AND ${versionSql}>${offset} AND ${versionSql}<=${end}
       ORDER BY ${versionSql}, id LIMIT ${completionHistorySegmentSize + 1}`;
     if (events.length !== end - offset)

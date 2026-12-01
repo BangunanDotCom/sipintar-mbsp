@@ -117,3 +117,7 @@ PDF prototaip enam halaman disemak secara terasing menggunakan Ghostscript, MuPD
 ### Kontrak penyedia latihan
 
 `apps/api/src/synthetic-provider-fixture.ts` menentukan enam kontrak luar talian untuk MBSPPay, AI Pre-Check, tandatangan, SMTP, GIS dan SSO. Setiap respons mesti sepadan dengan ID permintaan, jenis penyedia dan medan korelasi yang berkaitan. Ujian mengesahkan hasil sah, replay tanpa memanggil pengangkutan lagi, penolakan replay dengan input berubah, timeout dengan abort, pemulihan selepas kegagalan, respons tidak sah dan gerbang tertutup di luar `NODE_ENV=test`. Bukti untuk AI kekal terikat kepada semakan manusia. SMTP fixture hanya menerima alamat `@example.test`. Modul kontrak digunakan oleh suite ujian. Penyambungan kepada workflow produksi, spesifikasi penyedia sebenar, audit bebas dan penerimaan integrasi masih terbuka.
+
+## Calon modul perniagaan berasaskan PR #85
+
+Cabang `issue-68-business-module-completion` meneruskan serah tugas, lampiran BKT, pelarasan kewangan, pembukaan semula dan notis outbox untuk data sintetik. [Matriks penerimaan, inventori FA-02 dan kontrak Team 2](STAYLINK-BUSINESS-MODULES.md)

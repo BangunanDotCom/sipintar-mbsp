@@ -42,6 +42,12 @@ test("applicant can open the closed training case and download both decision let
   await expect(
     page.getByText(/Invois kedua tiruan.*Direkonsiliasi/),
   ).toBeVisible();
+  if (process.env.STAYLINK_SYNTHETIC_FINANCIAL_ADJUSTMENTS === "true") {
+    await page.getByText("Permintaan dan penyata pelarasan latihan", { exact: true }).click();
+    await expect(page.getByText(/Bayaran balik.*4000 sen.*Reversal latihan direkodkan/)).toBeVisible();
+    await expect(page.getByText(/Peringkat 1 · Baki boleh dipohon 0 sen · Baki bersih 1000 sen/)).toBeVisible();
+    await expect(page.getByRole("button", { name: "Lulus dan rekod reversal" })).toHaveCount(0);
+  }
   const pending = page.waitForEvent("download");
   await page
     .getByRole("link", { name: "Muat turun surat induk LATIHAN v1" })
@@ -94,12 +100,31 @@ test("PPSK filters and downloads the district summary via HTTPS", async ({ page 
   await page.getByText("Lejar kewangan latihan",{exact:true}).click();
   await expect(page.getByText(/Peringkat 1 · Resit · 5000 sen/)).toBeVisible();
   await expect(page.getByText(/Catatan belum dipindah: 0. Percanggahan: 0/)).toBeVisible();
+  if (process.env.STAYLINK_SYNTHETIC_FINANCIAL_ADJUSTMENTS === "true") {
+    await page.getByRole("button", { name: "Buka butiran invois" }).click();
+    await page.getByText("Permintaan dan penyata pelarasan latihan", { exact: true }).click();
+    const financeExport = page.waitForEvent("download");
+    await page.getByRole("link", { name: "Muat turun penyata CSV pelarasan" }).click();
+    expect((await financeExport).suggestedFilename()).toBe("penyata-pelarasan-latihan.csv");
+  }
+  if (process.env.STAYLINK_SYNTHETIC_BKT_ATTACHMENTS === "true") {
+    const bkt = page.getByRole("region", { name:"Lampiran BKT latihan" });
+    const replaced = bkt.getByRole("listitem").filter({hasText:"Latihan.pdf"});
+    const current = bkt.getByRole("listitem").filter({hasText:"Versi-ganti.pdf"});
+    await expect(replaced).toContainText("Diganti");
+    await expect(replaced).toContainText("Snapshot KP");
+    await expect(replaced.getByRole("link")).toHaveCount(0);
+    await expect(current).toContainText("CLEAN");
+    const bktPdf = page.waitForEvent("download");
+    await current.getByRole("link",{name:"Muat turun PDF"}).click();
+    expect((await bktPdf).suggestedFilename()).toBe("lampiran-bkt-latihan.pdf");
+  }
   await page.getByText("Jadual konsolidasi teknikal latihan", { exact: true }).click();
   await expect(page.getByText(/Snapshot Kertas Pertimbangan v/)).toBeVisible();
   if (process.env.STAYLINK_SYNTHETIC_RECORDS === "true") {
     await page.getByText("Daftar kawalan rekod latihan",{exact:true}).click();
     await expect(page.getByText("Rekod ditahan",{exact:true})).toBeVisible();
-    await expect(page.getByText("Permohonan buka semula direkodkan. Kes kekal ditutup.")).toBeVisible();
+    await expect(page.getByText("Draf susulan tersedia kepada pemohon. Rekod asal kekal ditutup.")).toBeVisible();
   }
 
 

@@ -1,3 +1,4 @@
+import { SyntheticBktAttachments } from "./SyntheticBktAttachments";
 import { CompletionFinancialLedger, CompletionRecordOverlay } from "./SyntheticCompletionTools";
 import { useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -32,6 +33,7 @@ type View = Pick<CompletionState, "version" | "closed"> & {
   bkt?: CompletionState["bkt"];
   technicalHistory?: CompletionState["technicalHistory"];
   recordsEnabled?: boolean;
+  successorDraftId?: string;
   referral?: null | {
     deadline: number;
     assigned?: boolean;
@@ -299,6 +301,7 @@ function CompletionForm({
           <p>{paper.summary}</p>
         </details>
       ))}
+      {!applicant && (view.bkt || tech) && <SyntheticBktAttachments path={path} identity={identity} role={role} />}
       {view.bkt && <p>BKT latihan diterima · {malaysiaTime(new Date(view.bkt.receivedAt).toISOString())}</p>}
       {view.technicalHistory && view.technicalHistory.length > 0 && (
         <details>
@@ -402,7 +405,10 @@ function CompletionForm({
           </p>
         ))}
       {role === "PPSK" && <CompletionFinancialLedger path={path} identity={identity} />}
-      {view.recordsEnabled && view.closed && role === "PPSK" && <CompletionRecordOverlay path={path} identity={identity} />}
+      {applicant && view.successorDraftId && (
+        <p><a href={`/permohonan/draf/${view.successorDraftId}`}>Buka draf susulan latihan</a></p>
+      )}
+      {view.recordsEnabled && view.closed && <CompletionRecordOverlay path={path} identity={identity} role={role} letters={letters} />}
       {view.invoice && (
         <p>
           Invois kedua tiruan ·{" "}

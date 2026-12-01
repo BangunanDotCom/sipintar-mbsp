@@ -1,3 +1,4 @@
+import { syntheticCaseTransferRoutes } from "./synthetic-case-transfers.js";
 import { trainingReminderRoutes } from "./training-reminders.js";
 import { syntheticAnalyticsRoutes } from "./synthetic-analytics.js";
 import { verifiedDelegation } from "./delegation-evidence.js";
@@ -11,6 +12,7 @@ import {
 } from "../../../packages/shared/src/document-policy.js";
 import { lockSyntheticApplicantSession } from "./synthetic-portal-session.js";
 import { syntheticCompletionRoutes } from "./synthetic-portal-completion.js";
+import { syntheticFinancialAdjustmentRoutes } from "./synthetic-financial-adjustments.js";
 import { syntheticBillingRoutes } from "./synthetic-portal-billing.js";
 import {
   correctionAction,
@@ -398,13 +400,17 @@ export async function syntheticPortalRoutes(app: FastifyInstance) {
         await syntheticReviewRoutes(portal);
         await syntheticAnalyticsRoutes(portal);
         await trainingReminderRoutes(portal);
+        await syntheticCaseTransferRoutes(portal);
       }
       if (billing.mode === "MOCK") {
         await syntheticBillingRoutes(portal, {
           ttlMinutes: billing.ttlMinutes,
           policyVersion: ownerVersion,
         });
-        if (review.enabled) await syntheticCompletionRoutes(portal);
+        if (review.enabled) {
+          await syntheticCompletionRoutes(portal);
+          await syntheticFinancialAdjustmentRoutes(portal);
+        }
       }
     },
     { prefix: "/api/synthetic-portal" },

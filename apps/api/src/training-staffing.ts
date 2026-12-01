@@ -5,6 +5,7 @@ import type {
 } from "@prisma/client";
 import { z } from "zod";
 import { syntheticPortalDatabase } from "./synthetic-portal-gate.js";
+import { lockTrainingOutboxAppointment } from "./training-outbox-scope.js";
 
 export function trainingStaffingEnabled() {
   return Boolean(
@@ -45,9 +46,7 @@ export async function eligibleStaffAppointment(
   const parsed = context.safeParse(row.context);
   if (!parsed.success) return null;
   const { appointmentId, action } = parsed.data;
-  await tx.$queryRaw`SELECT id FROM users WHERE id=${row.recipientId} FOR SHARE`;
-  await tx.$queryRaw`SELECT id FROM user_role_assignments WHERE id=${appointmentId}
-    AND "userId"=${row.recipientId} FOR SHARE`;
+  if (!(await lockTrainingOutboxAppointment(tx, row.id))) return null;
   const [recipient] = await tx.$queryRaw<{ email: string }[]>`
     WITH now AS MATERIALIZED (SELECT clock_timestamp() AT TIME ZONE 'UTC' AS instant)
     SELECT u.email FROM users u JOIN user_role_assignments a ON a."userId"=u.id

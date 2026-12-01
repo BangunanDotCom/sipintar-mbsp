@@ -38,8 +38,14 @@ const minute = 60_000;
 export async function legacyFirstPayment(
   tx: Prisma.TransactionClient,
   id: string,
+  outboxId?: string,
 ) {
-  const events = await tx.auditLog.findMany({
+  const events = outboxId
+    ? await tx.$queryRaw<{ action: string; metadata: Prisma.JsonValue; createdAt: Date }[]>`
+        SELECT action, metadata, "createdAt"
+        FROM public.staylink_outbox_claimed_events(${outboxId}::text)
+        WHERE action IN (${issued}, ${settled}) LIMIT 3`
+    : await tx.auditLog.findMany({
     where: {
       target: id,
       outcome: "SUCCESS",

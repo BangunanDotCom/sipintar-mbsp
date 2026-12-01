@@ -4,7 +4,7 @@ import type { CompletionState } from "../../../packages/shared/src/synthetic-com
 import { isCurrent } from "../../../packages/shared/src/index.js";
 import { completionSandbox } from "./synthetic-completion-gate.js";
 import { stateFor } from "./synthetic-completion-journal.js";
-import { requireSyntheticSnapshotAuthority } from "./synthetic-submissions.js";
+import { loadTrainingOutboxCase } from "./training-outbox-scope.js";
 
 const departments = z.enum(["PERANCANG_BANDAR", "KEJURUTERAAN"]);
 const contextShape = z.strictObject({
@@ -13,11 +13,6 @@ const contextShape = z.strictObject({
   district: z.enum(["SPU", "SPT", "SPS"]),
   role: z.enum([...departments.options, "PPSK"]),
 });
-const inventoryShape = z.object({
-  districtId: contextShape.shape.district,
-  units: z.array(z.object({ id: z.uuid(), floorIds: z.array(z.uuid()) })),
-});
-
 const hour = 3_600_000;
 type Tx = Prisma.TransactionClient;
 
@@ -119,12 +114,8 @@ export async function eligibleTechnicalRecipient(
   }
   if (assignment !== row.recipientId) return null;
   if ((row.kind === "TECH_ESCALATE") !== (role === "PPSK")) return null;
-  await tx.$queryRaw`SELECT id FROM users WHERE id = ${row.recipientId} FOR SHARE`;
-  await tx.$queryRaw`SELECT id FROM user_role_assignments
-    WHERE "userId" = ${row.recipientId} AND "roleId" = ${role} ORDER BY id FOR SHARE`;
-  await tx.$queryRaw`SELECT id FROM synthetic_submissions WHERE id = ${submissionId} FOR SHARE`;
-
-
+  const submission = await loadTrainingOutboxCase(tx, row.id);
+  if (submission?.id !== submissionId || submission.district !== district) return null;
   const user = await tx.user.findFirst({
     where: {
       id: row.recipientId,
@@ -153,18 +144,8 @@ export async function eligibleTechnicalRecipient(
     !user.roles.some((grant) => isCurrent(grant))
   )
     return null;
-  const submission = await tx.syntheticSubmission.findFirst({
-    where: { id: submissionId, draftId: row.draftId, correction: null },
-  });
-  if (!submission || submission.actorId === row.recipientId) return null;
-  const inventory = inventoryShape.safeParse(submission.snapshot);
-  if (!inventory.success || inventory.data.districtId !== district) return null;
   try {
-    await requireSyntheticSnapshotAuthority(tx, submission);
-    const scopes = inventory.data.units.flatMap(({ id, floorIds }) =>
-      floorIds.map((floorId) => ({ unitId: id, floorId })),
-    );
-    const state = await stateFor(tx, submissionId, scopes);
+    const state = await stateFor(tx, submissionId, submission.scopes, row.id);
     const referral = state.referral;
     if (state.closed || referral?.version !== referralVersion) return null;
     const now = Date.now();

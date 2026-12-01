@@ -1,3 +1,4 @@
+import { SyntheticCaseTransfers } from "./SyntheticCaseTransfers";
 import { TrainingInactiveDrafts, TrainingReminderMonitor } from "./TrainingReminders";
 import { SyntheticCompletionQueue } from "./SyntheticCompletion";
 import { SyntheticOfficerPanel } from "./SyntheticOfficerPanel";
@@ -529,6 +530,9 @@ export default function Dashboard() {
                 )}
                 {dash.data?.training?.review === true && ["PIC_KAWASAN", "PPSK"].includes(me.activeRole) && (
                   <SyntheticOfficerPanel key={me.user.id + me.activeRole} userId={me.user.id} activeRole={me.activeRole} />
+                )}
+                {dash.data?.training?.caseTransfers === true && ["PIC_KAWASAN", "PPSK"].includes(me.activeRole) && (
+                  <SyntheticCaseTransfers key={me.user.id + me.activeRole} userId={me.user.id} role={me.activeRole} />
                 )}
                 {dash.data?.training?.reminders === true && me.activeRole === "PPSK" && (
                   <TrainingInactiveDrafts key={me.user.id} userId={me.user.id} />

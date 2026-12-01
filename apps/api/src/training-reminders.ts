@@ -1,3 +1,4 @@
+import { eligibleCaseTransferNotice } from "./training-case-transfer-reminders.js";
 import { eligibleStaffAppointment } from "./training-staffing.js";
 import { caseReminderCopy, eligibleCaseRecipient } from "./training-case-reminders.js";
 import { eligibleTechnicalRecipient } from "./training-technical-reminders.js";
@@ -61,9 +62,14 @@ async function enqueue(
   source: "SUPERVISOR" | "SCHEDULE",
   actorId?: string,
 ) {
-  const result = await tx.trainingReminderOutbox.createMany({
+  const id = randomUUID();
+  const queued = source === "SCHEDULE"
+    ? (await tx.$queryRaw<{ queued: boolean }[]>`
+      SELECT public.staylink_outbox_append_draft(${id}::text, ${draft.id}::text, ${draft.version}::integer) AS queued
+    `)[0]?.queued === true
+    : (await tx.trainingReminderOutbox.createMany({
     data: {
-      id: randomUUID(),
+      id,
       draftId: draft.id,
       draftVersion: draft.version,
       recipientId: draft.initiatedByUserId,
@@ -71,9 +77,9 @@ async function enqueue(
       source,
     },
     skipDuplicates: true,
-  });
-  if (!result.count) return false;
-  await tx.notification.create({
+  })).count === 1;
+  if (!queued) return false;
+  await tx.notification.createMany({
     data: {
       userId: draft.initiatedByUserId,
       type: "TRAINING_DRAFT_REMINDER",
@@ -81,6 +87,7 @@ async function enqueue(
       message,
     },
   });
+  if (source === "SCHEDULE") return true;
   await tx.auditLog.create({
     data: {
       actorId,
@@ -101,10 +108,10 @@ export function trainingRemindersEnabled() {
   );
 }
 
-export async function scheduleTrainingReminders() {
+export async function scheduleTrainingReminders(client = db) {
   if (!trainingRemindersEnabled())
     throw Error("Gerbang peringatan latihan tertutup.");
-  return db.$transaction(async (tx) => {
+  return client.$transaction(async (tx) => {
     const candidates = await tx.$queryRaw<{ id: string }[]>`
       SELECT d.id FROM application_drafts d
       JOIN application_premises p ON p."draftId" = d.id
@@ -112,9 +119,13 @@ export async function scheduleTrainingReminders() {
       WHERE ${eligibleDraft} AND NOT EXISTS (
         SELECT 1 FROM training_reminder_outbox o WHERE o."draftId" = d.id AND o."draftVersion" = d.version AND o.kind = 'DRAFT_INACTIVE'
       )
-      ORDER BY d."updatedAt", d.id LIMIT 25 FOR UPDATE OF d SKIP LOCKED
+      ORDER BY d."updatedAt", d.id LIMIT 25
     `;
-    const ids = candidates.map(({ id }) => id);
+    if (!candidates.length) return 0;
+    const results = await tx.$queryRaw<{ id: string }[]>`
+      SELECT public.staylink_outbox_lock_drafts(${candidates.map(({ id }) => id)}::text[]) AS id
+    `;
+    const ids = results.map(({ id }) => id);
     if (!ids.length) return 0;
     const due = await readEligible(
       tx,
@@ -143,15 +154,15 @@ export type TrainingMailSender = (email: {
   messageId: string;
 }) => Promise<void>;
 
-export async function deliverTrainingReminders(send: TrainingMailSender) {
+export async function deliverTrainingReminders(send: TrainingMailSender, client = db) {
   if (!trainingRemindersEnabled())
     throw Error("Gerbang peringatan latihan tertutup.");
   const now = new Date();
-  await db.trainingReminderOutbox.updateMany({
+  await client.trainingReminderOutbox.updateMany({
     where: { status: "SENDING", leaseUntil: { lte: now } },
     data: { status: "UNCERTAIN", leaseUntil: null, lastError: "LEASE_EXPIRED" },
   });
-  const ready = await db.trainingReminderOutbox.findMany({
+  const ready = await client.trainingReminderOutbox.findMany({
     where: {
       status: { in: ["PENDING", "FAILED"] },
       attempts: { lt: 5 },
@@ -163,7 +174,7 @@ export async function deliverTrainingReminders(send: TrainingMailSender) {
   });
   for (const { id } of ready) {
     const leaseUntil = new Date(Date.now() + 60_000);
-    const row = await db.$transaction(async (tx) => {
+    const row = await client.$transaction(async (tx) => {
       const claimed = await tx.trainingReminderOutbox.updateMany({
         where: {
           id,
@@ -178,10 +189,14 @@ export async function deliverTrainingReminders(send: TrainingMailSender) {
         where: { id },
       });
       const caseCopy = caseReminderCopy(row.kind);
+      const staffNotice = row.kind === "STAFF_APPOINTMENT" || row.kind === "STAFF_CASE_TRANSFER";
       const staff = row.kind === "STAFF_APPOINTMENT"
-        ? await eligibleStaffAppointment(tx,row) : null;
-      let email: string | null = staff?.email ?? null;
-      if (row.kind === "DRAFT_INACTIVE") {
+        ? await eligibleStaffAppointment(tx, row)
+        : row.kind === "STAFF_CASE_TRANSFER" ? await eligibleCaseTransferNotice(tx, row) : null;
+      let email: string | null = null;
+      if (staffNotice) {
+        email = staff?.email ?? null;
+      } else if (row.kind === "DRAFT_INACTIVE") {
         const [draft] = await readEligible(
           tx, Prisma.sql`d.id = ${row.draftId} AND d.version = ${row.draftVersion}`, 1,
         );
@@ -189,8 +204,6 @@ export async function deliverTrainingReminders(send: TrainingMailSender) {
           const account = await tx.user.findUnique({where:{id:row.recipientId},select:{email:true}});
           email = account?.email ?? null;
         }
-      } else if (row.kind === "STAFF_APPOINTMENT") {
-        // Eligibility was checked against its appointment above.
       } else if (caseCopy) {
         email = await eligibleCaseRecipient(tx, row);
       } else {
@@ -209,8 +222,12 @@ export async function deliverTrainingReminders(send: TrainingMailSender) {
       }
       const copy = staff ? { subject:staff.subject, text:staff.text } : caseCopy ?? reminderCopy(row.kind);
       if (row.kind !== "DRAFT_INACTIVE" && !row.notifiedAt) {
-        await tx.notification.create({data:{
-          userId:row.recipientId,type:staff ? "TRAINING_APPOINTMENT" : caseCopy ? "TRAINING_CASE_REMINDER" : "TRAINING_TECHNICAL_REMINDER",title:copy.subject,message:copy.text,
+        await tx.notification.createMany({data:{
+          userId:row.recipientId,
+          type: row.kind === "STAFF_CASE_TRANSFER" ? "TRAINING_CASE_TRANSFER"
+            : staff ? "TRAINING_APPOINTMENT"
+            : caseCopy ? "TRAINING_CASE_REMINDER" : "TRAINING_TECHNICAL_REMINDER",
+          title:copy.subject,message:copy.text,
         }});
         await tx.trainingReminderOutbox.update({where:{id},data:{notifiedAt:new Date()}});
       }
@@ -224,7 +241,7 @@ export async function deliverTrainingReminders(send: TrainingMailSender) {
         ...row.copy,
         messageId: `<staylink-training-${id}@example.test>`,
       });
-      await db.trainingReminderOutbox.updateMany({
+      await client.trainingReminderOutbox.updateMany({
         where: claim,
         data: {
           status: "SENT",
@@ -247,7 +264,7 @@ export async function deliverTrainingReminders(send: TrainingMailSender) {
       const retryable =
         code === "ECONNREFUSED" ||
         (typeof response === "number" && response >= 400 && response < 500);
-      await db.trainingReminderOutbox.updateMany({
+      await client.trainingReminderOutbox.updateMany({
         where: claim,
         data: {
           status: retryable ? "FAILED" : "UNCERTAIN",
@@ -265,6 +282,7 @@ async function supervisor(req: Parameters<typeof syntheticReviewOfficer>[0]) {
     fail(404, "Pemantauan latihan tidak tersedia.");
   const officer = await syntheticReviewOfficer(req);
   if (officer.role !== "PPSK") fail(403, "Pemantauan memerlukan PPSK.");
+  if (!officer.baselineAssignment) fail(404, "Pemantauan latihan tidak tersedia.");
   return officer;
 }
 

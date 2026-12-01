@@ -84,3 +84,7 @@ Kontrak ujian luar talian untuk enam penyedia kini tersedia dengan audit korelas
 ## Pelantikan latihan dan replay bersegmen daripada PR #83
 
 Calon `issue-68-complete-remaining-features` meliputi pelantikan pemangku/sementara, notis bermula dan revokasi, gerbang mutasi pegawai, replay PostgreSQL sehingga 5,000 acara serta regresi HTTPS dua konteks syarikat. [Matriks kelompok dan gerbang FA-02](STAYLINK-FEATURE-COMPLETION.md)
+
+## Calon modul perniagaan berasaskan PR #85
+
+Cabang `issue-68-business-module-completion` meneruskan serah tugas, lampiran BKT, pelarasan kewangan, pembukaan semula dan notis outbox untuk data sintetik. [Matriks penerimaan, inventori FA-02 dan kontrak Team 2](STAYLINK-BUSINESS-MODULES.md)
