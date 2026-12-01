@@ -1,12 +1,9 @@
-import { lockTrainingOutboxCase } from "./training-outbox-locks.js";
+import { loadTrainingOutboxCase, postgresOutboxEvents } from "./training-outbox-scope.js";
 import type { Prisma, TrainingReminderOutbox } from "@prisma/client";
 import { z } from "zod";
 import type { CompletionState } from "../../../packages/shared/src/synthetic-completion.js";
-import { isCurrent } from "../../../packages/shared/src/index.js";
 import { completionSandbox } from "./synthetic-completion-gate.js";
-import { postgresCompletionHistory } from "./postgres-completion-history.js";
 import { stateFor } from "./synthetic-completion-journal.js";
-import { requireSyntheticSnapshotAuthority } from "./synthetic-submissions.js";
 
 const departments = z.enum(["PERANCANG_BANDAR", "KEJURUTERAAN"]);
 export const technicalReminderContext = z.strictObject({
@@ -139,55 +136,20 @@ export async function eligibleTechnicalRecipient(
   }
   if (assignment !== row.recipientId) return null;
   if ((row.kind === "TECH_ESCALATE") !== (role === "PPSK")) return null;
-  await lockTrainingOutboxCase(tx, row.recipientId, role, submissionId);
-
-  const user = await tx.user.findFirst({
-    where: {
-      id: row.recipientId,
-      kind: "OFFICER",
-      status: "ACTIVE",
-      emailVerified: true,
-    },
-    select: {
-      email: true,
-      roles: {
-        where: {
-          districtId: district,
-          roleId: role,
-          role: {
-            permissions: {
-              some: { action: role === "PPSK" ? "areas.read" : "profile" },
-            },
-          },
-        },
-        select: { status: true, startsAt: true, endsAt: true },
-      },
-    },
-  });
-  if (
-    !user?.email.toLowerCase().endsWith("@example.test") ||
-    !user.roles.some((grant) => isCurrent(grant))
-  )
-    return null;
-  const submission = await tx.syntheticSubmission.findFirst({
-    where: { id: submissionId, draftId: row.draftId, correction: null },
-  });
-  if (!submission || submission.actorId === row.recipientId) return null;
-  const inventory = technicalReminderInventory.safeParse(submission.snapshot);
-  if (!inventory.success || inventory.data.districtId !== district) return null;
   try {
-    await requireSyntheticSnapshotAuthority(tx, submission, false);
-    const scopes = inventory.data.units.flatMap(({ id, floorIds }) =>
-      floorIds.map((floorId) => ({ unitId: id, floorId })),
-    );
+    const claim = await loadTrainingOutboxCase(tx, row.id);
+    if (claim?.id !== submissionId || claim.district !== district) return null;
+    const user = await tx.user.findUnique({
+      where: { id: row.recipientId },
+      select: { email: true },
+    });
+    if (!user) return null;
     const state = await stateFor(
-      postgresCompletionHistory(tx),
-      submissionId,
-      scopes,
+      postgresOutboxEvents(tx, row.id, claim.id), claim.id, claim.scopes,
     );
     const referral = state.referral;
     if (state.closed || referral?.version !== referralVersion) return null;
-    const now = Date.now();
+    const now = claim.now.getTime();
     if (
       row.kind === "TECH_PRE_DUE"
         ? now >= referral.deadline

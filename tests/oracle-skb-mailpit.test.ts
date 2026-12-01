@@ -55,6 +55,21 @@ function clocked(pool: OraclePool, now: () => number): OraclePool {
               binds: BindParameters = {},
               options: ExecuteOptions = {},
             ) => {
+              if (sql.includes(".READ_CLAIM("))
+                return target.execute(sql, binds, options).then((result) => {
+                  // Only the test adapter substitutes the case comparison time.
+                  // PL/SQL principal/proof checks and notification writes retain
+                  // the actual DB clock.
+                  const outputs = result.outBinds as {
+                    claimed: { getRow: () => Promise<Record<string, unknown> | undefined> };
+                  };
+                  const getRow = outputs.claimed.getRow.bind(outputs.claimed);
+                  outputs.claimed.getRow = async () => {
+                    const row = await getRow();
+                    return row && { ...row, now: new Date(now()) };
+                  };
+                  return result;
+                });
               if (!/\bSYSTIMESTAMP\b/.test(sql))
                 return target.execute(sql, binds, options);
               if (Array.isArray(binds))
@@ -504,6 +519,66 @@ describe.skipIf(process.env.STAYLINK_TEST_ORACLE_SKB_MAILPIT !== "true")(
       testCase = undefined;
     });
 
+    it("allows scoped outbox reads and denies raw data, cross-principal writes and DDL", async () => {
+      const expected = /^ORA-(?:00942|01031|41900)$/;
+      const denied = (pool: OraclePool, statements: string[]) =>
+        pool.use(async (connection) => {
+          for (const sql of statements)
+            await expect(connection.execute(sql)).rejects.toMatchObject({ code: expect.stringMatching(expected) });
+        });
+      const worker = workers[0];
+      const schema = worker.owner;
+      await worker.use(async (connection) => {
+        expect(await queryRows(connection, `SELECT STATUS FROM ${schema}.STL_TRAINING_REMINDER_OUTBOX WHERE 1=0`, {})).toEqual([]);
+        expect(await queryRows(connection, `SELECT ID FROM ${schema}.STL_OUTBOX_DUE_DRAFTS WHERE 1=0`, {})).toEqual([]);
+      });
+      await denied(worker, [
+        `SELECT CONTENT FROM ${schema}.STL_DELEGATION_DOCUMENTS WHERE 1=0`,
+        `SELECT STORAGE_KEY FROM ${schema}.STL_APPLICATION_DOCUMENTS WHERE 1=0`,
+        `SELECT PASSWORD_HASH FROM ${schema}.STL_USERS WHERE 1=0`,
+        `SELECT SNAPSHOT FROM ${schema}.STL_SYNTHETIC_SUBMISSIONS WHERE 1=0`,
+        `SELECT METADATA FROM ${schema}.STL_AUDIT_LOGS WHERE 1=0`,
+        `UPDATE ${schema}.STL_DELEGATION_DOCUMENTS SET SCAN_STATUS='CLEAN' WHERE 1=0`,
+        `UPDATE ${schema}.STL_COMPANY_REPRESENTATIVES SET STATUS='VERIFIED' WHERE 1=0`,
+        `UPDATE ${schema}.STL_SYNTHETIC_SUBMISSIONS SET SNAPSHOT='{}' WHERE 1=0`,
+        `UPDATE ${schema}.STL_TRAINING_REMINDER_OUTBOX SET RECIPIENT_ID='forbidden' WHERE 1=0`,
+        `INSERT INTO ${schema}.STL_AUDIT_LOGS(ID,ACTION)
+          SELECT 'forbidden','SYNTHETIC_PORTAL_COMPLETION' FROM DUAL WHERE 1=0`,
+        "CREATE TABLE STL_WORKER_FORBIDDEN (ID NUMBER)",
+      ]);
+      await denied(api!, [
+        `UPDATE ${schema}.STL_DELEGATION_DOCUMENTS SET SCAN_STATUS='CLEAN' WHERE 1=0`,
+      ]);
+    });
+
+    it.runIf(Boolean(process.env.ORACLE_SKB_SCANNER_ENV))(
+      "keeps the Oracle scanner separate from the owner, API and worker",
+      async () => {
+        const config = oracleConfig(await fsConfig(process.env.ORACLE_SKB_SCANNER_ENV), "runtime");
+        expect(config.owner).toBe(labOwner);
+        expect(config.user).not.toBe(labApi);
+        expect(config.user).not.toBe(labWorker);
+        const scanner = await createOraclePool(config);
+        try {
+          await scanner.transaction(async (connection) => {
+            const schema = scanner.owner;
+            await connection.execute(`UPDATE ${schema}.STL_DELEGATION_DOCUMENTS
+              SET SCAN_STATUS='PENDING' WHERE 1=0`);
+            for (const sql of [
+              `UPDATE ${schema}.STL_COMPANY_REPRESENTATIVES SET STATUS='VERIFIED' WHERE 1=0`,
+              `SELECT CONTEXT FROM ${schema}.STL_TRAINING_REMINDER_OUTBOX WHERE 1=0`,
+              "CREATE TABLE STL_SCANNER_FORBIDDEN (ID NUMBER)",
+            ])
+              await expect(connection.execute(sql)).rejects.toMatchObject({
+                code: expect.stringMatching(/^ORA-(?:00942|01031|41900)$/),
+              });
+          });
+        } finally {
+          await scanner.close();
+        }
+      },
+    );
+
     it("schedules once, sends at the exact UTC+08:00 boundary with two workers and never replays", async () => {
       const entry = await fixture();
       const scheduled = await rows(entry);
@@ -529,7 +604,7 @@ describe.skipIf(process.env.STAYLINK_TEST_ORACLE_SKB_MAILPIT !== "true")(
         status: "SENT",
         attempts: 1,
         sentAt: new Date(expiry),
-        notifiedAt: new Date(expiry),
+        notifiedAt: expect.any(Date),
       });
       await expectOneMail(entry, id);
       now = expiry + 1;
@@ -667,7 +742,7 @@ describe.skipIf(process.env.STAYLINK_TEST_ORACLE_SKB_MAILPIT !== "true")(
         status: "SENT",
         attempts: 2,
         lastError: null,
-        notifiedAt: new Date(expiry),
+        notifiedAt: expect.any(Date),
       });
       expect(await notificationCount(entry)).toBe(1);
     }, 20_000);

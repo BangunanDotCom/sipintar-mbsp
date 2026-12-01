@@ -1,7 +1,6 @@
 import type { Prisma, TrainingReminderOutbox } from "@prisma/client";
 import { z } from "zod";
 import { syntheticPortalDatabase } from "./synthetic-portal-gate.js";
-import { lockTrainingOutboxCase } from "./training-outbox-locks.js";
 
 export const staffAppointmentKinds = [
   "STANDARD",
@@ -70,7 +69,7 @@ export async function eligibleStaffAppointment(
   tx: Prisma.TransactionClient,
   row: Pick<
     TrainingReminderOutbox,
-    "recipientId" | "context" | "draftId" | "draftVersion"
+    "id" | "recipientId" | "context" | "draftId" | "draftVersion"
   >,
 ) {
   if (
@@ -82,13 +81,10 @@ export async function eligibleStaffAppointment(
   const parsed = staffReminderContext.safeParse(row.context);
   if (!parsed.success) return null;
   const { appointmentId, action } = parsed.data;
-  await lockTrainingOutboxCase(tx, row.recipientId, null, null);
-  const appointment = await tx.userRoleAssignment.findUnique({
-    where: { id: appointmentId, userId: row.recipientId },
-    select: { roleId: true },
-  });
-  if (!appointment) return null;
-  await lockTrainingOutboxCase(tx, row.recipientId, appointment.roleId, null);
+  const [lock] = await tx.$queryRaw<{ locked: boolean }[]>`
+    SELECT public.staylink_outbox_lock_appointment(${row.id}::text) AS locked
+  `;
+  if (!lock.locked) return null;
   const [recipient] = await tx.$queryRaw<{ email: string }[]>`
     WITH now AS MATERIALIZED (SELECT clock_timestamp() AT TIME ZONE 'UTC' AS instant)
     SELECT u.email FROM users u JOIN user_role_assignments a ON a."userId"=u.id

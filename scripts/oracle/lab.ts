@@ -1,3 +1,4 @@
+import oracledb from "oracledb";
 import { createHash } from "node:crypto";
 import { oracleConfig } from "../../apps/api/src/oracle/config.js";
 import { createOraclePool } from "../../apps/api/src/oracle/pool.js";
@@ -249,27 +250,22 @@ export async function prepareOracleLab(env: NodeJS.ProcessEnv) {
           ].includes(worker)
         )
           throw Error("Akaun worker peringatan makmal mesti berasingan.");
-        for (const table of [
-          "STL_USERS",
-          "STL_USER_ROLE_ASSIGNMENTS",
-          "STL_PERMISSIONS",
-          "STL_APPLICATION_DRAFTS",
-          "STL_APPLICATION_PREMISES",
-          "STL_COMPANY_REPRESENTATIVES",
-          "STL_COMPANIES",
-          "STL_DELEGATION_DOCUMENTS",
-          "STL_SYNTHETIC_SUBMISSIONS",
-          "STL_AUDIT_LOGS",
-        ])
-          await connection.execute(`GRANT SELECT ON ${table} TO ${worker}`);
-        for (const table of ["STL_NOTIFICATIONS", "STL_AUDIT_LOGS"])
-          await connection.execute(`GRANT INSERT ON ${table} TO ${worker}`);
-        await grantScopedInsert(
-          "STL_TRAINING_REMINDER_OUTBOX",
-          outboxInsert,
-          worker,
+        const grants = await connection.execute<{ TABLE_NAME: string; PRIVILEGE: string }>(
+          `SELECT TABLE_NAME,PRIVILEGE FROM USER_TAB_PRIVS_MADE WHERE GRANTEE=:worker
+           UNION SELECT TABLE_NAME,PRIVILEGE FROM USER_COL_PRIVS_MADE WHERE GRANTEE=:worker`,
+          { worker },
+          { outFormat: oracledb.OUT_FORMAT_OBJECT },
         );
-        await connection.execute(`GRANT UPDATE (STATUS, ATTEMPTS, LEASE_UNTIL, LAST_ERROR, SENT_AT, AVAILABLE_AT, NOTIFIED_AT)
+        const preserved = new Set(["STL_TRAINING_REMINDER_OUTBOX:SELECT",
+          "STL_OUTBOX_DUE_DRAFTS:SELECT", "STL_OUTBOX_SCOPE:EXECUTE"]);
+        for (const { TABLE_NAME, PRIVILEGE } of grants.rows ?? [])
+          if (/^STL_[A-Z0-9_]+$/.test(TABLE_NAME) && /^(SELECT|READ|INSERT|UPDATE|DELETE|ALTER|INDEX|REFERENCES|EXECUTE)$/.test(PRIVILEGE)
+              && !preserved.has(TABLE_NAME + ":" + PRIVILEGE))
+            await connection.execute(`REVOKE ${PRIVILEGE} ON ${TABLE_NAME} FROM ${worker}`);
+        await connection.execute(`GRANT SELECT ON STL_OUTBOX_DUE_DRAFTS TO ${worker}`);
+        await connection.execute(`GRANT EXECUTE ON STL_OUTBOX_SCOPE TO ${worker}`);
+        await connection.execute(`GRANT SELECT ON STL_TRAINING_REMINDER_OUTBOX TO ${worker}`);
+        await connection.execute(`GRANT UPDATE (STATUS, ATTEMPTS, LEASE_UNTIL, LAST_ERROR, SENT_AT, AVAILABLE_AT)
           ON STL_TRAINING_REMINDER_OUTBOX TO ${worker}`);
       }
       if (env.ORACLE_LAB_ENABLE_DOCUMENT_SCAN === "true")

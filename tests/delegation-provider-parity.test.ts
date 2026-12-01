@@ -465,6 +465,49 @@ for (const oracle of [false, true]) {
       expect((await request(f.applicant, applicantPath)).statusCode).toBe(401);
     });
 
+    it("A-N03 keeps only authorized current metadata and disables stale downloads", async () => {
+      const f = await fixture();
+      expect(await scan(f.id)).toBe(true);
+      expect((await f.verify()).statusCode).toBe(200);
+      const replaced = await f.upload(f.applicant, { expectedDocumentId: f.id });
+      expect(replaced.statusCode, replaced.body).toBe(200);
+      const current = replaced.json().id as string;
+      expect(await scan(current)).toBe(true);
+      const revision = (await proof(f.rep)).verificationRevision;
+      expect((await f.verify(current, revision)).statusCode).toBe(200);
+
+      const dashboard = await request(f.applicant, "/api/dashboard");
+      expect(dashboard.statusCode, dashboard.body).toBe(200);
+      for (const privateField of [f.id, current, syntheticPdf.toString("base64"), "EXAMPLE P0 FIXTURE"])
+        expect(dashboard.body).not.toContain(privateField);
+      const metadata = async () => (await request(f.applicant, "/api/companies")).json()[0];
+      expect((await metadata()).company.documents).toEqual([
+        expect.objectContaining({ id: current, version: 2 }),
+      ]);
+      expect((await request(f.applicant, `/api/documents/${f.id}`)).statusCode).toBe(404);
+      const officerPath = `/api/representation-documents/${current}`;
+      for (const denied of [await actor("PIC_KAWASAN", "SPT"), await actor("PIC_KAWASAN", null, false)])
+        expect((await request(denied, officerPath)).statusCode).toBe(403);
+
+      const past = new Date(Date.now() - 30_000);
+      if (oracle)
+        await sql("UPDATE STL_DELEGATION_DOCUMENTS SET SCAN_VALID_UNTIL=:past WHERE ID=:id", {
+          id: current, past: timestamp(past),
+        });
+      else
+        await db.delegationDocument.update({ where: { id: current }, data: { scanValidUntil: past } });
+      expect((await metadata()).status).toBe("DOCUMENT_UPDATE_REQUIRED");
+      expect((await request(f.applicant, `/api/documents/${current}`)).statusCode).toBe(404);
+
+      if (oracle)
+        await sql("UPDATE STL_SESSIONS SET EXPIRES_AT=:past WHERE ID=:id", {
+          id: f.applicant.session, past: timestamp(past),
+        });
+      else
+        await db.session.update({ where: { id: f.applicant.session }, data: { expiresAt: past } });
+      expect((await request(f.applicant, `/api/documents/${current}`)).statusCode).toBe(401);
+    });
+
     it("A-N04/B-N04 serializes replacements, duplicate leases and stale verdicts", async () => {
       const f = await fixture();
       let start!: () => void, release!: () => void;
