@@ -23,6 +23,7 @@ export async function snapshotTables(connection: Connection) {
       [
         manifest,
         new URL("../../database/oracle/004-inventory.json", import.meta.url),
+        new URL("../../database/oracle/012-inventory.json", import.meta.url),
       ].map(async (url) => JSON.parse(await readFile(url, "utf8"))),
     )
   ).flat() as {

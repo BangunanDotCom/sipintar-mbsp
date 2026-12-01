@@ -1,0 +1,122 @@
+[
+  {
+    "type": "TABLE",
+    "name": "STL_SYNTH_FIN_ADJUSTMENTS"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_UK_SF_RECEIPT_CASE"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_PK_FIN_ADJUST"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_FA_RECEIPT"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_FA_RECEIPT_EVENT"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_FA_SUBMISSION"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_FA_REQUEST"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_FA_STEP"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_FA_ACTOR"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_FA_KIND"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_FA_EVENT"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_FA_AMOUNT"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_FA_REASON"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_FA_CREATED"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_CK_FA_RECEIPT_EVENT"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_CK_FA_KIND"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_CK_FA_AMOUNT"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_CK_FA_REASON"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_CK_FA_STEP"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_UK_FA_REQUEST_STEP"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_UK_FA_REQUEST_ACTOR"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_FK_FA_SUBMISSION"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_FK_FA_RECEIPT"
+  },
+  {
+    "type": "INDEX",
+    "name": "STL_IX_FA_SUBMISSION"
+  },
+  {
+    "type": "INDEX",
+    "name": "STL_IX_FA_RECEIPT"
+  },
+  {
+    "type": "INDEX",
+    "name": "STL_UK_SF_RECEIPT_CASE"
+  },
+  {
+    "type": "INDEX",
+    "name": "STL_PK_FIN_ADJUST"
+  },
+  {
+    "type": "INDEX",
+    "name": "STL_UK_FA_REQUEST_STEP"
+  },
+  {
+    "type": "INDEX",
+    "name": "STL_UK_FA_REQUEST_ACTOR"
+  },
+  {
+    "type": "TRIGGER",
+    "name": "STL_TR_FA_APPEND_ONLY"
+  }
+]
