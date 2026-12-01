@@ -275,7 +275,7 @@ export async function deliverTrainingReminders(
       if (row.kind !== "DRAFT_INACTIVE" && !row.notifiedAt) {
         await tx.$queryRaw`SELECT public.staylink_outbox_notify(
           ${id}::text,${copy.subject}::text,${copy.text}::text
-        )`;
+        )::text`;
       }
       return {
         ...row,
