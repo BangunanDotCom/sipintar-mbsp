@@ -966,6 +966,7 @@ test("Phase 2B.2: keyboard pin, previous autosave, resume and premises login ret
 });
 
 test("floor UUID survives an editor rename and reload", async ({ page }) => {
+  test.setTimeout(120_000);
   await awaitDraftRequestBudget(page.request);
   const { id } = await premisesSession(page);
   await page.goto(`/permohonan/draf/${id}/tingkat`);

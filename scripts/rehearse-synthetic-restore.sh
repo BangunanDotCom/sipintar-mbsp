@@ -80,3 +80,29 @@ source_security_proof=$(sql "$source_db" "$proof")
 [[ "$source_security_proof" == "$(sql "$restore_db" "$proof")" ]]
 IFS='|' read -r delegations attachments factors _ <<< "$source_security_proof"
 echo "Restored delegation PDFs: $delegations; application document metadata: $attachments; encrypted MFA factors: $factors."
+
+if [[ $(sql "$source_db" "SELECT to_regclass('bkt_attachments') IS NOT NULL") == t ]]; then
+  bkt_proof="SELECT
+    (SELECT count(*) FROM bkt_attachments),
+    (SELECT encode(sha256(convert_to(COALESCE(string_agg(to_jsonb(a)::text, chr(10)
+      ORDER BY a.id), ''), 'UTF8')), 'hex') FROM bkt_attachments a),
+    (SELECT count(*) FROM bkt_paper_attachments),
+    (SELECT encode(sha256(convert_to(COALESCE(string_agg(to_jsonb(b)::text, chr(10)
+      ORDER BY b.\"submissionId\", b.\"paperVersion\", b.\"attachmentId\"), ''), 'UTF8')), 'hex')
+      FROM bkt_paper_attachments b)"
+  [[ $(sql "$source_db" "$bkt_proof") == "$(sql "$restore_db" "$bkt_proof")" ]]
+  echo "BKT document bytes, verdicts and paper-version bindings match."
+fi
+
+for journal in synthetic_case_transfers synthetic_financial_adjustments synthetic_reopen_links; do
+  if [[ $(sql "$source_db" "SELECT to_regclass('$journal') IS NOT NULL") == t ]]; then
+    row_proof="SELECT count(*), encode(sha256(convert_to(COALESCE(
+      string_agg(to_jsonb(j)::text, chr(10) ORDER BY to_jsonb(j)::text), ''), 'UTF8')), 'hex')
+      FROM $journal j"
+    [[ $(sql "$source_db" "$row_proof") == "$(sql "$restore_db" "$row_proof")" ]]
+    trigger_proof="SELECT tgname, tgenabled FROM pg_trigger
+      WHERE tgrelid = '$journal'::regclass AND NOT tgisinternal ORDER BY tgname"
+    [[ $(sql "$source_db" "$trigger_proof") == "$(sql "$restore_db" "$trigger_proof")" ]]
+    echo "Rows and trigger states match for $journal."
+  fi
+done

@@ -485,5 +485,58 @@ model SyntheticFinancialEntry {
  createdAt DateTime @default(now())
  @@unique([submissionId,stage,event])
  @@unique([invoiceId,event])
+ @@unique([id, submissionId, event], map: "synthetic_financial_receipt_case_key")
  @@map("synthetic_financial_entries")
+}
+
+model BktAttachment {
+  id String @id @default(uuid())
+  submissionId String
+  slot Int
+  version Int
+  fileName String
+  mimeType String
+  content Bytes
+  byteSize Int
+  sha256 String
+  uploadedBy String
+  createdAt DateTime @default(now())
+  supersededAt DateTime?
+  scanStatus String @default("PENDING")
+  scanEngine String?
+  scanSha256 String?
+  scanValidUntil DateTime?
+  scanLeaseToken String?
+  scanLeaseExpiresAt DateTime?
+  @@unique([submissionId, slot, version])
+  @@unique([submissionId, id])
+  @@map("bkt_attachments")
+}
+
+model BktPaperAttachment {
+  submissionId String
+  paperVersion Int
+  attachmentId String
+  @@id([submissionId, paperVersion, attachmentId])
+  @@map("bkt_paper_attachments")
+}
+
+model SyntheticFinancialAdjustment {
+ id String @id @default(uuid())
+ receiptId String
+ receiptEvent String @default("RECEIPT")
+ submissionId String
+ requestId String
+ step Int
+ actorId String
+ kind String
+ event String
+ amountSen Int
+ reason String
+ createdAt DateTime @default(now())
+ @@unique([submissionId, requestId, step], map: "synthetic_fin_adjustments_request_step_key")
+ @@unique([submissionId, requestId, actorId], map: "synthetic_fin_adjustments_same_actor_key")
+ @@index([submissionId, createdAt, id], map: "synthetic_fin_adjustments_submission_idx")
+ @@index([receiptId], map: "synthetic_fin_adjustments_receipt_idx")
+ @@map("synthetic_financial_adjustments")
 }

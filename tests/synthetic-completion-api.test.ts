@@ -1,3 +1,4 @@
+import { scanBktAttachment } from "../apps/api/src/bkt-scan-worker";
 import type { Prisma } from "@prisma/client";
 import { deliverTrainingReminders } from "../apps/api/src/training-reminders";
 import { afterAll, expect, it, vi } from "vitest";
@@ -37,7 +38,7 @@ it.runIf(Boolean(kitFile))(
       accounts: Credentials[];
       scenarios: { id: string; draftPath: string }[];
     };
-    const flags = ["STAYLINK_SYNTHETIC_BKT","STAYLINK_SYNTHETIC_RECORDS","STAYLINK_SYNTHETIC_REMINDERS","STAYLINK_SYNTHETIC_LEDGER_BACKFILL"] as const;
+    const flags = ["STAYLINK_SYNTHETIC_REOPEN","STAYLINK_SYNTHETIC_BKT","STAYLINK_SYNTHETIC_BKT_ATTACHMENTS","STAYLINK_SYNTHETIC_RECORDS","STAYLINK_SYNTHETIC_REMINDERS","STAYLINK_SYNTHETIC_LEDGER_BACKFILL","STAYLINK_SYNTHETIC_FINANCIAL_ADJUSTMENTS"] as const;
     const originalFlags = flags.map((key)=>process.env[key]);
     for (const key of flags) process.env[key]="true";
     const app = await buildApp();
@@ -60,6 +61,7 @@ it.runIf(Boolean(kitFile))(
             "staylink=" +
             login.cookies.find((item) => item.name === "staylink")!.value,
           "x-csrf-token": login.json().csrf,
+          "x-staylink-demo-client": remoteAddress,
         };
         if (account.mfaSecretBase32) {
           expect(
@@ -209,6 +211,7 @@ it.runIf(Boolean(kitFile))(
       expect((await command(spt, 0, "REFER")).statusCode).toBe(404);
       expect((await command(pic,0,"REFER")).statusCode).toBe(409);
       const intake=await app.inject({url:root+"/completion/queue",headers:council});
+      expect(intake.statusCode, JSON.stringify(intake.json().message ?? intake.json().error ?? "")).toBe(200);
       expect(intake.json().cases).toContainEqual(expect.objectContaining({id,version:0,bkt:null}));
 
       const councilId = kit.accounts.find(({ label }) => label === "urus-setia")!.id;
@@ -240,6 +243,24 @@ it.runIf(Boolean(kitFile))(
       }
 
       expect((await command(council,0,"RECEIVE_BKT",{note:"Penerimaan BKT latihan."})).statusCode).toBe(200);
+      const bktPath=completion+"/bkt-attachments";
+      const bktBytes=Buffer.from("%PDF-1.4\nSTAYLink synthetic fixture\n%%EOF\n");
+      const bktPost=(headers:typeof council,payload:object)=>app.inject({
+        method:"POST",url:bktPath,headers,payload,remoteAddress:"192.0.2.200",
+      });
+      const bktList=(headers:typeof council)=>app.inject({url:bktPath,headers,remoteAddress:"192.0.2.200"});
+      const firstBkt=await bktPost(council,{
+        slot:1,expectedId:null,fileName:"Latihan.pdf",content:bktBytes.toString("base64"),
+      });
+      expect(firstBkt.statusCode,firstBkt.body).toBe(201);
+      const bktId=firstBkt.json().id as string;
+      const bktDownload=(attachment:string, headers=pic)=>app.inject({url:bktPath+"/"+attachment,headers,remoteAddress:"192.0.2.200"});
+      expect((await bktDownload(bktId)).statusCode).toBe(404);
+      expect((await bktDownload(bktId,spt)).statusCode).toBe(404);
+      expect((await bktDownload(bktId,owner)).statusCode).toBe(404);
+      expect((await bktDownload(bktId,planning)).statusCode).toBe(404);
+      expect((await bktPost(pic,{slot:2,expectedId:null,fileName:"Latihan.pdf",content:bktBytes.toString("base64")})).statusCode).toBe(404);
+      expect((await bktPost(council,{slot:2,expectedId:null,fileName:"Latihan.pdf",content:Buffer.from("Bukan PDF").toString("base64")})).statusCode).toBe(400);
       phaseOffset++;
       expect((await command(pic, 0, "REFER")).statusCode).toBe(200);
       const waiting = await app.inject({ url: completion, headers: pic });
@@ -358,6 +379,27 @@ it.runIf(Boolean(kitFile))(
         general:"Semakan perancang muktamad latihan",details:[],
       })).statusCode).toBe(200);
       phaseOffset++;
+      const pendingPaper = await app.inject({
+        method:"POST",url:completion,headers:pic,remoteAddress:"192.0.2.200",
+        payload:{version:3+phaseOffset,command:{action:"SUBMIT_PAPER",summary:"Lampiran masih dikuarantin"}},
+      });
+      expect(pendingPaper.statusCode,pendingPaper.body).toBe(409);
+      expect(await db.bktPaperAttachment.count({where:{submissionId:id}})).toBe(0);
+      const bktClock=Date.now();
+      const cleanBkt={scan:async()=>({status:"CLEAN" as const,engine:"synthetic-test"})};
+      const claims=await Promise.all([
+        scanBktAttachment(db,cleanBkt,bktId),
+        scanBktAttachment(db,cleanBkt,bktId),
+      ]);
+      expect(claims.sort()).toEqual([false,true]);
+      const cleanDownload=await bktDownload(bktId);
+      expect(cleanDownload.statusCode,cleanDownload.body).toBe(200);
+      expect(cleanDownload.rawPayload).toEqual(bktBytes);
+      expect(cleanDownload.headers["cache-control"]).toContain("no-store");
+      expect((await bktDownload(bktId,planning)).statusCode).toBe(200);
+      await db.bktAttachment.update({where:{id:bktId},data:{scanValidUntil:new Date(bktClock-1)}});
+      expect((await bktDownload(bktId)).statusCode).toBe(404);
+      expect(await scanBktAttachment(db,cleanBkt,bktId)).toBe(true);
       expect(
         (
           await command(pic, 3, "SUBMIT_PAPER", {
@@ -365,6 +407,8 @@ it.runIf(Boolean(kitFile))(
           })
         ).statusCode,
       ).toBe(200);
+      expect((await bktList(pic)).json().bindings)
+        .toContainEqual({attachmentId:bktId,paperVersion:4+phaseOffset});
       const consolidated = await app.inject({ url: completion, headers: pic });
       expect(consolidated.json().consolidation).toMatchObject({
         submittedPaperVersion: 4 + phaseOffset,
@@ -431,7 +475,19 @@ it.runIf(Boolean(kitFile))(
       expect((await command(pic,4,"RETURN_PAPER",{reason:"Pinda ringkasan latihan."})).statusCode).toBe(404);
       expect((await command(council,4,"RETURN_PAPER",{reason:"Pinda ringkasan latihan."})).statusCode).toBe(200);
       expect((await command(council,4,"RETURN_PAPER",{reason:"Revisi lapuk."})).statusCode).toBe(409);
+      const replacements=await Promise.all([1,2].map(()=>bktPost(council,{
+        slot:1,expectedId:bktId,fileName:"Versi-ganti.pdf",content:bktBytes.toString("base64"),
+      })));
+      expect(replacements.map((item)=>item.statusCode).sort()).toEqual([201,409]);
+      const replacementId=replacements.find((item)=>item.statusCode===201)!.json().id as string;
+      expect((await bktDownload(bktId)).statusCode).toBe(404);
+      expect(await scanBktAttachment(db,cleanBkt,replacementId)).toBe(true);
       expect((await command(pic,5,"SUBMIT_PAPER",{summary:"Kertas Pertimbangan dipinda"})).statusCode).toBe(200);
+      expect((await bktList(pic)).json().bindings)
+        .toEqual(expect.arrayContaining([
+          {attachmentId:bktId,paperVersion:4+phaseOffset},
+          {attachmentId:replacementId,paperVersion:6+phaseOffset},
+        ]));
       const papers = (await app.inject({url:completion,headers:pic})).json();
       expect(papers.technicalHistory.filter((event:{department:string}) => event.department==="PERANCANG_BANDAR")
         .map((event:{action:string})=>event.action)).toEqual(["SUBMITTED","RETURNED","SUBMITTED","RETURNED","SUBMITTED"]);
@@ -679,6 +735,73 @@ it.runIf(Boolean(kitFile))(
       await expect(db.syntheticFinancialEntry.updateMany({where:{submissionId:id},data:{amountSen:9}})).rejects.toThrow();
       await expect(db.syntheticFinancialEntry.deleteMany({where:{submissionId:id}})).rejects.toThrow();
 
+      {
+        const financeRemoteAddress = "192.0.2.243";
+        const financePost = (url: string, headers: typeof owner, payload: object) =>
+          app.inject({ method: "POST", url, headers, payload, remoteAddress: financeRemoteAddress });
+        const financeRead = (url: string, headers: typeof owner) =>
+          app.inject({ url, headers, remoteAddress: financeRemoteAddress });
+        const adjust = root + "/reviews/" + id + "/financial-adjustments";
+        const ownerAdjust = appUrl + "/financial-adjustments";
+        const refund = {
+          requestId: randomUUID(), stage: 1, kind: "REFUND", amountSen: 4000,
+          reason: "Permintaan bayaran balik latihan",
+        };
+        expect((await financePost(ownerAdjust, other, refund)).statusCode).toBe(404);
+        expect((await financePost(ownerAdjust, owner, {...refund, amountSen:5001})).statusCode).toBe(409);
+        expect((await financePost(ownerAdjust, owner, {...refund, amountSen:1.5})).statusCode).toBe(400);
+        const created = await Promise.all([
+          financePost(ownerAdjust, owner, refund),
+          financePost(ownerAdjust, owner, {...refund,requestId:randomUUID()}),
+        ]);
+        expect(created.map((r)=>r.statusCode).sort()).toEqual([200,409]);
+        const accepted = created.find((response)=>response.statusCode === 200)!.json();
+        const requestId = accepted.requests[0].requestId as string;
+        expect(accepted.balances[0]).toMatchObject({reservedSen:4000,availableSen:1000,netSettledSen:5000});
+        expect((await financePost(ownerAdjust, owner, {...refund,requestId})).json()).toEqual(accepted);
+        expect((await financePost(ownerAdjust, owner, {...refund,requestId,amountSen:1})).statusCode).toBe(409);
+        expect((await financeRead(adjust,spt)).statusCode).toBe(404);
+        const adjustmentReview = {requestId, action:"REVIEW", reason:"Semakan jumlah latihan disahkan"};
+        const approval = {requestId, action:"APPROVE", reason:"Kelulusan latihan berasingan"};
+        expect((await financePost(adjust, ppsk, approval)).statusCode).toBe(409);
+        expect((await financePost(adjust, owner, adjustmentReview)).statusCode).toBe(403);
+        expect((await financePost(adjust, pic, adjustmentReview)).statusCode).toBe(200);
+        expect((await financePost(adjust, pic, approval)).statusCode).toBe(403);
+
+        await db.$executeRaw`CREATE FUNCTION training_fixture_finance_abort() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN
+            IF NEW.action = 'SYNTHETIC_FINANCIAL_ADJUSTMENT' AND NEW.metadata->>'event' = 'REVERSAL'
+            THEN RAISE EXCEPTION 'fixture rollback'; END IF;
+            RETURN NEW;
+          END $$`;
+        try {
+          await db.$executeRaw`CREATE TRIGGER training_fixture_finance_abort BEFORE INSERT ON audit_logs
+            FOR EACH ROW EXECUTE FUNCTION training_fixture_finance_abort()`;
+          expect((await financePost(adjust, ppsk, approval)).statusCode).toBe(500);
+          expect(await db.syntheticFinancialAdjustment.count({where:{requestId}})).toBe(2);
+        } finally {
+          await db.$executeRaw`DROP TRIGGER IF EXISTS training_fixture_finance_abort ON audit_logs`;
+          await db.$executeRaw`DROP FUNCTION training_fixture_finance_abort()`;
+        }
+        const approvals = await Promise.all([financePost(adjust, ppsk, approval), financePost(adjust, ppsk, approval)]);
+        expect(approvals.map((r)=>r.statusCode)).toEqual([200,200]);
+        expect(approvals[0].json().balances[0]).toMatchObject({netSettledSen:1000,reversedSen:4000,reservedSen:0});
+        expect(await db.syntheticFinancialAdjustment.count({where:{requestId}})).toBe(3);
+        await expect(db.syntheticFinancialAdjustment.deleteMany({where:{requestId}})).rejects.toThrow();
+        expect(await db.syntheticFinancialEntry.count({where:{submissionId:id}})).toBe(4);
+        expect((await financePost(ownerAdjust, owner, {...refund,requestId:randomUUID(),amountSen:1001})).statusCode).toBe(409);
+        const disputes = { ...refund, requestId: randomUUID(), kind: "DISPUTE", amountSen: 1000 };
+        expect((await financePost(ownerAdjust, owner, disputes)).statusCode).toBe(200);
+        expect((await financePost(adjust, pic, {...adjustmentReview, requestId: disputes.requestId})).statusCode).toBe(200);
+        const rejected = await financePost(adjust, ppsk, {...approval,requestId:disputes.requestId,action:"REJECT"});
+        expect(rejected.json().balances[0]).toMatchObject({availableSen:1000,reversedSen:4000,reservedSen:0});
+        expect((await financePost(ownerAdjust, owner, {...disputes,requestId:randomUUID(),kind:"ADJUSTMENT"})).statusCode).toBe(200);
+        expect((await financeRead(adjust+"?format=csv",pic)).statusCode).toBe(403);
+        const adjustmentCsv = await financeRead(adjust+"?format=csv",ppsk);
+        expect(adjustmentCsv.headers["cache-control"]).toContain("no-store");
+        expect(adjustmentCsv.body).toContain("5000,4000,1000,1000,0");
+      }
+
       const reconciliation = ledgerPath + "/reconciliation";
       const report = await app.inject({ url: reconciliation, headers: ppsk });
       expect(report.statusCode, report.body).toBe(200);
@@ -754,9 +877,11 @@ it.runIf(Boolean(kitFile))(
       expect(await db.syntheticFinancialEntry.count({ where: { submissionId: legacyId } })).toBe(0);
       expect(await db.auditLog.count({ where: { target: legacyId } })).toBe(0);
 
+      const recordsPost = (url: string, headers: typeof owner, payload: object) =>
+        app.inject({ method: "POST", remoteAddress: "192.0.2.85", url, headers, payload });
       const retentionPath = root + "/reports/archive?review=retention";
       const oldRetention = process.env.STAYLINK_SYNTHETIC_RETENTION_DAYS;
-      expect((await app.inject({url:retentionPath,headers:ppsk})).statusCode).toBe(404);
+      expect((await app.inject({remoteAddress:"192.0.2.85",url:retentionPath,headers:ppsk})).statusCode).toBe(404);
       const closure = await db.auditLog.findFirstOrThrow({
         where:{target:id,action:"SYNTHETIC_PORTAL_COMPLETION",metadata:{path:["command","action"],equals:"CLOSE"}},
       });
@@ -764,20 +889,20 @@ it.runIf(Boolean(kitFile))(
       await db.auditLog.update({where:{id:closure.id},data:{createdAt:archivedAt}});
       process.env.STAYLINK_SYNTHETIC_RETENTION_DAYS = "1";
       try {
-        const candidate = await app.inject({url:retentionPath,headers:ppsk});
+        const candidate = await app.inject({remoteAddress:"192.0.2.85",url:retentionPath,headers:ppsk});
         expect(candidate.statusCode,candidate.body).toBe(200);
         expect(candidate.json()).toMatchObject({retentionDays:1,items:[{
           id,eligibleAt:new Date(archivedAt.getTime()+86_400_000).toISOString(),
         }]});
-        expect((await app.inject({url:retentionPath,headers:pic})).statusCode).toBe(404);
-        expect((await app.inject({url:retentionPath,headers:spt})).statusCode).toBe(404);
+        expect((await app.inject({remoteAddress:"192.0.2.85",url:retentionPath,headers:pic})).statusCode).toBe(404);
+        expect((await app.inject({remoteAddress:"192.0.2.85",url:retentionPath,headers:spt})).statusCode).toBe(404);
         expect(await db.auditLog.count({where:{target:"SPU",action:"SYNTHETIC_RETENTION_REVIEW_ACCESSED"}})).toBe(1);
-        const held = await post(completion+"/records",ppsk,{version:0,action:"PLACE_HOLD",reason:"Semak fail untuk retensi"});
+        const held = await recordsPost(completion+"/records",ppsk,{version:0,action:"PLACE_HOLD",reason:"Semak fail untuk retensi"});
         expect(held.statusCode,held.body).toBe(200);
-        expect((await app.inject({url:retentionPath,headers:ppsk})).json().items).toEqual([]);
-        const released = await post(completion+"/records",ppsk,{version:1,action:"RELEASE_HOLD",reason:"Selesai semakan fail"});
+        expect((await app.inject({remoteAddress:"192.0.2.85",url:retentionPath,headers:ppsk})).json().items).toEqual([]);
+        const released = await recordsPost(completion+"/records",ppsk,{version:1,action:"RELEASE_HOLD",reason:"Selesai semakan fail"});
         expect(released.statusCode,released.body).toBe(200);
-        expect((await app.inject({url:retentionPath,headers:ppsk})).json().items).toHaveLength(1);
+        expect((await app.inject({remoteAddress:"192.0.2.85",url:retentionPath,headers:ppsk})).json().items).toHaveLength(1);
       } finally {
         if (oldRetention === undefined) delete process.env.STAYLINK_SYNTHETIC_RETENTION_DAYS;
         else process.env.STAYLINK_SYNTHETIC_RETENTION_DAYS = oldRetention;
@@ -785,49 +910,95 @@ it.runIf(Boolean(kitFile))(
       }
 
       const records=completion+"/records";
-      expect((await post(records, spt, {version:0,action:"PLACE_HOLD",reason:"Semak fail latihan"})).statusCode).toBe(404);
-      const hold=await post(records,ppsk,{version:2,action:"PLACE_HOLD",reason:"Semak fail latihan"});
+      expect((await recordsPost(records, spt, {version:0,action:"PLACE_HOLD",reason:"Semak fail latihan"})).statusCode).toBe(404);
+      const hold=await recordsPost(records,ppsk,{version:2,action:"PLACE_HOLD",reason:"Semak fail latihan"});
       expect(hold.json()).toMatchObject({legalHold:true,disposalEnabled:false});
-      expect((await post(records,ppsk,{version:0,action:"REQUEST_REOPEN",reason:"Permintaan lapuk"})).statusCode).toBe(409);
-      const reopen=await post(records,ppsk,{version:3,action:"REQUEST_REOPEN",reason:"Rujukan permohonan latihan"});
-      expect(reopen.json()).toMatchObject({legalHold:true,reopenRequested:true,reopenEnabled:false});
-      expect((await app.inject({url:appUrl+"/completion",headers:owner})).json().closed).toBe(true);
+      expect((await recordsPost(records,ppsk,{version:0,action:"REQUEST_REOPEN",reason:"Permintaan lapuk"})).statusCode).toBe(409);
+      const reopen=await recordsPost(records,ppsk,{version:3,action:"REQUEST_REOPEN",reason:"Rujukan permohonan latihan"});
+      expect(reopen.json()).toMatchObject({legalHold:true,reopenRequested:true,reopenEnabled:true,reopenStatus:"PENDING"});
+      const reopenApproval = { version: 4, action: "APPROVE_REOPEN", reason: "Persetujuan pegawai rekod latihan." };
+      expect((await recordsPost(records, ppsk, reopenApproval)).statusCode).toBe(403);
+      expect((await recordsPost(records, spt, reopenApproval)).statusCode).toBe(404);
+      expect((await recordsPost(records, pic, reopenApproval)).statusCode).toBe(409);
+      const released = await recordsPost(records, ppsk, {version:4,action:"RELEASE_HOLD",reason:"Tahanan selesai untuk semakan latihan."});
+      expect(released.statusCode,released.body).toBe(200);
+      const originalSnapshot = await db.syntheticSubmission.findUniqueOrThrow({ where: { id } });
+      const countBefore = await db.applicationDraft.count({ where: { initiatedByUserId: originalSnapshot.actorId } });
+      await db.$executeRaw`CREATE FUNCTION training_reopen_abort() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          IF NEW.action = 'SYNTHETIC_ARCHIVE_CONTROL' AND NEW.metadata->>'action' = 'APPROVE_REOPEN' THEN
+            RAISE EXCEPTION 'rollback fixture reopen';
+          END IF;
+          RETURN NEW;
+        END $$`;
+      try {
+        await db.$executeRaw`CREATE TRIGGER training_reopen_abort BEFORE INSERT ON audit_logs
+          FOR EACH ROW EXECUTE FUNCTION training_reopen_abort()`;
+        expect((await recordsPost(records, pic, { ...reopenApproval, version: 5 })).statusCode).toBe(500);
+        expect(await db.applicationDraft.count({ where: { initiatedByUserId: originalSnapshot.actorId } })).toBe(countBefore);
+      } finally {
+        await db.$executeRaw`DROP TRIGGER IF EXISTS training_reopen_abort ON audit_logs`;
+        await db.$executeRaw`DROP FUNCTION training_reopen_abort()`;
+      }
+      const decisions = await Promise.all([
+        recordsPost(records, pic, { ...reopenApproval, version: 5 }),
+        recordsPost(records, pic, { ...reopenApproval, version: 5 }),
+      ]);
+      expect(decisions.map(({ statusCode }) => statusCode).sort()).toEqual([200,409]);
+      const approved = decisions.find(({ statusCode }) => statusCode === 200)!.json();
+      expect(approved).toMatchObject({reopenStatus:"APPROVED",successorDraftId:expect.any(String),reopenRequested:true});
+      expect(await db.applicationDraft.count({ where: { initiatedByUserId: originalSnapshot.actorId } })).toBe(countBefore + 1);
+      expect(await db.syntheticSubmission.findUniqueOrThrow({ where: { id } })).toEqual(originalSnapshot);
+      expect(await db.applicationDocument.count({ where: { draftId: approved.successorDraftId } })).toBe(0);
+      expect(await db.syntheticSubmission.count({ where: { draftId: approved.successorDraftId } })).toBe(0);
+      const archived = await app.inject({remoteAddress:"192.0.2.85", url: records+"/letters/1?format=pdf", headers: pic });
+      expect(archived.statusCode,archived.body).toBe(200);
+      expect(archived.rawPayload).toEqual(firstPdf.rawPayload);
+      expect((await app.inject({remoteAddress:"192.0.2.85", url: records+"/letters/1?format=pdf", headers: spt })).statusCode).toBe(404);
+      expect((await app.inject({remoteAddress:"192.0.2.85", url: appUrl+"/completion", headers: owner })).json()).toMatchObject({
+        closed:true,successorDraftId:approved.successorDraftId,
+      });
+      const successorPath = `/api/application-drafts/${approved.successorDraftId}`;
+      expect((await app.inject({remoteAddress:"192.0.2.85", url: successorPath, headers: owner })).statusCode).toBe(200);
+      expect((await app.inject({remoteAddress:"192.0.2.85", url: successorPath, headers: other })).statusCode).toBe(404);
+      expect((await recordsPost(records, ppsk, {version:6,action:"PLACE_HOLD",reason:"Tahanan arkib latihan selepas keputusan."})).statusCode).toBe(200);
+      expect((await app.inject({remoteAddress:"192.0.2.85",url:appUrl+"/completion",headers:owner})).json().closed).toBe(true);
       const archivePath = root + "/reports/archive";
-      const archive = await app.inject({url:archivePath,headers:ppsk});
+      const archive = await app.inject({remoteAddress:"192.0.2.85",url:archivePath,headers:ppsk});
       expect(archive.statusCode,archive.body).toBe(200);
       expect(archive.json()).toMatchObject({district:"SPU",items:[{id}],nextPage:null});
-      expect((await app.inject({url:archivePath,headers:owner})).statusCode).toBe(403);
-      expect((await app.inject({url:archivePath+"?page=2",headers:ppsk})).json().items).toEqual([]);
-      const aggregate = await app.inject({
+      expect((await app.inject({remoteAddress:"192.0.2.85",url:archivePath,headers:owner})).statusCode).toBe(403);
+      expect((await app.inject({remoteAddress:"192.0.2.85",url:archivePath+"?page=2",headers:ppsk})).json().items).toEqual([]);
+      const aggregate = await app.inject({remoteAddress:"192.0.2.85",
         url: root + "/completion/queue",
         headers: ppsk,
       });
       const csvPath = root + "/completion/queue?format=csv&view=closed";
-      const csv = await app.inject({url:csvPath,headers:ppsk});
+      const csv = await app.inject({remoteAddress:"192.0.2.85",url:csvPath,headers:ppsk});
       expect(csv.statusCode).toBe(200);
       expect(csv.headers["cache-control"]).toContain("no-store");
       expect(csv.headers["content-type"]).toContain("text/csv");
       expect(csv.body).toContain("SPU,closed,1,0,1,0");
       expect(csv.body).not.toContain(id);
-      expect((await app.inject({url:csvPath,headers:spt})).statusCode).toBe(404);
-      expect((await app.inject({url:csvPath,headers:planning})).statusCode).toBe(403);
+      expect((await app.inject({remoteAddress:"192.0.2.85",url:csvPath,headers:spt})).statusCode).toBe(404);
+      expect((await app.inject({remoteAddress:"192.0.2.85",url:csvPath,headers:planning})).statusCode).toBe(403);
       expect(aggregate.statusCode).toBe(200);
       expect(aggregate.json()).toEqual({
         cases: [],
         summary: { sampled: 1, overdue: 0, closed: 1, paymentPending: 0 },
       });
       expect(
-        (await app.inject({ url: root + "/completion/queue", headers: spt }))
+        (await app.inject({remoteAddress:"192.0.2.85", url: root + "/completion/queue", headers: spt }))
           .statusCode,
       ).toBe(404);
-      const existing = await app.inject({
+      const existing = await app.inject({remoteAddress:"192.0.2.85",
         url: "/api/application-drafts/" + draft,
         headers: owner,
       });
       expect(existing.statusCode).toBe(200);
       expect(
         (
-          await app.inject({
+          await app.inject({remoteAddress:"192.0.2.85",
             method: "PATCH",
             url: "/api/application-drafts/" + draft,
             headers: owner,

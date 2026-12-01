@@ -1,3 +1,4 @@
+import { trainingCaseTransfersEnabled } from "./synthetic-case-transfers.js";
 import { queueStaffAppointment, trainingStaffingEnabled } from "./training-staffing.js";
 import { withStaffAuthority } from "./staff-mutation-authority.js";
 import { trainingRemindersEnabled } from "./training-reminders.js";
@@ -96,6 +97,7 @@ export async function routes(app: FastifyInstance) {
     const policy = syntheticPortalDatabase() ? loadSyntheticOwnerPolicy() : null;
     reply.header("Cache-Control", "private, no-store");
     return { ...data, training: {
+      caseTransfers: policy?.config.review.enabled === true && trainingCaseTransfersEnabled(),
       review: policy?.config.review.enabled === true,
       reminders: policy?.config.review.enabled === true && trainingRemindersEnabled(),
       completion: policy?.config.review.enabled === true &&

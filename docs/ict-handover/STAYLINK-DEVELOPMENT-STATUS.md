@@ -22,7 +22,7 @@ Rekod untuk Issue #68, cabang `issue-68-advanced-functional`, berasaskan Draft P
 
 ## Operasi latihan dan kontrak Team 2
 
-- `STAYLINK_SYNTHETIC_REMINDERS=true` ialah opt-in latihan. `npm run training:reminders` mengimbas sehingga 25 draf layak, menjurnal portal dan outbox secara atomik, dan cuba menghantar kelompok e-mel. Ia memerlukan nama pangkalan data latihan yang sepadan, polisi semakan latihan, Mailpit `127.0.0.1:1025` dan SMTP produksi dimatikan. Fasilitator boleh menjalankan perintah pada sela yang dipersetujui. Rekod `UNCERTAIN` perlu diperiksa dalam Mailpit sebelum pengendalian manual. Perubahan versi, pemilikan tidak layak atau akaun tidak aktif membatalkan penghantaran e-mel menunggu. Satu SMTP hantar dan komit DB tidak membentuk transaksi rentas sistem.
+- `STAYLINK_SYNTHETIC_REMINDERS=true` ialah opt-in latihan. `npm run training:reminders` mengimbas sehingga 25 draf layak, menjurnal portal dan outbox secara atomik, dan cuba menghantar kelompok e-mel. Ia memerlukan nama pangkalan data latihan yang sepadan, polisi semakan latihan, Mailpit `127.0.0.1:1025` dan SMTP produksi dimatikan. Calon modul perniagaan bertindan pada PR #85 menggunakan [login outbox latihan khusus](STAYLINK-TRAINING-OUTBOX-PROVIDER.md). Fasilitator boleh menjalankan perintah pada sela yang dipersetujui. Rekod `UNCERTAIN` perlu diperiksa dalam Mailpit sebelum pengendalian manual. Perubahan versi, pemilikan tidak layak atau akaun tidak aktif membatalkan penghantaran e-mel menunggu. Satu SMTP hantar dan komit DB tidak membentuk transaksi rentas sistem.
 - `GET /api/synthetic-portal/reports/applications` menyediakan `from`, `to`, `category`, `district` dan `format`. `GET /api/synthetic-portal/reports/archive?page=n` menyediakan sehingga 20 kes ditutup per halaman. Agregat dan arkib menilai hubungan wakil aktif, ikatan ID/versi/hash, verdict CLEAN dan integriti bait sebelum mengira atau memaparkan kes. Pengukuran beban serta index/tuning untuk volume sebenar tertakluk JTIK.
 - Team 2 perlu menyelaraskan `training_reminder_outbox` dengan penamaan Oracle `STL_`, kunci unik draf/versi, cap waktu UTC, semantik claim/lease, retry dan pembatalan. Penapis agregat memerlukan JSON_VALUE, tarikh MYT dan padanan hash BLOB dengan keistimewaan yang diluluskan. `SYNTHETIC-DECISION-LETTER-v1` kekal untuk acara lama; `v2` diperlukan bagi SIGN baharu. Kesetaraan Oracle belum diuji bagi kontrak ini. [Calon Oracle PR #74](https://github.com/BangunanDotCom/sipintar-mbsp/pull/74)
 
@@ -84,3 +84,7 @@ Kontrak ujian luar talian untuk enam penyedia kini tersedia dengan audit korelas
 ## Pelantikan latihan dan replay bersegmen daripada PR #83
 
 Calon `issue-68-complete-remaining-features` meliputi pelantikan pemangku/sementara, notis bermula dan revokasi, gerbang mutasi pegawai, replay PostgreSQL sehingga 5,000 acara serta regresi HTTPS dua konteks syarikat. [Matriks kelompok dan gerbang FA-02](STAYLINK-FEATURE-COMPLETION.md)
+
+## Calon modul perniagaan berasaskan PR #85
+
+Cabang `issue-68-business-module-completion` meneruskan serah tugas, lampiran BKT, pelarasan kewangan, pembukaan semula dan notis outbox untuk data sintetik. [Matriks penerimaan, inventori FA-02 dan kontrak Team 2](STAYLINK-BUSINESS-MODULES.md)

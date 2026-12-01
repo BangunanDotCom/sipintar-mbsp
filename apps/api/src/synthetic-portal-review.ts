@@ -13,6 +13,12 @@ import {
   personalDistrictAssignments,
 } from "./demo-host-config.mjs";
 import { syntheticPortalDatabase } from "./synthetic-portal-gate.js";
+import {
+  lockTrainingCaseDraft,
+  reviewAssignmentJoin,
+  reviewAssignmentScope,
+  trainingCaseTransfersEnabled,
+} from "./synthetic-review-routing.js";
 import { lockSyntheticPortalSession } from "./synthetic-portal-session.js";
 import {
   applySyntheticReview,
@@ -89,20 +95,25 @@ export async function syntheticReviewOfficer(req: FastifyRequest) {
   const area = district.safeParse(
     allocation?.district ?? process.env.STAYLINK_SYNTHETIC_DISTRICT,
   );
-  if (
-    !assignedRole.success ||
-    !pic.success ||
-    !supervisor.success ||
-    !area.success ||
-    pic.data === supervisor.data ||
-    operator.user.kind !== "OFFICER" ||
-    !operator.mfaVerified ||
-    operator.userId !==
-      (assignedRole.data === "PIC_KAWASAN" ? pic.data : supervisor.data) ||
-    !operator.assignments.some((item) => item.districtId === area.data)
-  )
+  if (!assignedRole.success || operator.user.kind !== "OFFICER" || !operator.mfaVerified)
     fail(404, "Tugasan semakan sintetik tidak tersedia.");
-  return { operator, role: assignedRole.data, district: area.data };
+  const baselineAssignment =
+    pic.success && supervisor.success && area.success &&
+    pic.data !== supervisor.data &&
+    operator.userId === (assignedRole.data === "PIC_KAWASAN" ? pic.data : supervisor.data) &&
+    operator.assignments.some((item) => item.districtId === area.data);
+  if (baselineAssignment)
+    return { operator, role: assignedRole.data, district: area.data, baselineAssignment };
+
+  const districts = new Set(operator.assignments
+    .filter(({ roleId }) => roleId === assignedRole.data)
+    .map(({ districtId }) => districtId));
+  const delegatedArea = district.safeParse([...districts][0]);
+  if (!trainingCaseTransfersEnabled() || !pic.success || !supervisor.success ||
+      pic.data === supervisor.data || !operator.user.email.toLowerCase().endsWith("@example.test") ||
+      districts.size !== 1 || !delegatedArea.success)
+    fail(404, "Tugasan semakan sintetik tidak tersedia.");
+  return { operator, role: assignedRole.data, district: delegatedArea.data, baselineAssignment };
 }
 
 export type ReviewOfficer = Awaited<ReturnType<typeof syntheticReviewOfficer>>;
@@ -257,24 +268,28 @@ export async function lockSyntheticReview(
   options: { forWrite: boolean } = { forWrite: true },
 ) {
   await lockSyntheticOfficer(tx, officer);
-  // One lock per immutable submission serializes review and billing state writes.
   if (options.forWrite) {
-    await tx.$queryRaw`SELECT id FROM synthetic_submissions WHERE id = ${id}
-      AND snapshot->>'districtId' = ${officer.district} AND "actorId" <> ${officer.operator.userId}
-      FOR UPDATE`;
+    await lockTrainingCaseDraft(tx, id);
+    await tx.$queryRaw`SELECT id FROM synthetic_submissions WHERE id = ${id} FOR UPDATE`;
   }
+  const [routing] = await tx.$queryRaw<{ district: z.infer<typeof district>; moved: boolean }[]>`
+    SELECT COALESCE(assignment.target_district,s.snapshot->>'districtId') AS district,
+      assignment.target_officer_id IS NOT NULL AS moved
+    FROM synthetic_submissions s ${reviewAssignmentJoin}
+    WHERE s.id=${id} AND s."actorId" <> ${officer.operator.userId}
+      AND ${reviewAssignmentScope(officer)}`;
+  if (!routing) fail(404, "Tugasan sintetik tidak ditemui.");
   const row = await tx.syntheticSubmission.findFirst({
-    where: {
-      id,
-      correction: null,
-      snapshot: { path: ["districtId"], equals: officer.district },
-    },
+    where: { id, correction: null },
   });
   if (!row || row.actorId === officer.operator.userId)
     fail(404, "Tugasan sintetik tidak ditemui.");
   await requireSyntheticSnapshotAuthority(tx, row);
+  const review = await loadSyntheticReview(tx, row);
   return {
-    ...(await loadSyntheticReview(tx, row)),
+    ...review,
+    state: { ...review.state, scopeId: routing.district },
+    moved: routing.moved,
     actorId: row.actorId,
     previousId: row.previousId,
     draftVersion: row.draftVersion,
@@ -322,6 +337,7 @@ async function findReviewPage(
   tx: Prisma.TransactionClient,
   officer: ReviewOfficer,
   input: z.infer<typeof reviewQuery>,
+  limit = reviewPageSize + 1,
 ) {
   const cursor = readCursor(input.cursor);
   const range = cursor
@@ -353,8 +369,8 @@ async function findReviewPage(
   return tx.$queryRaw<(Submission & { cursorTime: string })[]>`
     SELECT s.id, s."draftId", s."actorId", s.snapshot,
       to_char(s."createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorTime"
-    FROM synthetic_submissions s
-    WHERE s.snapshot->>'districtId' = ${officer.district}
+    FROM synthetic_submissions s ${reviewAssignmentJoin}
+    WHERE ${reviewAssignmentScope(officer)}
       AND s."actorId" <> ${officer.operator.userId}
       AND NOT EXISTS (
         SELECT 1 FROM synthetic_submissions next
@@ -374,7 +390,7 @@ async function findReviewPage(
       ${filter}
       ${matches}
     ORDER BY s."createdAt" DESC, s.id DESC
-    LIMIT ${reviewPageSize + 1}
+    LIMIT ${limit}
   `;
 }
 
@@ -436,6 +452,11 @@ export async function syntheticReviewRoutes(portal: FastifyInstance) {
       async (tx) => {
         await lockSyntheticOfficer(tx, officer);
         const rows = await findReviewPage(tx, officer, input);
+        if (!officer.baselineAssignment && rows.length === 0) {
+          const filtered = input.view !== "all" || input.search || input.cursor;
+          const assigned = filtered && (await findReviewPage(tx, officer, { view: "all" }, 1)).length > 0;
+          if (!assigned) fail(404, "Tugasan semakan sintetik tidak tersedia.");
+        }
         const page = rows.slice(0, reviewPageSize);
         const last = page.at(-1);
         const nextCursor =
@@ -538,7 +559,7 @@ export async function syntheticReviewRoutes(portal: FastifyInstance) {
             id: visible.previousId,
             draftId: visible.state.caseId,
             actorId: { not: officer.operator.userId },
-            snapshot: { path: ["districtId"], equals: officer.district },
+            ...(!visible.moved && { snapshot: { path: ["districtId"], equals: officer.district } }),
           },
           select: {
             actorId: true,
@@ -647,8 +668,11 @@ export async function syntheticReviewRoutes(portal: FastifyInstance) {
     const { id } = params.parse(req.params);
     const input = edit.parse(req.body);
     return db.$transaction(async (tx) => {
-      const { state, snapshot, completerId, actorId } =
+      const { state, snapshot, completerId, actorId, moved } =
         await lockSyntheticReview(tx, id, officer);
+      if (input.action === "REGISTER" && moved &&
+          (officer.district !== snapshot.districtId || !officer.baselineAssignment))
+        fail(409, "Pendaftaran latihan memerlukan daerah asal dan penyelia berdaftar.");
       if (
         input.action === "REGISTER" &&
         completerId === officer.operator.userId

@@ -3,6 +3,7 @@ import { completionSandbox } from "./synthetic-completion-gate.js";
 import { syntheticRecordOverlay, syntheticRetentionDays, syntheticRetentionReview } from "./synthetic-record-overlay.js";
 import { stateFor } from "./synthetic-completion-journal.js";
 import { lockSyntheticReview } from "./synthetic-portal-review.js";
+import { reviewAssignmentJoin, reviewAssignmentScope } from "./synthetic-review-routing.js";
 import { Prisma } from "@prisma/client";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
@@ -85,8 +86,8 @@ export async function syntheticAnalyticsRoutes(portal: FastifyInstance) {
           WHERE "previousId" IS NOT NULL
         ),
         eligible AS (
-          SELECT s.id FROM synthetic_submissions s
-          WHERE s.snapshot->>'districtId' = ${officer.district}
+          SELECT s.id FROM synthetic_submissions s ${reviewAssignmentJoin}
+          WHERE ${reviewAssignmentScope(officer)}
             AND s."policyVersion" LIKE 'SYNTHETIC-%'
             AND s."actorId" <> ${officer.operator.userId}
             AND NOT EXISTS (
@@ -243,9 +244,10 @@ export async function syntheticAnalyticsRoutes(portal: FastifyInstance) {
         const rows = await tx.$queryRaw<{ id: string; closedAt: Date }[]>`
         SELECT s.id, max(a."createdAt") AS "closedAt"
         FROM synthetic_submissions s
+        ${reviewAssignmentJoin}
         JOIN audit_logs a ON a.target = s.id AND a.outcome = 'SUCCESS'
           AND a.action = 'SYNTHETIC_PORTAL_COMPLETION' AND a.metadata->'command'->>'action' = 'CLOSE'
-        WHERE s.snapshot->>'districtId' = ${officer.district}
+        WHERE ${reviewAssignmentScope(officer)}
           AND s."actorId" <> ${officer.operator.userId}
           AND s."policyVersion" LIKE 'SYNTHETIC-%'
           AND NOT EXISTS (SELECT 1 FROM synthetic_submissions child

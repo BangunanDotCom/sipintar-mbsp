@@ -106,3 +106,7 @@ if [[ "$host_port" == 5443 ]]; then
     tests/e2e/portal.spec.ts tests/e2e/staffing.spec.ts \
     --grep 'one applicant manages two companies|staffing lab admin'
 fi
+
+if [[ "$host_port" == 5443 && "${STAYLINK_SYNTHETIC_CASE_TRANSFERS:-}" == true ]]; then
+  node --env-file="$kit_env" node_modules/@playwright/test/cli.js test tests/e2e/case-transfers.spec.ts
+fi

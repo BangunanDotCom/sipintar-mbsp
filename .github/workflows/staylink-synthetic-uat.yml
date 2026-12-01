@@ -23,6 +23,7 @@ on:
       - 'issue-68-remaining-functional-completion'
       - 'issue-68-final-functional-closure'
       - 'issue-68-complete-remaining-features'
+      - 'issue-68-business-module-completion'
 
 permissions:
   contents: read
@@ -132,6 +133,17 @@ jobs:
       - name: Run PostgreSQL API integration tests
         if: matrix.suite == 'api'
         run: npx vitest run tests/api.test.ts
+      - name: Verify training outbox with a distinct restricted PostgreSQL login
+        if: matrix.suite == 'api'
+        env:
+          POSTGRES_FIXTURE_CONTAINER: ${{ job.services.postgres.id }}
+          DATABASE_URL: postgresql://staylink_fixture:staylink_fixture@127.0.0.1:5432/staylink_issue58_outboxrole_ci_test
+          TEST_DATABASE_URL: postgresql://staylink_fixture:staylink_fixture@127.0.0.1:5432/staylink_issue58_outboxrole_ci_test
+        run: |
+          docker exec "$POSTGRES_FIXTURE_CONTAINER" psql -X -U staylink_fixture -d postgres -v ON_ERROR_STOP=1 -c 'CREATE DATABASE staylink_issue58_outboxrole_ci_test OWNER staylink_fixture'
+          npm run db:test:migrate
+          npm run db:seed
+          bash scripts/rehearse-training-outbox-role.sh "$POSTGRES_FIXTURE_CONTAINER" staylink_fixture staylink_issue58_outboxrole_ci_test
       - name: Rehearse backup and restore into a separate synthetic database
         if: matrix.suite == 'api'
         env:
@@ -154,9 +166,12 @@ jobs:
           kit="$(npm run --silent db:uat-demo | sed -n 's/^Kit latihan ditulis ke //p')"
           test -f "$kit/portal.env"
           if [[ "${{ matrix.suite }}" == completion ]]; then
-            STAYLINK_SKB_MAIL_FIXTURE=true bash scripts/rehearse-demo-host.sh "$kit/portal.env" --completion
+            STAYLINK_SKB_MAIL_FIXTURE=true STAYLINK_SYNTHETIC_FINANCIAL_ADJUSTMENTS=true \
+              STAYLINK_SYNTHETIC_BKT=true STAYLINK_SYNTHETIC_BKT_ATTACHMENTS=true STAYLINK_SYNTHETIC_RECORDS=true STAYLINK_SYNTHETIC_REOPEN=true \
+              bash scripts/rehearse-demo-host.sh "$kit/portal.env" --completion
           else
-            STAYLINK_SYNTHETIC_STAFFING=true bash scripts/rehearse-demo-host.sh "$kit/portal.env"
+            STAYLINK_SYNTHETIC_STAFFING=true STAYLINK_SYNTHETIC_CASE_TRANSFERS=true \
+              bash scripts/rehearse-demo-host.sh "$kit/portal.env"
           fi
       - name: Verify hosted demo backup and restore
         if: matrix.suite == 'demo'

@@ -1,4 +1,5 @@
 import { scanDelegationDocument } from "../apps/api/src/delegation-scan-worker";
+import type { Prisma } from "@prisma/client";
 import { syntheticPortalDatabase } from "../apps/api/src/synthetic-portal-gate";
 import { emptyPremises } from "../packages/shared/src/premises";
 import { protectIdentification } from "../apps/api/src/identity";
@@ -2834,6 +2835,122 @@ describe("Issue 31 integrated synthetic portal", () => {
         expect(response.statusCode, response.body).toBe(200);
       const first = responses[0].json().id as string;
       expect(responses[1].json().id).toBe(first);
+      const transferPath = root + "/case-transfers";
+      const originalTransferFlag = process.env.STAYLINK_SYNTHETIC_CASE_TRANSFERS;
+      const newPic = await actor("PIC_KAWASAN", "SPT");
+      const unrelatedPic = await actor("PIC_KAWASAN", "SPT");
+      const sourceSnapshot = await db.syntheticSubmission.findUniqueOrThrow({where:{id:first}});
+      const transferDraft = await db.applicationDraft.create({data:{
+        initiatedByUserId:applicant.id, capacity:"INDIVIDUAL", officialApplicantUserId:applicant.id,
+        initiatorSnapshot:{}, applicantSnapshot:{},
+      }});
+      const movable = await db.syntheticSubmission.create({data:{
+        ...sourceSnapshot, id:randomUUID(), key:randomUUID(), draftId:transferDraft.id,
+        snapshot:sourceSnapshot.snapshot as Prisma.InputJsonValue,
+      }});
+      const reviewList = root + "/reviews";
+      const movedReview = `${reviewList}/${movable.id}`;
+      const offer = {
+        submissionId: movable.id, expectedVersion: 0, sourceDistrict: "SPU", targetDistrict: "SPT",
+        targetOfficerId: newPic.id, reason: "Serah tugas ke daerah lain untuk latihan",
+      };
+      delete process.env.STAYLINK_SYNTHETIC_CASE_TRANSFERS;
+      expect((await request(ppsk,transferPath,"POST",offer)).statusCode).toBe(404);
+      process.env.STAYLINK_SYNTHETIC_CASE_TRANSFERS = "true";
+      try {
+        expect((await request(pic,movedReview+"/precheck")).statusCode).toBe(200);
+        expect((await request(newPic,movedReview+"/precheck")).statusCode).toBe(404);
+        expect((await request(newPic,reviewList)).statusCode).toBe(404);
+        expect((await request(pic,transferPath,"POST",offer)).statusCode).toBe(403);
+        expect((await request(ppsk,transferPath,"POST",{...offer,sourceDistrict:"SPT"})).statusCode).toBe(403);
+        await db.$executeRaw`CREATE FUNCTION transfer_rollback_fixture() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN
+            IF NEW.action='SYNTHETIC_CASE_TRANSFER_OFFERED' THEN RAISE EXCEPTION 'fixture rollback'; END IF;
+            RETURN NEW;
+          END $$`;
+        try {
+          await db.$executeRaw`CREATE TRIGGER transfer_rollback_fixture BEFORE INSERT ON audit_logs
+            FOR EACH ROW EXECUTE FUNCTION transfer_rollback_fixture()`;
+          expect((await request(ppsk,transferPath,"POST",offer)).statusCode).toBe(500);
+          expect(await db.$queryRaw`SELECT id FROM synthetic_case_transfers WHERE submission_id=${movable.id}`).toEqual([]);
+        } finally {
+          await db.$executeRaw`DROP TRIGGER IF EXISTS transfer_rollback_fixture ON audit_logs`;
+          await db.$executeRaw`DROP FUNCTION transfer_rollback_fixture()`;
+        }
+        const offers = await Promise.all([request(ppsk,transferPath,"POST",offer),request(ppsk,transferPath,"POST",offer)]);
+        expect(offers.map((response)=>response.statusCode).sort()).toEqual([200,409]);
+        expect((await request(pic,movedReview+"/precheck")).statusCode).toBe(200);
+        expect((await request(newPic,movedReview+"/precheck")).statusCode).toBe(404);
+        const {id:transferId} = offers.find((response)=>response.statusCode===200)!.json();
+        const decision = {version:1,action:"ACCEPT",reason:"Terima serah tugas latihan"};
+        const decisionPath = `${transferPath}/${transferId}/decision`;
+        expect((await request(unrelatedPic,decisionPath,"POST",decision)).statusCode).toBe(404);
+        expect((await request(unrelatedPic,transferPath+"?area=SPT")).json()).toEqual({rows:[]});
+        await db.userRoleAssignment.updateMany({where:{userId:newPic.id},data:{status:"REVOKED"}});
+        expect((await request(newPic,decisionPath,"POST",decision)).statusCode).toBe(403);
+        await db.userRoleAssignment.updateMany({where:{userId:newPic.id},data:{status:"ACTIVE",districtId:"SPS"}});
+        expect((await request(newPic,decisionPath,"POST",decision)).statusCode).toBe(404);
+        await db.userRoleAssignment.updateMany({where:{userId:newPic.id},data:{
+          districtId:"SPT", startsAt:new Date(Date.now()-60_000), endsAt:new Date(Date.now()-1000),
+        }});
+        expect((await request(newPic,decisionPath,"POST",decision)).statusCode).toBe(403);
+        await db.userRoleAssignment.updateMany({where:{userId:newPic.id},data:{endsAt:null}});
+        await db.session.updateMany({where:{userId:newPic.id},data:{mfaVerified:false}});
+        expect((await request(newPic,decisionPath,"POST",decision)).statusCode).toBe(403);
+        await db.session.updateMany({where:{userId:newPic.id},data:{mfaVerified:true}});
+        expect((await request({...newPic,csrf:token()},decisionPath,"POST",decision)).statusCode).toBe(403);
+        await db.$executeRaw`CREATE FUNCTION transfer_accept_rollback_fixture() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN
+            IF NEW.action='SYNTHETIC_CASE_TRANSFER_ACCEPTED' THEN RAISE EXCEPTION 'fixture rollback'; END IF;
+            RETURN NEW;
+          END $$`;
+        try {
+          await db.$executeRaw`CREATE TRIGGER transfer_accept_rollback_fixture BEFORE INSERT ON audit_logs
+            FOR EACH ROW EXECUTE FUNCTION transfer_accept_rollback_fixture()`;
+          expect((await request(newPic,decisionPath,"POST",decision)).statusCode).toBe(500);
+          expect(await db.$queryRaw`SELECT status FROM synthetic_case_transfers WHERE id=${transferId}`).toEqual([{status:"PENDING"}]);
+          expect((await request(pic,movedReview+"/precheck")).statusCode).toBe(200);
+        } finally {
+          await db.$executeRaw`DROP TRIGGER IF EXISTS transfer_accept_rollback_fixture ON audit_logs`;
+          await db.$executeRaw`DROP FUNCTION transfer_accept_rollback_fixture()`;
+        }
+        const decisions = await Promise.all([request(newPic,decisionPath,"POST",decision),request(newPic,decisionPath,"POST",decision)]);
+        expect(decisions.map((response)=>response.statusCode).sort()).toEqual([200,409]);
+        await expect(db.$executeRaw`UPDATE synthetic_case_transfers SET status='REJECTED' WHERE id=${transferId}`).rejects.toThrow();
+        const inbox=(await request(newPic,transferPath+"?area=SPT")).json();
+        expect(inbox.rows).toMatchObject([{id:transferId,status:"ACCEPTED",source_district:"SPU",target_district:"SPT"}]);
+        expect(await db.auditLog.count({where:{target:transferId,action:"SYNTHETIC_CASE_TRANSFER_ACCEPTED"}})).toBe(1);
+        expect((await request(pic,movedReview+"/precheck")).statusCode).toBe(404);
+        expect((await request(ppsk,movedReview+"/precheck")).statusCode).toBe(404);
+        expect((await request(unrelatedPic,movedReview+"/precheck")).statusCode).toBe(404);
+        const targetPpsk = await actor("PPSK", "SPT");
+        expect((await request(targetPpsk,movedReview+"/precheck")).statusCode).toBe(200);
+        expect((await request(newPic,reviewList)).json().reviews.map((r:{id:string})=>r.id)).toEqual([movable.id]);
+        const unmatched = await request(newPic, reviewList + "?search=" + randomUUID());
+        expect(unmatched.statusCode).toBe(200);
+        expect(unmatched.json().reviews).toEqual([]);
+        expect((await request(unrelatedPic,reviewList)).statusCode).toBe(404);
+        expect((await request(newPic,movedReview+"/precheck","POST",{
+          mode:"MANUAL", version:1,reason:"Tugasan diterima dan sudah disemak.",
+        })).statusCode).toBe(200);
+        expect((await request(targetPpsk,movedReview,"POST",{
+          action:"REGISTER",version:1,reason:"Sempadan pelantikan teknikal kekal dikawal.",
+        })).statusCode).toBe(409);
+        expect(await db.syntheticSubmission.findUnique({where:{id:movable.id},select:{snapshot:true}}))
+          .toEqual({snapshot:sourceSnapshot.snapshot});
+        const corrected = await db.syntheticSubmission.create({data:{
+          ...movable,id:randomUUID(),key:randomUUID(),previousId:movable.id,draftVersion:movable.draftVersion+1,
+          snapshot:movable.snapshot as Prisma.InputJsonValue,
+        }});
+        expect((await request(newPic,reviewList)).json().reviews.map((r:{id:string})=>r.id)).toEqual([corrected.id]);
+        expect((await request(newPic,movedReview+"/precheck")).statusCode).toBe(404);
+        expect((await request(newPic,`${reviewList}/${corrected.id}/comparison`)).statusCode).toBe(200);
+        delete process.env.STAYLINK_SYNTHETIC_CASE_TRANSFERS;
+        expect((await request(pic,`${reviewList}/${corrected.id}/precheck`)).statusCode).toBe(404);
+      } finally {
+        if (originalTransferFlag === undefined) delete process.env.STAYLINK_SYNTHETIC_CASE_TRANSFERS;
+        else process.env.STAYLINK_SYNTHETIC_CASE_TRANSFERS = originalTransferFlag;
+      }
       const firstPath = `${root}/reviews/${first}`;
       const precheck = `${firstPath}/precheck`;
       const auto = { mode: "AUTO", version: 1 };
@@ -3694,6 +3811,140 @@ describe("Issue 31 integrated synthetic portal", () => {
       for(const [index,key] of ["STAYLINK_SYNTHETIC_STAFFING","STAYLINK_SYNTHETIC_REMINDERS"].entries()) {
         if (previous[index]===undefined) delete process.env[key];
         else process.env[key]=previous[index];
+      }
+    }
+  });
+
+  it.runIf(enabled)("delivers current transfer notices once and cancels stale offers", async () => {
+    const { queueCaseTransferNotice } = await import("../apps/api/src/training-case-transfer-reminders");
+    const { deliverTrainingReminders } = await import("../apps/api/src/training-reminders");
+    const { default: nodemailer } = await import("nodemailer");
+    const flags = ["STAYLINK_SYNTHETIC_CASE_TRANSFERS", "STAYLINK_SYNTHETIC_REMINDERS"] as const;
+    const previous = flags.map((key) => process.env[key]);
+    const source = await actor("PIC_KAWASAN", "SPU");
+    const target = await actor("PIC_KAWASAN", "SPT");
+    const suspended = await actor("PIC_KAWASAN", "SPT");
+    const ambiguous = await actor("PIC_KAWASAN", "SPS");
+    const transport = nodemailer.createTransport({
+      host: "127.0.0.1", port: 1025, secure: false, ignoreTLS: true,
+      connectionTimeout: 3000, greetingTimeout: 3000, socketTimeout: 3000,
+    });
+    const makeSubmission = async () => {
+      const draft = await db.applicationDraft.create({ data: {
+        initiatedByUserId: applicant.id, officialApplicantUserId: applicant.id,
+        capacity: "INDIVIDUAL", applicantSnapshot: {}, initiatorSnapshot: {},
+      }});
+      const floorId = randomUUID();
+      return db.syntheticSubmission.create({ data: {
+        draftId: draft.id, actorId: applicant.id, draftVersion: 1, key: randomUUID(),
+        declarationVersion: "SYNTHETIC-K05-v1", policyVersion: "SYNTHETIC-K04-v1",
+        snapshot: { capacity: "INDIVIDUAL", companyId: null, districtId: "SPU",
+          units: [{ id: randomUUID(), floorIds: [floorId] }], floors: [{ id: floorId }] },
+      }});
+    };
+    const addOffer = async (
+      submissionId: string, officer: Actor, district: string,
+      prior?: { version: number; officer: Actor; district: string },
+    ) => {
+      const id = randomUUID();
+      await db.$transaction(async (tx) => {
+        await tx.$executeRaw`INSERT INTO synthetic_case_transfers
+          (id,submission_id,version,source_district,target_district,source_officer_id,
+            target_officer_id,requested_by,reason)
+          VALUES (${id},${submissionId},${(prior?.version ?? 0) + 1},${prior?.district ?? 'SPU'},${district},${prior?.officer.id ?? source.id},
+            ${officer.id},${ppsk.id},'Permohonan latihan untuk serah tugas')`;
+        const notice = { id, submissionId, recipientId: officer.id, event: "OFFERED" } as const;
+        await queueCaseTransferNotice(tx, notice);
+        await queueCaseTransferNotice(tx, notice);
+      });
+      return db.trainingReminderOutbox.findUniqueOrThrow({
+        where: { dedupeKey: `staff-case-transfer:${id}:OFFERED:${officer.id}` },
+      });
+    };
+    const accept = async (offer: Awaited<ReturnType<typeof addOffer>>, submissionId: string) => {
+      const transferId = (offer.context as { transferId: string }).transferId;
+      await db.$transaction(async (tx) => {
+        await tx.$executeRaw`UPDATE synthetic_case_transfers
+          SET status='ACCEPTED',resolved_at=CURRENT_TIMESTAMP,decision_reason='Terima tugasan latihan'
+          WHERE id=${transferId}`;
+        await queueCaseTransferNotice(tx, {
+          id: transferId, submissionId, recipientId: source.id, event: "ACCEPTED",
+        });
+      });
+      return db.trainingReminderOutbox.findUniqueOrThrow({
+        where: { dedupeKey: `staff-case-transfer:${transferId}:ACCEPTED:${source.id}` },
+      });
+    };
+    try {
+      for (const key of flags) process.env[key] = "true";
+      const live = await makeSubmission();
+      const moving = await makeSubmission();
+      const unavailable = await makeSubmission();
+      const unknown = await makeSubmission();
+      const justAccepted = await makeSubmission();
+      const currentOffer = await addOffer(live.id, target, "SPT");
+      const pending = await addOffer(justAccepted.id, target, "SPT");
+      const currentAcceptance = await accept(pending, justAccepted.id);
+      const oldOffer = await addOffer(moving.id, target, "SPT");
+      const accepted = await accept(oldOffer, moving.id);
+      const suspendedOffer = await addOffer(unavailable.id, suspended, "SPT");
+      const futureOffer = await addOffer(unknown.id, ambiguous, "SPS");
+      const newOffer = await addOffer(moving.id, ambiguous, "SPS", {
+        version: 1, officer: target, district: "SPT",
+      });
+      await db.user.update({ where: { id: suspended.id }, data: { status: "SUSPENDED" } });
+      await db.userRoleAssignment.updateMany({
+        where: { userId: ambiguous.id, districtId: "SPS" },
+        data: { startsAt: new Date(Date.now() + 60_000) },
+      });
+      const delivered: string[] = [];
+      const expected = [currentOffer.id, currentAcceptance.id];
+      const expectedMessages = expected.map((id) => `<staylink-training-${id}@example.test>`);
+      const send: Parameters<typeof deliverTrainingReminders>[0] = async (mail) => {
+        if (!expectedMessages.includes(mail.messageId)) return;
+        await transport.sendMail({ from: "STAYLink LATIHAN <noreply@example.test>", ...mail });
+        delivered.push(mail.messageId);
+      };
+      await Promise.all([deliverTrainingReminders(send), deliverTrainingReminders(send)]);
+      expect(delivered.sort()).toEqual(expectedMessages.sort());
+      const mailpit = await fetch("http://127.0.0.1:8025/api/v1/messages");
+      expect(mailpit.status).toBe(200);
+      const messages = (await mailpit.json() as { messages: { MessageID?: string }[] }).messages;
+      for (const id of expected) {
+        expect(messages.filter(({ MessageID }) => MessageID?.includes(id))).toHaveLength(1);
+        expect(await db.trainingReminderOutbox.findUnique({ where: { id } }))
+          .toMatchObject({ status: "SENT", attempts: 1 });
+      }
+      const cancelledIds = [pending.id, oldOffer.id, accepted.id, newOffer.id, suspendedOffer.id, futureOffer.id];
+      expect(await db.trainingReminderOutbox.count({
+        where: { id: { in: cancelledIds }, status: "CANCELLED", notifiedAt: null },
+      })).toBe(cancelledIds.length);
+      expect(await db.notification.count({
+        where: { userId: target.id, type: "TRAINING_CASE_TRANSFER" },
+      })).toBe(1);
+
+      await db.userRoleAssignment.updateMany({
+        where: { userId: ambiguous.id, districtId: "SPS" },
+        data: { startsAt: new Date(Date.now() - 60_000) },
+      });
+      const retry = await makeSubmission();
+      const unknownDelivery = await addOffer(retry.id, ambiguous, "SPS");
+      let deliveryAttempts = 0;
+      const failAfterSend: Parameters<typeof deliverTrainingReminders>[0] = async (mail) => {
+        if (mail.messageId !== `<staylink-training-${unknownDelivery.id}@example.test>`) return;
+        deliveryAttempts++;
+        throw Object.assign(new Error("SMTP delivery unknown"), { code: "ECONNRESET" });
+      };
+      await deliverTrainingReminders(failAfterSend);
+      await deliverTrainingReminders(failAfterSend);
+      expect(deliveryAttempts).toBe(1);
+      expect(await db.trainingReminderOutbox.findUnique({ where: { id: unknownDelivery.id } }))
+        .toMatchObject({ status: "UNCERTAIN", attempts: 1, lastError: "SMTP_UNCERTAIN" });
+    } finally {
+      transport.close();
+      for (const [index, key] of flags.entries()) {
+        if (previous[index] === undefined) delete process.env[key];
+        else process.env[key] = previous[index];
       }
     }
   });

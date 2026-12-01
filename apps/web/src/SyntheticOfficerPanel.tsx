@@ -573,6 +573,7 @@ function SyntheticReviewCard({
                 path={`/synthetic-portal/reviews/${review.id}/billing`}
                 identity={userId + role}
                 manage={role === "PPSK"}
+                financeRole={role === "PPSK" ? "PPSK" : "PIC_KAWASAN"}
               />
             )}
           </div>

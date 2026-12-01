@@ -75,6 +75,9 @@ type Overlay = {
   version: number;
   legalHold: boolean;
   reopenRequested: boolean;
+  reopenStatus: "NONE" | "PENDING" | "APPROVED" | "REJECTED";
+  reopenEnabled: boolean;
+  allowedActions: string[];
   history: {
     version: number;
     action: string;
@@ -86,15 +89,17 @@ const descriptions: Record<string, string> = {
   PLACE_HOLD: "Letak tahanan rekod latihan",
   RELEASE_HOLD: "Lepas tahanan rekod latihan",
   REQUEST_REOPEN: "Rekod permohonan buka semula",
+  APPROVE_REOPEN: "Lulus permohonan buka semula",
+  REJECT_REOPEN: "Tolak permohonan buka semula",
 };
 
-export function CompletionRecordOverlay({ path, identity }: { path: string; identity: string }) {
+export function CompletionRecordOverlay({ path, identity, role, letters }: { path: string; identity: string; role: string; letters: number[] }) {
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState("");
   const [feedback, setFeedback] = useState("");
   const [busy, setBusy] = useState(false);
   const query = useQuery<Overlay>({
-    queryKey: ["completion-record-overlay", identity, path],
+    queryKey: ["completion-record-overlay", identity, role, path],
     queryFn: () => api(path + "/records"),
     enabled: open,
     retry: false,
@@ -130,9 +135,15 @@ export function CompletionRecordOverlay({ path, identity }: { path: string; iden
           <p>
             {query.data.legalHold ? "Rekod ditahan" : "Tiada tahanan rekod"}
           </p>
-          {query.data.reopenRequested && (
+          {query.data.reopenRequested && query.data.reopenStatus === "PENDING" && (
             <p>Permohonan buka semula direkodkan. Kes kekal ditutup.</p>
           )}
+          {query.data.reopenStatus === "APPROVED" && <p>Draf susulan tersedia kepada pemohon. Rekod asal kekal ditutup.</p>}
+          {query.data.reopenStatus === "REJECTED" && <p>Permohonan buka semula ditolak.</p>}
+          {query.data.reopenEnabled && letters.map((number) => (
+            <p key={number}><a href={`/api${path}/records/letters/${number}`}>Muat turun surat arkib v{number}</a></p>
+          ))}
+          {query.data.allowedActions.length > 0 && (
           <label>
             Sebab tindakan rekod
             <textarea
@@ -141,10 +152,8 @@ export function CompletionRecordOverlay({ path, identity }: { path: string; iden
               onChange={(e) => setReason(e.target.value)}
             />
           </label>
-          {[
-            query.data.legalHold ? "RELEASE_HOLD" : "PLACE_HOLD",
-            ...(!query.data.reopenRequested ? ["REQUEST_REOPEN"] : []),
-          ].map((action) => (
+          )}
+          {query.data.allowedActions.map((action) => (
             <button
               key={action}
               type="button"

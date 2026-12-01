@@ -1,5 +1,5 @@
 import { assertStaffAuthority } from "./staff-mutation-authority.js";
-import { createHash, timingSafeEqual } from "node:crypto";
+import { hasCleanPrivatePdfVerdict, matchesPrivatePdfBytes, privatePdfDigest } from "./private-pdf-verdict.js";
 import type { CompanyRepresentative, Prisma } from "@prisma/client";
 import { isCurrent } from "../../../packages/shared/src/index.js";
 import { type session, fail } from "./auth.js";
@@ -29,9 +29,7 @@ export const delegationMetadata = {
 export type DelegationMetadata = Prisma.DelegationDocumentGetPayload<{
   select: typeof delegationMetadata;
 }>;
-export const delegationDigest = (bytes: Uint8Array) =>
-  createHash("sha256").update(bytes).digest("hex");
-
+export const delegationDigest = privatePdfDigest;
 export function isCurrentDelegation(doc: DelegationMetadata, now: Date) {
   return Boolean(
     doc.representativeId &&
@@ -48,29 +46,11 @@ export function isCurrentDelegation(doc: DelegationMetadata, now: Date) {
 }
 
 export function cleanDelegation(doc: DelegationMetadata, now: Date) {
-  return (
-    isCurrentDelegation(doc, now) &&
-    doc.scanStatus === "CLEAN" &&
-    doc.scanSha256 === doc.sha256 &&
-    Boolean(doc.scanEngine?.trim()) &&
-    Boolean(doc.scanValidUntil && doc.scanValidUntil > now) &&
-    doc.scanLeaseToken === null &&
-    doc.scanLeaseExpiresAt === null
-  );
+  return isCurrentDelegation(doc, now) && hasCleanPrivatePdfVerdict(doc, now);
 }
 
-export function matchesDelegationBytes(
-  doc: DelegationMetadata,
-  bytes: Uint8Array,
-) {
-  return (
-    doc.byteSize === bytes.byteLength &&
-    /^[a-f0-9]{64}$/.test(doc.sha256) &&
-    timingSafeEqual(
-      Buffer.from(doc.sha256, "hex"),
-      Buffer.from(delegationDigest(bytes), "hex"),
-    )
-  );
+export function matchesDelegationBytes(doc: DelegationMetadata, bytes: Uint8Array) {
+  return matchesPrivatePdfBytes(doc, bytes);
 }
 
 export async function lockedDelegation(

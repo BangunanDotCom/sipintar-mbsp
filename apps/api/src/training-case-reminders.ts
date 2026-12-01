@@ -5,8 +5,7 @@ import { fail } from "./auth.js";
 import { stateFor } from "./synthetic-completion-journal.js";
 import { completionSandbox } from "./synthetic-completion-gate.js";
 import { legacyFirstPayment } from "./synthetic-portal-billing.js";
-import { loadSyntheticReview } from "./synthetic-portal-review.js";
-import { requireSyntheticSnapshotAuthority } from "./synthetic-submissions.js";
+import { loadTrainingOutboxCase } from "./training-outbox-scope.js";
 
 const subjects = {
   CASE_CORRECTION: "Pembetulan permohonan latihan diperlukan",
@@ -113,49 +112,31 @@ export async function eligibleCaseRecipient(
   const context = z.object(base.shape).safeParse(row.context);
   if (!context.success) return null;
   const { submissionId } = context.data;
-  // Match the applicant mutation lock order. Use the current case and account
-  // before checking authority and before materializing a portal notification.
-  await tx.$queryRaw`SELECT id FROM users WHERE id = ${row.recipientId} FOR SHARE`;
-  await tx.$queryRaw`SELECT id FROM synthetic_submissions WHERE id = ${submissionId} FOR SHARE`;
-  const submission = await tx.syntheticSubmission.findFirst({
-    where: {
-      id: submissionId,
-      draftId: row.draftId,
-      draftVersion: row.draftVersion,
-      actorId: row.recipientId,
-      correction: null,
-      policyVersion: { startsWith: "SYNTHETIC-" },
-    },
-  });
+  const submission = await loadTrainingOutboxCase(tx, row.id);
+  if (submission?.id !== submissionId) return null;
   const user = await tx.user.findFirst({
     where: {
       id: row.recipientId,
       kind: "APPLICANT",
       status: "ACTIVE",
       emailVerified: true,
-      identificationHash: { not: null },
     },
     select: { email: true },
   });
   if (!submission || !user?.email.toLowerCase().endsWith("@example.test"))
     return null;
   try {
-    await requireSyntheticSnapshotAuthority(tx, submission);
-    const { state: review, snapshot } = await loadSyntheticReview(
-      tx,
-      submission,
-    );
     if (row.kind === "CASE_CORRECTION")
       return base.safeParse(row.context).success &&
-        review.status === "CORRECTION_REQUESTED"
+        submission.reviewStatus === "CORRECTION_REQUESTED"
         ? user.email
         : null;
-    if (review.status !== "REGISTERED") return null;
+    if (submission.reviewStatus !== "REGISTERED") return null;
 
     if (row.kind === "CASE_FIRST_PAYMENT") {
       const expected = reference.safeParse(row.context);
       if (!expected.success) return null;
-      const payment = await legacyFirstPayment(tx, submissionId);
+      const payment = await legacyFirstPayment(tx, submissionId, row.id);
       const invoice = payment.invoices[0];
       return invoice?.id === expected.data.reference &&
         !payment.settlements.length &&
@@ -164,10 +145,7 @@ export async function eligibleCaseRecipient(
         : null;
     }
     if (!completionSandbox()) return null;
-    const scopes = snapshot.units.flatMap(({ id, floorIds }) =>
-      floorIds.map((floorId) => ({ unitId: id, floorId })),
-    );
-    const state = await stateFor(tx, submissionId, scopes);
+    const state = await stateFor(tx, submissionId, submission.scopes, row.id);
     switch (row.kind) {
       case "CASE_CLOSED":
         return base.safeParse(row.context).success && state.closed

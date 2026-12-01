@@ -1,3 +1,4 @@
+import { SyntheticFinancialAdjustments } from "./SyntheticFinancialAdjustments";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, malaysiaTime } from "./api";
@@ -31,10 +32,12 @@ export function SyntheticInvoice({
   path,
   identity,
   manage = false,
+  financeRole = "APPLICANT",
 }: {
   path: string;
   identity: string;
   manage?: boolean;
+  financeRole?: "APPLICANT" | "PIC_KAWASAN" | "PPSK";
 }) {
   const query = useQuery<{ invoice: Invoice | null }>({
     queryKey: ["synthetic-invoice", identity, path],
@@ -119,6 +122,13 @@ export function SyntheticInvoice({
         >
           Rekonsiliasi tiruan
         </button>
+      )}
+      {invoice?.status === "SETTLED" && (
+        <SyntheticFinancialAdjustments
+          path={path.replace(/\/billing$/, "/financial-adjustments")}
+          identity={identity}
+          role={financeRole}
+        />
       )}
       <SyntheticFeedback feedback={message} />
     </section>
