@@ -1,5 +1,7 @@
 # Penerimaan bebas dan daftar penutupan kecacatan · #81–#84
 
+[Status susulan ID sedia ada dan geran outbox pada PR #86–#88](PENERIMAAN-SUSULAN-PR86.md#daftar-kecacatan-kumulatif).
+
 **27 November 2026 (MYT). Syor audit: tangguhkan Personal Demo pengguna. Complete Release dan Go Live kekal NO-GO.** Calon #84 sesuai untuk latihan dalaman terkawal menggunakan fixture. Gerbang operasi P0, sasaran prestasi, dan penerimaan calon serta skop hos oleh JTIK dan pemilik masih terbuka.
 
 | PR | SHA dipin | Kegunaan dalam audit |
