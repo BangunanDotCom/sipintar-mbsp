@@ -11,6 +11,10 @@ SELECT current_database() = 'staylink_issue58_p0privileges_test'
 \endif
 
 BEGIN;
+-- PostgreSQL grants TEMPORARY through PUBLIC by default. Individual revocation
+-- cannot remove an inherited grant. This database is dedicated to privilege tests.
+REVOKE TEMPORARY ON DATABASE staylink_issue58_p0privileges_test FROM PUBLIC, stl_p0_outbox_worker;
+REVOKE CREATE ON DATABASE staylink_issue58_p0privileges_test FROM stl_p0_outbox_worker;
 REVOKE ALL ON public.users, public.user_role_assignments, public.roles,
   public.permissions, public.application_drafts, public.application_premises,
   public.companies, public.company_representatives, public.delegation_documents,
