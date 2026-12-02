@@ -59,7 +59,21 @@ it("preserves date-only, UTC, Boolean and optional text contracts", () => {
 
 it("inventories all Prisma tables and all user-defined DDL names as STL", async () => {
   const inventories = await Promise.all(
-    ["001", "002", "003", "004", "005", "006", "007", "008", "009"].map(
+    [
+      "001",
+      "002",
+      "003",
+      "004",
+      "005",
+      "006",
+      "007",
+      "008",
+      "009",
+      "010",
+      "011",
+      "012",
+      "013",
+    ].map(
       async (number) =>
         JSON.parse(
           await readFile(`database/oracle/${number}-inventory.json`, "utf8"),
@@ -68,16 +82,24 @@ it("inventories all Prisma tables and all user-defined DDL names as STL", async 
   );
   const inventory = inventories.flat();
   const prisma = await readFile("prisma/schema.prisma", "utf8");
+  const oracleTableNames: Record<string, string> = {
+    company_representation_invitations: "STL_COMPANY_REP_INVITATIONS",
+    synthetic_financial_entries: "STL_SYNTH_FINANCIAL_ENTRIES",
+    synthetic_financial_adjustments: "STL_SYNTH_FIN_ADJUSTMENTS",
+    synthetic_reopen_links: "STL_SYNTH_REOPEN_LINKS",
+  };
   const tables = [...prisma.matchAll(/@@map\("([^"]+)"\)/g)].map(
-    ([, name]) =>
-      "STL_" +
-      (name === "company_representation_invitations"
-        ? "company_rep_invitations"
-        : name === "synthetic_financial_entries"
-          ? "synth_financial_entries"
-          : name
-      ).toUpperCase(),
+    ([, name]) => oracleTableNames[name] ?? "STL_" + name.toUpperCase(),
   );
+  const reopenMigration = await readFile(
+    "prisma/migrations/202611300030_record_reopen_links/migration.sql",
+    "utf8",
+  );
+  const reopenTable = /^CREATE TABLE (synthetic_reopen_links)\b/m.exec(
+    reopenMigration,
+  );
+  expect(reopenTable).not.toBeNull();
+  tables.push(oracleTableNames[reopenTable![1]]);
   expect(
     inventory
       .filter(({ type }) => type === "TABLE")

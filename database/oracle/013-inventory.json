@@ -1,0 +1,42 @@
+[
+  {
+    "type": "TABLE",
+    "name": "STL_SYNTH_REOPEN_LINKS"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_PK_REOPEN_LINK"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_REOPEN_DRAFT"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_REOPEN_APPROVED"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_FK_REOPEN_SUBMISSION"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_FK_REOPEN_DRAFT"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_UK_REOPEN_DRAFT"
+  },
+  {
+    "type": "INDEX",
+    "name": "STL_PK_REOPEN_LINK"
+  },
+  {
+    "type": "INDEX",
+    "name": "STL_UK_REOPEN_DRAFT"
+  },
+  {
+    "type": "TRIGGER",
+    "name": "STL_TR_REOPEN_APPEND_ONLY"
+  }
+]

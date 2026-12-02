@@ -205,6 +205,7 @@ export async function migrateOracle(connection: Connection, apply: boolean) {
   const financialAdjustments = await loadMigration(
     "012-financial-adjustment-journal",
   );
+  const reopenLinks = await loadMigration("013-record-reopen-links");
   const migrations = [
     baseline,
     completion,
@@ -218,6 +219,7 @@ export async function migrateOracle(connection: Connection, apply: boolean) {
     reportScope,
     outboxScope,
     financialAdjustments,
+    reopenLinks,
   ];
   const inventoryThrough = (count: number) => {
     const expected = new Set(
