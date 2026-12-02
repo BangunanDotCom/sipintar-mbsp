@@ -85,6 +85,7 @@ for (const { name, enabled } of variants) {
               ORACLE_LAB_ENABLE_DRAFTS: "true",
               ORACLE_LAB_ENABLE_SUBMISSIONS: "true",
               ORACLE_LAB_ENABLE_COMPLETION: "true",
+              ORACLE_LAB_ENABLE_FINANCIAL_ADJUSTMENTS: "true",
               ORACLE_LAB_ENABLE_DASHBOARD: "true",
             });
             vi.stubEnv("NODE_ENV", "test");
@@ -114,6 +115,7 @@ for (const { name, enabled } of variants) {
             vi.stubEnv("STAYLINK_DEMO_HOST", "true");
           }
           vi.stubEnv("STAYLINK_SYNTHETIC_COMPLETION", "true");
+          vi.stubEnv("STAYLINK_SYNTHETIC_FINANCIAL_ADJUSTMENTS", "true");
           vi.stubEnv("STAYLINK_SYNTHETIC_LEDGER_BACKFILL", "false");
           vi.stubEnv("STAYLINK_SYNTHETIC_BKT", "true");
           vi.stubEnv("STAYLINK_SYNTHETIC_RECORDS", "true");
@@ -1605,6 +1607,239 @@ for (const { name, enabled } of variants) {
               "REPLAY",
               "SETTLED",
             ]);
+            const adjustmentUrl = appUrl + "/financial-adjustments";
+            const adjustmentReview = review + "/financial-adjustments";
+            const adjustmentRequest = {
+              requestId: randomUUID(),
+              stage: 2,
+              kind: "REFUND",
+              amountSen: 234,
+              reason: "Semakan resit sintetik",
+            };
+            const adjustment = (
+              url: string,
+              headers: typeof owner,
+              payload?: Record<string, unknown>,
+            ) =>
+              app.inject({
+                method: payload ? "POST" : "GET",
+                url,
+                headers,
+                payload,
+              });
+            expect((await adjustment(adjustmentUrl, other)).statusCode).toBe(
+              404,
+            );
+            expect((await adjustment(adjustmentReview, spt)).statusCode).toBe(
+              404,
+            );
+            const secondBalance = (response: {
+              json(): { balances: { stage: number }[] };
+            }) => response.json().balances.find(({ stage }) => stage === 2);
+            const initialAdjustment = await adjustment(adjustmentUrl, owner);
+            expect(initialAdjustment.statusCode, initialAdjustment.body).toBe(
+              200,
+            );
+            expect(secondBalance(initialAdjustment)).toMatchObject({
+              stage: 2,
+              amountSen: 1234,
+              availableSen: 1234,
+            });
+            const requests = await Promise.all([
+              adjustment(adjustmentUrl, owner, adjustmentRequest),
+              adjustment(adjustmentUrl, owner, adjustmentRequest),
+            ]);
+            for (const response of requests) {
+              expect(response.statusCode, response.body).toBe(200);
+              expect(response.json().requests).toHaveLength(1);
+            }
+            expect(
+              (
+                await adjustment(adjustmentUrl, owner, {
+                  ...adjustmentRequest,
+                  amountSen: 235,
+                })
+              ).statusCode,
+            ).toBe(409);
+            expect(
+              (
+                await adjustment(adjustmentUrl, owner, {
+                  ...adjustmentRequest,
+                  requestId: randomUUID(),
+                  kind: "DISPUTE",
+                })
+              ).statusCode,
+            ).toBe(409);
+            const adjustmentDecision = {
+              requestId: adjustmentRequest.requestId,
+              reason: "Bukti latihan disahkan",
+            };
+            expect(
+              (
+                await adjustment(adjustmentReview, pic, {
+                  ...adjustmentDecision,
+                  action: "APPROVE",
+                })
+              ).statusCode,
+            ).toBe(403);
+            expect(
+              (
+                await adjustment(adjustmentReview, ppsk, {
+                  ...adjustmentDecision,
+                  action: "APPROVE",
+                })
+              ).statusCode,
+            ).toBe(409);
+            const reviewedAdjustment = await adjustment(adjustmentReview, pic, {
+              ...adjustmentDecision,
+              action: "REVIEW",
+            });
+            expect(reviewedAdjustment.statusCode, reviewedAdjustment.body).toBe(
+              200,
+            );
+            const approvedAdjustment = await adjustment(
+              adjustmentReview,
+              ppsk,
+              { ...adjustmentDecision, action: "APPROVE" },
+            );
+            expect(approvedAdjustment.statusCode, approvedAdjustment.body).toBe(
+              200,
+            );
+            expect(secondBalance(approvedAdjustment)).toMatchObject({
+              amountSen: 1234,
+              reservedSen: 0,
+              reversedSen: 234,
+              netSettledSen: 1000,
+              availableSen: 1000,
+            });
+            expect(
+              approvedAdjustment
+                .json()
+                .requests[0].history.map(
+                  ({ event }: { event: string }) => event,
+                ),
+            ).toEqual(["REQUESTED", "REVIEWED", "REVERSAL"]);
+            const refundReplay = await adjustment(adjustmentReview, ppsk, {
+              ...adjustmentDecision,
+              action: "APPROVE",
+            });
+            expect(refundReplay.statusCode, refundReplay.body).toBe(200);
+            expect(refundReplay.json()).toEqual(approvedAdjustment.json());
+            expect(
+              (await adjustment(adjustmentReview + "?format=csv", pic))
+                .statusCode,
+            ).toBe(403);
+            const statementCsv = await adjustment(
+              adjustmentReview + "?format=csv",
+              ppsk,
+            );
+            expect(statementCsv.statusCode, statementCsv.body).toBe(200);
+            expect(statementCsv.body).toContain(
+              `2,${invoice.id},1234,234,1000,0,1000`,
+            );
+            expect(statementCsv.body).not.toContain(adjustmentDecision.reason);
+            const dispute = {
+              ...adjustmentRequest,
+              requestId: randomUUID(),
+              kind: "DISPUTE",
+              amountSen: 100,
+            };
+            const openedDispute = await adjustment(
+              adjustmentUrl,
+              owner,
+              dispute,
+            );
+            expect(openedDispute.statusCode, openedDispute.body).toBe(200);
+            expect(secondBalance(openedDispute)).toMatchObject({
+              reservedSen: 100,
+              availableSen: 900,
+            });
+            const disputeDecision = {
+              requestId: dispute.requestId,
+              reason: adjustmentDecision.reason,
+            };
+            const reviewedDispute = await adjustment(adjustmentReview, pic, {
+              ...disputeDecision,
+              action: "REVIEW",
+            });
+            expect(reviewedDispute.statusCode, reviewedDispute.body).toBe(200);
+            const rejectedDispute = await adjustment(adjustmentReview, ppsk, {
+              ...disputeDecision,
+              action: "REJECT",
+            });
+            expect(rejectedDispute.statusCode, rejectedDispute.body).toBe(200);
+            expect(secondBalance(rejectedDispute)).toMatchObject({
+              reservedSen: 0,
+              reversedSen: 234,
+              availableSen: 1000,
+            });
+            const failedAdjustment = {
+              ...dispute,
+              requestId: randomUUID(),
+              amountSen: 50,
+            };
+            if (ownerPool) {
+              await ownerPool.use((connection) =>
+                connection.execute(
+                  `CREATE TRIGGER STL_TEST_ADJUSTMENT_AUDIT BEFORE INSERT ON STL_AUDIT_LOGS FOR EACH ROW
+                 BEGIN
+                   IF :NEW.ACTION='SYNTHETIC_FINANCIAL_ADJUSTMENT' THEN
+                     RAISE_APPLICATION_ERROR(-20071,'Synthetic audit write failure');
+                   END IF;
+                 END;`,
+                ),
+              );
+            } else {
+              await db.$executeRaw`CREATE FUNCTION stl_test_adjustment_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                  IF NEW.action='SYNTHETIC_FINANCIAL_ADJUSTMENT' THEN
+                    RAISE EXCEPTION 'Synthetic audit write failure';
+                  END IF;
+                  RETURN NEW;
+                END; $$`;
+              await db.$executeRaw`CREATE TRIGGER stl_test_adjustment_audit BEFORE INSERT ON audit_logs
+                FOR EACH ROW EXECUTE FUNCTION stl_test_adjustment_audit()`;
+            }
+            try {
+              const failedWrite = await adjustment(
+                adjustmentUrl,
+                owner,
+                failedAdjustment,
+              );
+              expect(failedWrite.statusCode, failedWrite.body).toBe(500);
+            } finally {
+              if (ownerPool) {
+                await ownerPool.use((connection) =>
+                  connection.execute("DROP TRIGGER STL_TEST_ADJUSTMENT_AUDIT"),
+                );
+              } else {
+                await db.$executeRaw`DROP TRIGGER stl_test_adjustment_audit ON audit_logs`;
+                await db.$executeRaw`DROP FUNCTION stl_test_adjustment_audit()`;
+              }
+            }
+            const afterFailure = await adjustment(adjustmentUrl, owner);
+            expect(afterFailure.statusCode, afterFailure.body).toBe(200);
+            expect(afterFailure.json()).toEqual(rejectedDispute.json());
+
+            const newAdjustment = {
+              ...dispute,
+              requestId: randomUUID(),
+              kind: "ADJUSTMENT",
+              amountSen: 50,
+            };
+            const openedAdjustment = await adjustment(
+              adjustmentUrl,
+              owner,
+              newAdjustment,
+            );
+            expect(openedAdjustment.statusCode, openedAdjustment.body).toBe(
+              200,
+            );
+            expect(secondBalance(openedAdjustment)).toMatchObject({
+              reservedSen: 50,
+              availableSen: 950,
+            });
+
             expect((await command(ppsk, 16, "CLOSE")).statusCode).toBe(200);
             expect(
               (

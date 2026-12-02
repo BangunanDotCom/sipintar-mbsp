@@ -239,6 +239,20 @@ export async function prepareOracleLab(env: NodeJS.ProcessEnv) {
           runtime.user,
         );
       }
+      if (env.ORACLE_LAB_ENABLE_FINANCIAL_ADJUSTMENTS === "true") {
+        if (
+          env.ORACLE_LAB_ENABLE_COMPLETION !== "true" ||
+          env.ORACLE_LAB_ENABLE_SUBMISSIONS !== "true"
+        )
+          throw Error(
+            "Pelarasan kewangan memerlukan Completion Oracle makmal.",
+          );
+        await grantScopedInsert(
+          "STL_SYNTH_FIN_ADJUSTMENTS",
+          "ID, RECEIPT_ID, SUBMISSION_ID, REQUEST_ID, STEP, ACTOR_ID, KIND, EVENT, AMOUNT_SEN, REASON",
+          runtime.user,
+        );
+      }
       const worker = env.ORACLE_LAB_TRAINING_WORKER_USER;
       if (worker) {
         if (

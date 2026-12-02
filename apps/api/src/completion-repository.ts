@@ -1,8 +1,10 @@
-import type { SyntheticSubmission } from "@prisma/client";
+import { Prisma, type SyntheticSubmission } from "@prisma/client";
 import {
   completionEvent,
   type CompletionRole,
 } from "../../../packages/shared/src/synthetic-completion-contract.js";
+import { fail } from "./auth.js";
+import type { AdjustmentJournal } from "./synthetic-financial-adjustments.js";
 import { db } from "./core.js";
 import type { AuditEntry } from "./oracle/audit.js";
 import { postgresCompletionHistory } from "./postgres-completion-history.js";
@@ -20,6 +22,7 @@ import {
 
 export interface CompletionTransaction
   extends SyntheticReviewTransaction, CompletionHistory {
+  adjustments: AdjustmentJournal;
   appendCompletion(entry: AuditEntry): Promise<void>;
   lockActor(
     operator: ObservedPortalSession,
@@ -60,6 +63,41 @@ export const postgresCompletion: CompletionRepository = {
           ...review,
           appendCompletion: review.audit,
           ...postgresCompletionHistory(tx),
+          adjustments: {
+            history: (submissionId) =>
+              tx.syntheticFinancialAdjustment.findMany({
+                where: { submissionId },
+                orderBy: [
+                  { createdAt: "asc" },
+                  { requestId: "asc" },
+                  { step: "asc" },
+                ],
+                take: 151,
+              }),
+            receipts: (submissionId) =>
+              tx.syntheticFinancialEntry.findMany({
+                where: { submissionId, event: "RECEIPT" },
+                select: {
+                  id: true,
+                  stage: true,
+                  invoiceId: true,
+                  amountSen: true,
+                },
+                orderBy: { stage: "asc" },
+              }),
+            async append(data) {
+              try {
+                await tx.syntheticFinancialAdjustment.create({ data });
+              } catch (error) {
+                if (
+                  error instanceof Prisma.PrismaClientKnownRequestError &&
+                  error.code === "P2002"
+                )
+                  fail(409, "Pengenal permintaan tidak tersedia.");
+                throw error;
+              }
+            },
+          },
           lockActor: (operator, role, district) =>
             lockSyntheticPortalSession(tx, operator, role, district),
           lockApplicant: (operator) =>

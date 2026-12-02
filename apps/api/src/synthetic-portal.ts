@@ -1,3 +1,4 @@
+import { syntheticFinancialAdjustmentRoutes } from "./synthetic-financial-adjustments.js";
 import {
   syntheticAnalyticsRoutes,
   type AnalyticsRepository,
@@ -514,7 +515,7 @@ export async function registerSyntheticPortal(
           auth,
           remindersEnabled,
         );
-      if (review.enabled && billing.mode === "MOCK" && completion)
+      if (review.enabled && billing.mode === "MOCK" && completion) {
         await syntheticCompletionRoutes(
           portal,
           completion.config,
@@ -522,6 +523,12 @@ export async function registerSyntheticPortal(
           completion.repository,
           remindersEnabled,
         );
+        await syntheticFinancialAdjustmentRoutes(
+          portal,
+          auth,
+          completion.repository,
+        );
+      }
     },
     { prefix: "/api/synthetic-portal" },
   );

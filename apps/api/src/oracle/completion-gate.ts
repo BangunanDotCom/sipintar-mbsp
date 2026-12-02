@@ -13,9 +13,13 @@ export const oracleCompletionEnabled = (env = process.env) =>
 
 export async function assertOracleCompletionMigration(pool: OraclePool) {
   const history = oracleTable(pool, "STL_SCHEMA_MIGRATIONS");
-  const version = trainingStaffingEnabled("oracle")
-    ? "009-training-staffing"
-    : "008-completion-replay-segments";
+  const version =
+    oracleCompletionEnabled() &&
+    process.env.STAYLINK_SYNTHETIC_FINANCIAL_ADJUSTMENTS === "true"
+      ? "012-financial-adjustment-journal"
+      : trainingStaffingEnabled("oracle")
+        ? "009-training-staffing"
+        : "008-completion-replay-segments";
   await pool.use(async (connection) => {
     const [row] = await queryRows(
       connection,
