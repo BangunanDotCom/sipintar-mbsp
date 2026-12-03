@@ -30,6 +30,7 @@ import {
   timestamp,
 } from "./query.js";
 import { createOracleSyntheticReviewRepository } from "./synthetic-review.js";
+import { oracleStaffAuthority } from "./staff-mutation-authority.js";
 
 type StaleDraft = {
   id: string;
@@ -96,6 +97,7 @@ export function createOracleTrainingReminders(pool: OraclePool) {
   const notifications = oracleTable(pool, "STL_NOTIFICATIONS");
   const outbox = oracleTable(pool, "STL_TRAINING_REMINDER_OUTBOX");
   const review = createOracleSyntheticReviewRepository(pool);
+  const withStaffAuthority = oracleStaffAuthority(pool);
   const workerScope = oracleTrainingOutboxScope(pool);
   const dueDrafts = oracleTable(pool, "STL_OUTBOX_DUE_DRAFTS");
   const audit = createOracleAuditRepository(pool);
@@ -209,29 +211,37 @@ export function createOracleTrainingReminders(pool: OraclePool) {
         };
       }),
     remind: (officer, id, version) =>
-      pool.transaction(async (connection) => {
-        await review.onConnection(connection).lockOfficer(officer);
-        await connection.execute(
-          `SELECT D.ID ${joined} WHERE D.ID=:id AND P.DISTRICT_ID=:district FOR UPDATE OF D.ID WAIT 5`,
-          { id, district: officer.district },
-        );
-        const [draft] = await readEligible(
+      pool.transaction(async (connection) =>
+        withStaffAuthority(
           connection,
-          "D.ID=:id AND P.DISTRICT_ID=:district",
-          { id, district: officer.district },
-          1,
-        );
-        if (!draft) fail(404, "Draf latihan tidak tersedia.");
-        if (draft.version !== version) fail(409, "Versi draf telah berubah.");
-        return {
-          queued: await enqueue(
-            connection,
-            draft,
-            "SUPERVISOR",
-            officer.operator.userId,
-          ),
-        };
-      }),
+          officer.operator,
+          "areas.read",
+          async () => {
+            await review.onConnection(connection).lockOfficer(officer);
+            await connection.execute(
+              `SELECT D.ID ${joined} WHERE D.ID=:id AND P.DISTRICT_ID=:district FOR UPDATE OF D.ID WAIT 5`,
+              { id, district: officer.district },
+            );
+            const [draft] = await readEligible(
+              connection,
+              "D.ID=:id AND P.DISTRICT_ID=:district",
+              { id, district: officer.district },
+              1,
+            );
+            if (!draft) fail(404, "Draf latihan tidak tersedia.");
+            if (draft.version !== version) fail(409, "Versi draf telah berubah.");
+            return {
+              queued: await enqueue(
+                connection,
+                draft,
+                "SUPERVISOR",
+                officer.operator.userId,
+              ),
+            };
+          },
+          { district: officer.district },
+        ),
+      ),
     monitor: () =>
       pool.transaction(async (connection) => {
         const counts = await queryRows(
