@@ -124,3 +124,29 @@ Larian bebas menggunakan npm 11.19.1 dan registry awam npm. ID advisory npm iala
 **Status DEP-01 terbuka pada calon penyatuan.** SHA penemuan `cac5a260a797b1cd5c038e71526518cc4567f1dd`. SHA dengan versi ditampal yang telah disahkan `101e68b18a2078f898772258205a59fa5c481473` pada garis Team 1. Team 1/2 perlu membawa resolusi 7.1.2 atau versi serasi yang telah ditampal ke SHA penyatuan dan mengulangi kedua-dua audit npm. Ulang pemasangan lockfile pada platform sasaran, binaan, login/MFA dan regresi P0 serta Completion sebelum menutup DEP-01. Penerimaan makmal pada Oracle Free kekal berasingan daripada Oracle 19.30 SE2, ClamAV terurus, proksi dan bukti operasi JTIK.
 
 **Personal Demo pengguna kekal ditangguhkan. Complete Release dan Go Live kekal NO-GO.**
+
+## Susulan 3 Disember 2026 · DEP-01 dan peluasan FA-02
+
+SHA calon Team 1 ialah PR #87 `101e68b18a2078f898772258205a59fa5c481473`. SHA penyatuan Team 2 kekal `cac5a260a797b1cd5c038e71526518cc4567f1dd`. Tiada SHA penyatuan dengan pembetulan DEP-01 tersedia semasa semakan ini. Semua bukti terdahulu kekal dikaitkan dengan SHA asal. [PR #87](https://github.com/BangunanDotCom/sipintar-mbsp/pull/87) · [Calon Team 2](https://github.com/BangunanDotCom/sipintar-mbsp/commit/cac5a260a797b1cd5c038e71526518cc4567f1dd) · [Keputusan Issue #68](https://github.com/BangunanDotCom/sipintar-mbsp/issues/68#issuecomment-7370441795)
+
+**DEP-01 / P1 · Terbuka pada calon Team 2.** Ulangan bebas `npm audit --omit=dev --json` pada 3 Disember memberi satu kritikal dan exit 1 pada `cac5a260`, berbanding sifar dan exit 0 pada `101e68b`. Calon Team 2 masih memuatkan `cross-spawn@7.0.6`. Team 2 perlu mengemukakan SHA penyatuan dengan versi ditampal. Team 3 boleh mengesahkan penutupan dengan audit penuh dan tanpa kebergantungan pembangunan, pemasangan daripada lockfile serta regresi binaan dan autentikasi. [Advisori](https://github.com/advisories/GHSA-ghv9-86vm-4v8m)
+
+### FA-02 · Bukti tambahan pada SHA penyatuan
+
+| Kumpulan | PostgreSQL 16 | Oracle Free 23.26.4 |
+| --- | --- | --- |
+| Jemputan pegawai, reset MFA, penugasan dan revokasi peranan, penciptaan kawasan, penugasan PIC, penciptaan templat, versi templat dan pengaktifan | **9/9 PASS.** Revokasi selepas bacaan autorisasi ditolak oleh gerbang transaksi dengan HTTP 403 dan tiada audit kejayaan baharu. Ulangan menggunakan kuasa sah berjaya dan menghasilkan satu audit. | **9/9 PASS** dengan asersi yang sama dan akaun API berasingan. |
+| Konfigurasi teknikal dan operasi | **2/2 PASS.** Revokasi selepas bacaan awal ditolak. Apabila peranan luput selepas penulisan dan sebelum semakan akhir, perubahan semasa, sejarah versi dan audit digulung. Ulangan sah memutakhirkan ketiga-tiga rekod. | **2/2 PASS** dengan asersi yang sama dan akaun API berasingan. |
+| Peringatan manual PPSK bagi draf tidak aktif | **FAIL.** Permintaan pertama HTTP 200 apabila pelantikan luput dalam transaksi. Satu rekod outbox, satu notifikasi dan satu audit kekal. Permintaan baharu selepas luput ditolak HTTP 403. | **FAIL.** Hasil sama pada laluan HTTP Oracle Free. Respons pertama turut merekod `queued: true`. |
+
+Probe sementara menggunakan fixture setempat PostgreSQL, Oracle Free dan Mailpit. Larian pertama konfigurasi memakai kunci fixture yang tidak sah pada kedua-dua enjin. Dua skop pada setiap enjin lulus selepas kunci diperbetul. Percubaan awal Oracle untuk peringatan tertahan oleh setup fixture. Larian lengkap menggunakan skema dan akaun API terasing mencapai laluan HTTP dan mengesahkan hasil di atas. Bukti keselamatan P0 A/B daripada semakan terdahulu tidak berubah. [Gerbang PostgreSQL](https://github.com/BangunanDotCom/sipintar-mbsp/blob/cac5a260a797b1cd5c038e71526518cc4567f1dd/apps/api/src/staff-mutation-authority.ts) · [Gerbang Oracle](https://github.com/BangunanDotCom/sipintar-mbsp/blob/cac5a260a797b1cd5c038e71526518cc4567f1dd/apps/api/src/oracle/staff-mutation-authority.ts)
+
+**FA-02 / P1 kekal terbuka.** Untuk `POST /api/synthetic-portal/inactive-drafts/:id/remind`, kedua-dua adapter menyemak kuasa sebelum penulisan. Dalam ujian sintetik, transaksi ditahan semasa penulisan audit sehingga waktu DB mengesahkan pelantikan PPSK sudah luput. Kontrak gerbang akhir menghendaki HTTP 403 bersama sifar rekod outbox, notifikasi dan audit kejayaan. Bukti menunjukkan ketiga-tiga rekod dikomit. Team 1/2 perlu menggunakan semakan kuasa akhir berasaskan waktu DB dalam transaksi yang sama pada kedua-dua adapter dan mengulangi ujian rollback serta penghantaran sah pada satu SHA. Ujian batas masa bagi setiap mutasi sensitif masih belum lengkap. [Peringatan PostgreSQL](https://github.com/BangunanDotCom/sipintar-mbsp/blob/cac5a260a797b1cd5c038e71526518cc4567f1dd/apps/api/src/training-reminders.ts#L410) · [Peringatan Oracle](https://github.com/BangunanDotCom/sipintar-mbsp/blob/cac5a260a797b1cd5c038e71526518cc4567f1dd/apps/api/src/oracle/training-reminders.ts#L211)
+
+### Baki keputusan dan pemilikan
+
+- **Team 1/2:** selesaikan DEP-01 dan FA-02 pada calon penyatuan. Lengkapkan aliran Oracle bagi pemindahan silang daerah, lampiran BKT, notifikasi pemindahan dan kelulusan buka semula. Bukti storan buka semula Oracle dan API kewangan kedua-dua enjin kekal lulus dalam skop terdahulu. UI kewangan masih perlu pengesahan.
+- **Pemilik sistem:** putuskan sempadan masa kuasa P0 B serta mandat pemisahan peranan Kewangan dan Unit Rekod. JTIK masih perlu mengesahkan profil rasmi Oracle 19.30 SE2 dan kawalan P0 A.
+- **Persekitaran:** Daybreak kekal ditangguhkan sementara isu kredit diselesaikan. Semua probe susulan menggunakan makmal sintetik yang tersedia.
+
+**Personal Demo kekal ditangguhkan. Complete Release dan Go Live kekal NO-GO.**
