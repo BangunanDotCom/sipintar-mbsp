@@ -149,6 +149,7 @@ try {
   for (const concurrency of levels) {
     const samples: Record<Kind, number[]> = { read: [], mutation: [], contended: [] };
     let errors = 0;
+    let firstError: string | undefined;
     let next = 0;
     const started = performance.now();
     await Promise.all(
@@ -159,8 +160,9 @@ try {
           try {
             await operations[kind]();
             samples[kind].push(performance.now() - start);
-          } catch {
+          } catch (error) {
             errors++;
+            firstError ??= error instanceof Error ? error.message.slice(0, 120) : String(error);
           }
         }
       }),
@@ -172,6 +174,7 @@ try {
       concurrency,
       operations: perLevel,
       errors,
+      firstError,
       throughputPerSecond: Number((all.length / seconds).toFixed(1)),
       latencyMs: Object.fromEntries(
         (["all", "read", "mutation", "contended"] as const).map((kind) => {
