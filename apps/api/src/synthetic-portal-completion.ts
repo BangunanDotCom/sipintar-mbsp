@@ -1,6 +1,6 @@
 import { bindBktPaperAttachments, bktAttachmentsEnabled, registerBktAttachments } from "./synthetic-bkt-attachments.js";
 import { enqueueCompletionReminders } from "./training-case-reminders.js";
-import { syntheticRecordOverlay, recordAction, reopenDecision, exceptionalReopenRequest, exceptionalReopenDecision, exceptionalReopenRole } from "./synthetic-record-overlay.js";
+import { syntheticRecordOverlay, recordAction, reopenDecision, exceptionalReopenRequest, exceptionalReopenReview, exceptionalReopenDecision, exceptionalReopenRole } from "./synthetic-record-overlay.js";
 import { createReopenedDraft, getReopenSuccessor } from "./synthetic-record-reopen.js";
 import { trainingRemindersEnabled } from "./training-reminders.js";
 import { enqueueTechnicalReminders } from "./training-technical-reminders.js";
@@ -47,6 +47,8 @@ import {
 } from "./synthetic-portal-session.js";
 import { requireSyntheticSnapshotAuthority } from "./synthetic-submissions.js";
 import { verifyMockCallback } from "./synthetic-billing.js";
+import { syntheticFinanceOfficer } from "./synthetic-finance-officer.js";
+import { syntheticWaiversAwaitingDecision, waiverApproverRole } from "./synthetic-financial-adjustments.js";
 
 const uuid = z.uuid();
 const identityMap = z.strictObject({
@@ -56,6 +58,9 @@ const identityMap = z.strictObject({
   PEGAWAI_PENANDATANGAN: uuid,
   KEWANGAN: uuid,
   REKOD: uuid,
+  // K21/K22: optional synthetic authority appointments (older kits omit them).
+  PEGAWAI_KEWANGAN_KANAN: uuid.optional(),
+  PENGARAH_BANGUNAN: uuid.optional(),
 });
 const edit = z.strictObject({
   version: z.number().int().nonnegative(),
@@ -102,7 +107,7 @@ export function completionConfig(env = process.env) {
     throw Error("Konfigurasi enam pelantikan latihan berasingan diperlukan.");
   }
   const officerIds = [
-    ...Object.values(assignments),
+    ...Object.values(assignments).filter((id) => id !== undefined),
     env.STAYLINK_SYNTHETIC_PIC_ID,
     env.STAYLINK_SYNTHETIC_SUPERVISOR_ID,
   ];
@@ -554,10 +559,22 @@ function registerCompletion(api: FastifyInstance, config: Config) {
   async function recordsOfficer(req:FastifyRequest) {
     if (!recordsEnabled) fail(404, "Daftar rekod latihan tidak tersedia.");
     const initial = await session(req);
-    if (initial.activeRole === "REKOD" || (reopenEnabled && initial.activeRole === exceptionRole)) {
+    if (initial.activeRole === "REKOD") {
       const { officer, role } = await assigned(req);
-      if (role !== "REKOD" && role !== exceptionRole) fail(404, "Daftar rekod latihan tidak tersedia.");
-      return { operator: officer, role, district, manager: null };
+      if (role !== "REKOD") fail(404, "Daftar rekod latihan tidak tersedia.");
+      return { operator: officer, role: role as CompletionRole, district, manager: null };
+    }
+    if (reopenEnabled && initial.activeRole === exceptionRole) {
+      // K22: the configured higher-level officer must hold the synthetic
+      // appointment for this district with a verified MFA session; database-
+      // time authority is re-checked when the register is locked.
+      const officer = await authorize(req, "profile");
+      const appointed = (assignments as Record<string, string | undefined>)[exceptionRole];
+      if (officer.activeRole !== exceptionRole || officer.user.kind !== "OFFICER" || !officer.mfaVerified ||
+          !appointed || officer.userId !== appointed ||
+          !officer.assignments.some((item) => item.roleId === exceptionRole && item.districtId === district))
+        fail(404, "Daftar rekod latihan tidak tersedia.");
+      return { operator: officer, role: exceptionRole as CompletionRole, district, manager: null };
     }
     const manager = await syntheticReviewOfficer(req);
     if ((manager.role !== "PPSK" && !(manager.role === "PIC_KAWASAN" && reopenEnabled)) || manager.district !== district)
@@ -595,15 +612,63 @@ function registerCompletion(api: FastifyInstance, config: Config) {
       overlay.legalHold ? "RELEASE_HOLD" : "PLACE_HOLD",
       ...(reopenEnabled && independent && overlay.reopenKind === "ORDINARY"
         ? [...(overlay.legalHold ? [] : ["APPROVE_REOPEN"]), "REJECT_REOPEN"] : []),
+      ...(reopenEnabled && independent && overlay.reopenKind === "EXCEPTIONAL" && !overlay.reviewedBy
+        ? ["REVIEW_EXCEPTIONAL_REOPEN"] : []),
     ];
-    if (officer.role === exceptionRole && independent && overlay.reopenKind === "EXCEPTIONAL")
+    // K22: decided only after the Records review, by an officer who is
+    // neither the requester nor the reviewer.
+    if (officer.role === exceptionRole && independent && overlay.reopenKind === "EXCEPTIONAL" &&
+        overlay.reviewedBy !== null && overlay.reviewedBy !== officer.operator.userId)
       return [...(overlay.legalHold ? [] : ["APPROVE_EXCEPTIONAL_REOPEN"]), "REJECT_EXCEPTIONAL_REOPEN"];
     return [];
   }
   function recordView(overlay: Awaited<ReturnType<typeof closedRecord>>, officer: RecordsOfficer) {
-    const { requestedBy: _requestedBy, ...view } = overlay;
-    return { ...view, reopenEnabled, exceptionApproverRole: exceptionRole, allowedActions: recordActions(overlay, officer) };
+    const { requestedBy: _requestedBy, reviewedBy, ...view } = overlay;
+    return { ...view, exceptionalReviewed: reviewedBy !== null, reopenEnabled, exceptionApproverRole: exceptionRole,
+      allowedActions: recordActions(overlay, officer) };
   }
+  // K21/K22: the cases awaiting the synthetic authority officers (Director:
+  // reviewed exceptional reopen requests; authorised financial officer:
+  // reviewed waivers) in this district. Read-only; decisions use the
+  // existing records and waiver routes.
+  api.get("/completion/authority/queue", async (req) => {
+    const active = (await session(req)).activeRole;
+    const financeApprover = waiverApproverRole();
+    const reopenOfficer = reopenEnabled && active === exceptionRole ? await recordsOfficer(req) : null;
+    const financeOfficer = active === financeApprover &&
+      process.env.STAYLINK_SYNTHETIC_FINANCIAL_ADJUSTMENTS === "true"
+      ? await syntheticFinanceOfficer(req, financeApprover) : null;
+    if (!reopenOfficer && !financeOfficer) fail(404, "Tiada tugasan pegawai berkuasa latihan.");
+    const operator = (reopenOfficer?.operator ?? financeOfficer!.operator);
+    return db.$transaction(async (tx) => {
+      await lockSyntheticPortalSession(tx, operator, active as CompletionRole, district);
+      const items: { id: string; kind: "EXCEPTIONAL_REOPEN" | "WAIVER" }[] = [];
+      if (reopenOfficer) {
+        const rows = await tx.$queryRaw<{ target: string }[]>`
+          SELECT target FROM audit_logs WHERE action = 'SYNTHETIC_ARCHIVE_CONTROL' AND outcome = 'SUCCESS'
+            AND metadata->>'action' = 'REVIEW_EXCEPTIONAL_REOPEN'
+          GROUP BY target ORDER BY max("createdAt") DESC LIMIT 100`;
+        for (const { target } of rows) {
+          if ((await caseDistrict(tx, target)) !== district) continue;
+          const overlay = await syntheticRecordOverlay(tx, target);
+          if (overlay.reopenStatus === "PENDING" && overlay.reopenKind === "EXCEPTIONAL" && overlay.reviewedBy &&
+              overlay.reviewedBy !== operator.userId && overlay.requestedBy !== operator.userId)
+            items.push({ id: target, kind: "EXCEPTIONAL_REOPEN" });
+        }
+      }
+      if (financeOfficer) {
+        const rows = await tx.$queryRaw<{ target: string }[]>`
+          SELECT target FROM audit_logs WHERE action = 'SYNTHETIC_FINANCIAL_WAIVER' AND outcome = 'SUCCESS'
+            AND metadata->>'event' = 'REVIEWED'
+          GROUP BY target ORDER BY max("createdAt") DESC LIMIT 100`;
+        for (const { target } of rows) {
+          if ((await caseDistrict(tx, target)) !== district) continue;
+          if (await syntheticWaiversAwaitingDecision(tx, target)) items.push({ id: target, kind: "WAIVER" });
+        }
+      }
+      return { district, role: active, items };
+    }, { isolationLevel: "RepeatableRead" });
+  });
   api.get("/completion/:id/records", async (req) => {
     const officer = await recordsOfficer(req);
     const {id} = idParam.parse(req.params);
@@ -619,7 +684,7 @@ function registerCompletion(api: FastifyInstance, config: Config) {
   api.post("/completion/:id/records", {bodyLimit:4096}, async (req) => {
     const officer = await recordsOfficer(req);
     const {id} = idParam.parse(req.params);
-    const input = z.union([recordAction, reopenDecision, exceptionalReopenRequest, exceptionalReopenDecision]).parse(req.body);
+    const input = z.union([recordAction, reopenDecision, exceptionalReopenRequest, exceptionalReopenReview, exceptionalReopenDecision]).parse(req.body);
     const approving = input.action === "APPROVE_REOPEN" || input.action === "APPROVE_EXCEPTIONAL_REOPEN";
     return db.$transaction(async (tx) => {
       const current = await closedRecord(tx,id,officer,true);
@@ -629,12 +694,13 @@ function registerCompletion(api: FastifyInstance, config: Config) {
       // concurrent change cannot widen what this officer may do.
       if (!recordActions(current, officer).includes(input.action)) {
         const owner = {PLACE_HOLD:"REKOD",RELEASE_HOLD:"REKOD",APPROVE_REOPEN:"REKOD",REJECT_REOPEN:"REKOD",
-          REQUEST_REOPEN:"PPSK",REQUEST_EXCEPTIONAL_REOPEN:"PPSK",
+          REQUEST_REOPEN:"PPSK",REQUEST_EXCEPTIONAL_REOPEN:"PPSK",REVIEW_EXCEPTIONAL_REOPEN:"REKOD",
           APPROVE_EXCEPTIONAL_REOPEN:exceptionRole,REJECT_EXCEPTIONAL_REOPEN:exceptionRole}[input.action];
         if (owner !== officer.role)
           fail(403, "Peranan rekod latihan tidak membenarkan tindakan ini.");
-        if ((input.action.includes("APPROVE") || input.action.includes("REJECT")) &&
-            current.reopenStatus === "PENDING" && current.requestedBy === officer.operator.userId)
+        if ((input.action.includes("APPROVE") || input.action.includes("REJECT") || input.action.includes("REVIEW")) &&
+            current.reopenStatus === "PENDING" &&
+            (current.requestedBy === officer.operator.userId || current.reviewedBy === officer.operator.userId))
           fail(403, "Keputusan buka semula memerlukan pegawai bebas.");
         fail(409, "Tindakan rekod telah direkodkan atau tidak sah.");
       }

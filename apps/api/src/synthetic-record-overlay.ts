@@ -19,6 +19,14 @@ export const exceptionalReopenRequest = z.strictObject({
   action: z.literal("REQUEST_EXCEPTIONAL_REOPEN"),
   reason: z.string().trim().min(30).max(1000),
 });
+// K22: Records reviews an exceptional request before the higher-level
+// decision, so requester (PPSK), reviewer (REKOD) and approver differ.
+export const exceptionalReopenReview = z.strictObject({
+  version: recordAction.shape.version,
+  action: z.literal("REVIEW_EXCEPTIONAL_REOPEN"),
+  recommendation: z.enum(["SUPPORT", "OPPOSE"]),
+  reason: recordAction.shape.reason,
+});
 export const exceptionalReopenDecision = z.strictObject({
   version: recordAction.shape.version,
   action: z.enum(["APPROVE_EXCEPTIONAL_REOPEN", "REJECT_EXCEPTIONAL_REOPEN"]),
@@ -31,6 +39,7 @@ const archiveEvent = z.union([
   reopenDecision.extend({ ...positive, action: z.literal("APPROVE_REOPEN"), successorDraftId: z.uuid() }),
   reopenDecision.extend({ ...positive, action: z.literal("REJECT_REOPEN") }),
   exceptionalReopenRequest.extend(positive),
+  exceptionalReopenReview.extend(positive),
   exceptionalReopenDecision.extend({ ...positive, action: z.literal("APPROVE_EXCEPTIONAL_REOPEN"), successorDraftId: z.uuid() }),
   exceptionalReopenDecision.extend({ ...positive, action: z.literal("REJECT_EXCEPTIONAL_REOPEN") }),
 ]);
@@ -48,13 +57,20 @@ export const recordsRoles = {
   decide: ["REKOD"],
   replayDecide: ["REKOD", "PIC_KAWASAN"],
 } as const;
-/** Roles that may be configured as the K13 higher-level approver. */
-export const exceptionalReopenRoles = ["PEGAWAI_PENANDATANGAN", "URUS_SETIA_JK"] as const;
+/**
+ * K22: roles that may be configured as the higher-level approver: the
+ * Director of the Building Department (default) or, under a formal written
+ * delegation, the signing officer. Synthetic assignments only; no legal
+ * delegation is created or assumed.
+ */
+export const exceptionalReopenRoles = ["PENGARAH_BANGUNAN", "PEGAWAI_PENANDATANGAN"] as const;
 export type ExceptionalReopenRole = (typeof exceptionalReopenRoles)[number];
+/** Replay also accepts the K13 configuration (URUS_SETIA_JK). */
+const replayExceptionalRoles: readonly string[] = [...exceptionalReopenRoles, "URUS_SETIA_JK"];
 
 export function exceptionalReopenRole(env = process.env): ExceptionalReopenRole {
   const parsed = z.enum(exceptionalReopenRoles)
-    .safeParse(env.STAYLINK_SYNTHETIC_REOPEN_EXCEPTION_ROLE ?? "PEGAWAI_PENANDATANGAN");
+    .safeParse(env.STAYLINK_SYNTHETIC_REOPEN_EXCEPTION_ROLE ?? "PENGARAH_BANGUNAN");
   if (!parsed.success) throw Error("Peranan kelulusan buka semula luar biasa tidak sah.");
   return parsed.data;
 }
@@ -85,6 +101,8 @@ export async function syntheticRecordOverlay(
   let reopenStatus: "NONE" | "PENDING" | "APPROVED" | "REJECTED" = "NONE";
   let reopenKind: "ORDINARY" | "EXCEPTIONAL" | null = null;
   let requestedBy: string | null = null;
+  let reviewedBy: string | null = null;
+  let recommendation: "SUPPORT" | "OPPOSE" | null = null;
   let successorDraftId: string | null = null;
   let reopenRequests = 0;
   let exceptionalRequests = 0;
@@ -110,15 +128,24 @@ export async function syntheticRecordOverlay(
         fail(409, "Permohonan buka semula luar biasa tidak konsisten.");
       exceptionalRequests++;
       requestedBy = event.actorId;
+      reviewedBy = null;
+      recommendation = null;
       reopenStatus = "PENDING";
       reopenKind = "EXCEPTIONAL";
     }
+    if (event.action === "REVIEW_EXCEPTIONAL_REOPEN") {
+      if (reopenStatus !== "PENDING" || reopenKind !== "EXCEPTIONAL" || reviewedBy || !event.actorId ||
+          event.actorId === requestedBy || event.role !== "REKOD")
+        fail(409, "Semakan buka semula luar biasa tidak konsisten.");
+      reviewedBy = event.actorId;
+      recommendation = event.recommendation;
+    }
     const exceptional = event.action === "APPROVE_EXCEPTIONAL_REOPEN" || event.action === "REJECT_EXCEPTIONAL_REOPEN";
     if (exceptional || event.action === "APPROVE_REOPEN" || event.action === "REJECT_REOPEN") {
-      const roles: readonly string[] = exceptional ? exceptionalReopenRoles : recordsRoles.replayDecide;
+      const roles: readonly string[] = exceptional ? replayExceptionalRoles : recordsRoles.replayDecide;
       if (reopenStatus !== "PENDING" || reopenKind !== (exceptional ? "EXCEPTIONAL" : "ORDINARY") ||
           !requestedBy || !event.actorId || !roles.includes(event.role ?? "") ||
-          event.actorId === requestedBy ||
+          event.actorId === requestedBy || (exceptional && event.actorId === reviewedBy) ||
           ((event.action === "APPROVE_REOPEN" || event.action === "APPROVE_EXCEPTIONAL_REOPEN") && legalHold))
         fail(409, "Keputusan buka semula tidak konsisten.");
       const approved = event.action === "APPROVE_REOPEN" || event.action === "APPROVE_EXCEPTIONAL_REOPEN";
@@ -138,10 +165,12 @@ export async function syntheticRecordOverlay(
     exceptionalDecisions,
     reopenStatus,
     requestedBy,
+    reviewedBy,
+    exceptionalRecommendation: reopenKind === "EXCEPTIONAL" ? recommendation : null,
     successorDraftId,
     disposalEnabled: false,
     reopenEnabled: false,
-    history: history.map(({ actorId: _actor, role: _role, ...entry }) => entry),
+    history: history.map(({ actorId: _actor, role, ...entry }) => ({ ...entry, role })),
   };
 }
 

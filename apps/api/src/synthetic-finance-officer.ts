@@ -16,34 +16,40 @@ const district = z.enum(["SPU", "SPT", "SPS"]);
  * the sandbox (and therefore role segregation) is not configured. Outside the
  * sandbox stage-1 billing keeps its existing PPSK-only behaviour.
  */
-export function syntheticFinanceAssignment(env = process.env) {
+export type FinanceRole = "KEWANGAN" | "PEGAWAI_KEWANGAN_KANAN" | "PENGARAH_BANGUNAN";
+
+export function syntheticFinanceAssignment(env = process.env, role: FinanceRole = "KEWANGAN") {
   if (!completionSandbox(env) || env.STAYLINK_SYNTHETIC_COMPLETION !== "true")
     return null;
   try {
     const raw = JSON.parse(env.STAYLINK_SYNTHETIC_COMPLETION_ASSIGNMENTS ?? "");
-    const userId = uuid.parse(raw?.KEWANGAN);
+    const userId = uuid.parse(raw?.[role]);
     return { userId, district: district.parse(env.STAYLINK_SYNTHETIC_DISTRICT) };
   } catch {
     return null;
   }
 }
 
-export async function syntheticFinanceOfficer(req: FastifyRequest) {
-  const assignment = syntheticFinanceAssignment();
+/**
+ * K21: PEGAWAI_KEWANGAN_KANAN is the synthetic authorised financial officer
+ * (waiver approval), appointed separately from the KEWANGAN officer.
+ */
+export async function syntheticFinanceOfficer(req: FastifyRequest, role: FinanceRole = "KEWANGAN") {
+  const assignment = syntheticFinanceAssignment(process.env, role);
   if (!assignment) fail(404, "Tugasan kewangan latihan tidak tersedia.");
   const operator = await authorize(req, "profile");
   if (
-    operator.activeRole !== "KEWANGAN" ||
+    operator.activeRole !== role ||
     operator.user.kind !== "OFFICER" ||
     !operator.mfaVerified ||
     operator.userId !== assignment.userId ||
     !operator.assignments.some(
       (item) =>
-        item.roleId === "KEWANGAN" && item.districtId === assignment.district,
+        item.roleId === role && item.districtId === assignment.district,
     )
   )
     fail(404, "Tugasan kewangan latihan tidak tersedia.");
-  return { operator, role: "KEWANGAN" as const, district: assignment.district };
+  return { operator, role, district: assignment.district };
 }
 
 export type FinanceOfficer = Awaited<ReturnType<typeof syntheticFinanceOfficer>>;

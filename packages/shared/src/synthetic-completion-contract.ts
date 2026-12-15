@@ -15,6 +15,9 @@ export type CompletionRole =
   | "PPSK"
   | "PEMOHON"
   | "WAKIL_SYARIKAT"
+  // K21/K22 synthetic authority roles (not completion command roles).
+  | "PEGAWAI_KEWANGAN_KANAN"
+  | "PENGARAH_BANGUNAN"
   | (typeof completionRoles)[number];
 
 const notes = z.string().trim().min(3).max(1000);
@@ -127,6 +130,8 @@ export const completionStoredMetadata = z.strictObject({
     reversedSen: z.number().int().nonnegative(),
     netSettledSen: z.number().int().nonnegative(),
     waivedSen: z.number().int().nonnegative(),
+    // K21: absent in closures recorded before recollection existed.
+    recollectedSen: z.number().int().nonnegative().optional(),
   })).max(2).optional(),
   command: completionCommand,
 });

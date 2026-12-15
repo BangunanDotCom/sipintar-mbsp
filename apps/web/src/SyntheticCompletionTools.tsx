@@ -81,11 +81,15 @@ type Overlay = {
   reopenRequests?: number;
   reopenRequestsExhausted?: boolean;
   exceptionApproverRole?: string;
+  exceptionalReviewed?: boolean;
+  exceptionalRecommendation?: "SUPPORT" | "OPPOSE" | null;
   allowedActions: string[];
   history: {
     version: number;
     action: string;
     reason: string;
+    recommendation?: "SUPPORT" | "OPPOSE";
+    role?: string | null;
     createdAt: string;
   }[];
 };
@@ -96,8 +100,14 @@ const descriptions: Record<string, string> = {
   APPROVE_REOPEN: "Lulus permohonan buka semula",
   REJECT_REOPEN: "Tolak permohonan buka semula",
   REQUEST_EXCEPTIONAL_REOPEN: "Rekod permohonan buka semula luar biasa",
+  REVIEW_EXCEPTIONAL_REOPEN: "Semakan Rekod bagi permohonan luar biasa",
   APPROVE_EXCEPTIONAL_REOPEN: "Lulus permohonan buka semula luar biasa",
   REJECT_EXCEPTIONAL_REOPEN: "Tolak permohonan buka semula luar biasa",
+};
+const recommendations = { SUPPORT: "disokong", OPPOSE: "tidak disokong" } as const;
+const approverLabels: Record<string, string> = {
+  PENGARAH_BANGUNAN: "Pengarah Jabatan Bangunan",
+  PEGAWAI_PENANDATANGAN: "pegawai yang diwakilkan secara rasmi",
 };
 // K13: an exceptional request needs a written justification of at least 30 characters.
 const minimumReason = (action: string) => action === "REQUEST_EXCEPTIONAL_REOPEN" ? 30 : 5;
@@ -113,7 +123,7 @@ export function CompletionRecordOverlay({ path, identity, role, letters }: { pat
     enabled: open,
     retry: false,
   });
-  async function record(action: string) {
+  async function record(action: string, recommendation?: "SUPPORT" | "OPPOSE") {
     if (!query.data) return;
     setBusy(true);
     setFeedback("");
@@ -122,6 +132,7 @@ export function CompletionRecordOverlay({ path, identity, role, letters }: { pat
         version: query.data.version,
         action,
         reason,
+        ...(recommendation && { recommendation }),
       });
       setReason("");
       await query.refetch();
@@ -146,7 +157,9 @@ export function CompletionRecordOverlay({ path, identity, role, letters }: { pat
           </p>
           {query.data.reopenRequested && query.data.reopenStatus === "PENDING" && (
             <p>{query.data.reopenKind === "EXCEPTIONAL"
-              ? "Permohonan buka semula luar biasa menunggu keputusan pegawai kanan. Kes kekal ditutup."
+              ? query.data.exceptionalReviewed
+                ? `Permohonan buka semula luar biasa telah disemak oleh Pegawai Rekod (${recommendations[query.data.exceptionalRecommendation ?? "SUPPORT"]}) dan menunggu keputusan ${approverLabels[query.data.exceptionApproverRole ?? ""] ?? "pegawai kanan"}. Kes kekal ditutup.`
+                : "Permohonan buka semula luar biasa menunggu semakan Pegawai Rekod sebelum keputusan pegawai kanan. Kes kekal ditutup."
               : "Permohonan buka semula direkodkan dan menunggu keputusan Pegawai Rekod. Kes kekal ditutup."}</p>
           )}
           {query.data.reopenRequestsExhausted && !query.data.reopenRequested && (
@@ -167,21 +180,35 @@ export function CompletionRecordOverlay({ path, identity, role, letters }: { pat
             />
           </label>
           )}
-          {query.data.allowedActions.map((action) => (
-            <button
-              key={action}
-              type="button"
-              className="button small secondary"
-              disabled={busy || reason.trim().length < minimumReason(action)}
-              onClick={() => void record(action)}
-            >
-              {descriptions[action]}
-            </button>
-          ))}
+          {query.data.allowedActions.flatMap((action) =>
+            action === "REVIEW_EXCEPTIONAL_REOPEN"
+              ? (["SUPPORT", "OPPOSE"] as const).map((recommendation) => (
+                <button
+                  key={action + recommendation}
+                  type="button"
+                  className="button small secondary"
+                  disabled={busy || reason.trim().length < minimumReason(action)}
+                  onClick={() => void record(action, recommendation)}
+                >
+                  {recommendation === "SUPPORT" ? "Semak dan sokong permohonan luar biasa" : "Semak dan tidak sokong permohonan luar biasa"}
+                </button>
+              ))
+              : [
+                <button
+                  key={action}
+                  type="button"
+                  className="button small secondary"
+                  disabled={busy || reason.trim().length < minimumReason(action)}
+                  onClick={() => void record(action)}
+                >
+                  {descriptions[action]}
+                </button>,
+              ])}
           <ul>
             {query.data.history.map((item) => (
               <li key={item.version}>
-                {descriptions[item.action]} · {item.reason} ·{" "}
+                {descriptions[item.action]}
+                {item.recommendation ? ` (${recommendations[item.recommendation]})` : ""} · {item.reason} ·{" "}
                 {malaysiaTime(item.createdAt)}
               </li>
             ))}
