@@ -150,3 +150,10 @@ Runtime requirements still to be met on Oracle:
 4. Add lab grants for the new tables, the `completion-gate.ts` gate, `import-postgres.ts` name mappings, and restore ordering for the self-referencing invoice versions and the recollection event rows.
 5. Run the parity browser suite through `scripts/serve-provider-parity-proxy.mjs`.
 6. Oracle Free results are **not** 19c SE2 acceptance. Acceptance runs on a JTIK-provided 19c SE2 environment, and any CI Oracle job needs a separate cost estimate and approval (K23).
+
+## 8. Oracle parity completion (PR #91)
+
+The RC business modules now run on Oracle through `apps/api/src/synthetic-store/`; `buildOracleLabApp` serves
+the same routes as PostgreSQL. New additive Oracle migrations: `015-case-transfers.sql`,
+`016-case-transfer-notices.sql`. Verified on Oracle AI Database 26ai Free 23.26.4 only — **not** on Oracle 19c SE2
+(JTIK acceptance still required). Details, grants, deviations and findings: `docs/team4/ORACLE-PARITY-COMPLETION.md` (PR #91).
