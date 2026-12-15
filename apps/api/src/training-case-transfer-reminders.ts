@@ -3,6 +3,10 @@ import { z } from "zod";
 import { loadSyntheticOwnerPolicy } from "./synthetic-owner-policy.js";
 import { syntheticPortalDatabase } from "./synthetic-portal-gate.js";
 import { loadTrainingOutboxCase } from "./training-outbox-scope.js";
+import { requireRecord } from "./oracle/query.js";
+import { asCore, requirePg } from "./synthetic-store/pg-only.js";
+import { portalData } from "./synthetic-store/portal.js";
+import type { SyntheticCoreTx } from "./synthetic-store/types.js";
 
 const context = z.strictObject({
   transferId: z.uuid(),
@@ -21,7 +25,7 @@ function transferNoticesEnabled() {
 }
 
 export async function queueCaseTransferNotice(
-  tx: Tx,
+  prismaOrCore: Tx | SyntheticCoreTx,
   transfer: {
     id: string;
     submissionId: string;
@@ -30,21 +34,24 @@ export async function queueCaseTransferNotice(
   },
 ) {
   if (!transferNoticesEnabled()) return;
-  const submission = await tx.syntheticSubmission.findUniqueOrThrow({
-    where: { id: transfer.submissionId },
-    select: { draftId: true, draftVersion: true },
-  });
-  await tx.trainingReminderOutbox.createMany({
-    data: {
-      ...submission,
+  const tx = asCore(prismaOrCore);
+  // The Oracle outbox kind constraint (009) has no STAFF_CASE_TRANSFER yet.
+  requirePg(tx, "notis serah tugas kes");
+  const data = portalData(tx);
+  const { draftId, draftVersion } = requireRecord(
+    await data.submissions.read(transfer.submissionId),
+  );
+  await data.outbox.enqueue([
+    {
+      draftId,
+      draftVersion,
       kind: "STAFF_CASE_TRANSFER",
       source: "SCHEDULE",
       recipientId: transfer.recipientId,
       context: { transferId: transfer.id, event: transfer.event },
       dedupeKey: `staff-case-transfer:${transfer.id}:${transfer.event}:${transfer.recipientId}`,
     },
-    skipDuplicates: true,
-  });
+  ]);
 }
 
 export async function eligibleCaseTransferNotice(

@@ -2,6 +2,9 @@ import type { Prisma, TrainingReminderOutbox } from "@prisma/client";
 import { z } from "zod";
 import { syntheticPortalDatabase } from "./synthetic-portal-gate.js";
 import { lockTrainingOutboxAppointment } from "./training-outbox-scope.js";
+import { asCore } from "./synthetic-store/pg-only.js";
+import { portalData } from "./synthetic-store/portal.js";
+import type { SyntheticCoreTx } from "./synthetic-store/types.js";
 
 export const staffAppointmentKinds = [
   "STANDARD",
@@ -45,16 +48,17 @@ export function staffReminderCopy(action: StaffReminderAction) {
 }
 
 export async function queueStaffAppointment(
-  tx: Prisma.TransactionClient,
+  prismaOrCore: Prisma.TransactionClient | SyntheticCoreTx,
   appointment: StaffReminderAppointment,
   action: StaffReminderAction,
 ) {
-  if (!trainingStaffingEnabled()) return;
-  const [{ now }] = await tx.$queryRaw<
-    { now: Date }[]
-  >`SELECT clock_timestamp() AS now`;
-  await tx.trainingReminderOutbox.createMany({
-    data: {
+  const tx = asCore(prismaOrCore);
+  if (!trainingStaffingEnabled(tx.provider)) return;
+  const now = await tx.now();
+  await portalData(tx).outbox.enqueue([
+    {
+      draftId: null,
+      draftVersion: null,
       recipientId: appointment.userId,
       source: "SCHEDULE",
       kind: staffAppointmentReminder,
@@ -62,8 +66,7 @@ export async function queueStaffAppointment(
       dedupeKey: `staff-appointment:${appointment.id}:${action}`,
       availableAt: action === "START" ? appointment.startsAt : now,
     },
-    skipDuplicates: true,
-  });
+  ]);
 }
 
 export async function eligibleStaffAppointment(
