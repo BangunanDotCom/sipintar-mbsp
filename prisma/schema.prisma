@@ -95,8 +95,8 @@ model UserRoleAssignment {
  districtId String?
  startsAt DateTime @default(now())
  endsAt DateTime?
- appointmentKind String @default("STANDARD")
  status String @default("ACTIVE")
+ appointmentKind String @default("STANDARD")
  authorizedBy String?
  reference String
  createdAt DateTime @default(now())

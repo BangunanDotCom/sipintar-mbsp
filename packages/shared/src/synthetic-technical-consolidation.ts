@@ -1,4 +1,6 @@
-import type { CompletionState } from "./synthetic-completion.js";
+import {
+  type CompletionState,
+} from "./synthetic-completion.js";
 
 export function overdueTechnicalDepartments(state: CompletionState, now: number) {
   const { referral } = state;

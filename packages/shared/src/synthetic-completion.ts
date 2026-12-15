@@ -28,7 +28,11 @@ export const completionHistorySegmentSize = 250;
 export const completionHistoryByteLimit = 8 * 1024 * 1024;
 
 export function assertCompletionHistoryCount(count: number) {
-  if (!Number.isSafeInteger(count) || count < 0 || count > completionHistoryLimit)
+  if (
+    !Number.isSafeInteger(count) ||
+    count < 0 ||
+    count > completionHistoryLimit
+  )
     throw Error("Sejarah latihan melebihi had persediaan.");
 }
 
@@ -93,8 +97,14 @@ type StoredDecision = Determination & { firstConditionAt?: number };
 export function completionState() {
   return {
     version: 0,
-    bkt: null as null | { receivedAt: number; note:string },
-    technicalHistory: [] as { department:TechnicalDepartment; version:number; action:"SUBMITTED"|"RETURNED"; comment:Omit<Comment,"action"> | null; reason:string|null }[],
+    bkt: null as null | { receivedAt: number; note: string },
+    technicalHistory: [] as {
+      department: TechnicalDepartment;
+      version: number;
+      action: "SUBMITTED" | "RETURNED";
+      comment: Omit<Comment, "action"> | null;
+      reason: string | null;
+    }[],
     referral: null as null | {
       deadline: number;
       version: number;
@@ -223,7 +233,7 @@ export function applyCompletion(
   return evolveCompletion(state, command, context, false);
 }
 
-// Replay owns the projection exclusively and discards it on any error.
+// The journal owns its replay projection and discards it on failure.
 export function replayCompletionCommand(
   projection: CompletionState,
   command: CompletionCommand,
@@ -264,24 +274,40 @@ function evolveCompletion(
   switch (command.action) {
     case "RECEIVE_BKT":
       if (next.bkt || referral || !context.firstPaid)
-        throw Error("Penerimaan BKT latihan memerlukan bayaran pertama dan kes yang belum dirujuk.");
-      next.bkt = { receivedAt:now, note:command.note };
+        throw Error(
+          "Penerimaan BKT latihan memerlukan bayaran pertama dan kes yang belum dirujuk.",
+        );
+      next.bkt = { receivedAt: now, note: command.note };
       break;
     case "ACK_REFERRAL": {
       const department = role as TechnicalDepartment;
-      if (!next.bkt || !referral?.departments.includes(department) ||
-          referral.acknowledged.includes(department))
+      if (
+        !next.bkt ||
+        !referral?.departments.includes(department) ||
+        referral.acknowledged.includes(department)
+      )
         throw Error("Penerimaan rujukan tidak tersedia.");
       referral.acknowledged.push(department);
       break;
     }
     case "RETURN_COMMENT": {
-      if (!next.bkt || !referral || referral.paperSubmitted || !referral.comments[command.department])
-        throw Error("Ulasan tiada atau telah dimasukkan dalam snapshot Kertas Pertimbangan.");
+      if (
+        !next.bkt ||
+        !referral ||
+        referral.paperSubmitted ||
+        !referral.comments[command.department]
+      )
+        throw Error(
+          "Ulasan tiada atau telah dimasukkan dalam snapshot Kertas Pertimbangan.",
+        );
       delete referral.comments[command.department];
       referral.returned = { ...referral.returned, [command.department]: command.reason };
       next.technicalHistory.push({
-        department:command.department,version:state.version+1,action:"RETURNED",comment:null,reason:command.reason,
+        department: command.department,
+        version: state.version + 1,
+        action: "RETURNED",
+        comment: null,
+        reason: command.reason,
       });
       break;
     }
@@ -385,7 +411,11 @@ function evolveCompletion(
       )
         throw Error("Kertas Pertimbangan tiada atau keputusan telah direkod.");
       const paper = next.papers.pop()!;
-      next.returnedPapers.push({ paper, reason: command.reason, returnedVersion: state.version + 1 });
+      next.returnedPapers.push({
+        paper,
+        reason: command.reason,
+        returnedVersion: state.version + 1,
+      });
       referral.paperSubmitted = false;
       break;
     }
@@ -590,4 +620,34 @@ function evolveCompletion(
   }
   next.version++;
   return { state: next, changed: true };
+}
+
+export function technicalSla(
+  closed: boolean,
+  deadline: number,
+  outstanding: boolean,
+  now: number,
+) {
+  // K07: the deadline is the inclusive last millisecond of day seven (MYT),
+  // matching the `now <= referral.deadline` check used when recording comments.
+  return !closed && outstanding && now > deadline;
+}
+
+export function completionOverdue(
+  { closed, referral }: CompletionState,
+  now: number,
+  department?: TechnicalDepartment,
+) {
+  return Boolean(
+    referral &&
+    technicalSla(
+      closed,
+      referral.deadline,
+      referral.departments.some(
+        (role) =>
+          (!department || department === role) && !referral.comments[role],
+      ),
+      now,
+    ),
+  );
 }

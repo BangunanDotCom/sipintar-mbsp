@@ -1,6 +1,6 @@
 import { assertStaffAuthority } from "./staff-mutation-authority.js";
+import type { CompletionRole } from "../../../packages/shared/src/synthetic-completion-contract.js";
 import type { Prisma } from "@prisma/client";
-import type { CompletionRole } from "../../../packages/shared/src/synthetic-completion.js";
 import { isCurrent } from "../../../packages/shared/src/index.js";
 import { fail } from "./auth.js";
 
@@ -30,10 +30,15 @@ export async function lockSyntheticPortalSession(
       WHERE "userId" = ${operator.userId} AND "roleId" = ${roleId} FOR SHARE`;
   await tx.$queryRaw`SELECT id FROM sessions WHERE id = ${operator.id} FOR SHARE`;
   if (!applicant) {
-    await assertStaffAuthority(tx, operator, permission, districtId ? {district:districtId,allowGlobal:false} : undefined);
+    // K15: staff use the combined database-time authority gate (MFA, active
+    // appointment, scope) shared with every other staff mutation.
+    await assertStaffAuthority(tx, operator, permission, districtId ? { district: districtId, allowGlobal: false } : undefined);
     return;
   }
-  const now = new Date();
+  // Applicants: database time, not process time (Oracle-line hardening).
+  const [{ now }] = await tx.$queryRaw<
+    { now: Date }[]
+  >`SELECT clock_timestamp() AS now`;
   const active = await tx.session.findFirst({
     where: {
       id: operator.id,

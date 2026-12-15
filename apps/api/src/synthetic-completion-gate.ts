@@ -18,9 +18,11 @@ export async function requireUnclosedTrainingDraft(
   draftId: string,
 ) {
   if (!completionSandbox()) return;
+  // Completion CLOSE and every edit take the same parent lock.
+  await tx.$queryRaw`SELECT id FROM application_drafts WHERE id = ${draftId} FOR UPDATE`;
   const [latest] = await tx.$queryRaw<{ id: string }[]>`
     SELECT id FROM synthetic_submissions WHERE "draftId" = ${draftId}
-    ORDER BY "draftVersion" DESC LIMIT 1 FOR UPDATE`;
+    ORDER BY "draftVersion" DESC LIMIT 1`;
   if (!latest) return;
   const closure = await tx.auditLog.findFirst({
     where: {
