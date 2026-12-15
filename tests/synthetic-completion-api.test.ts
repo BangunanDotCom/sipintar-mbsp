@@ -8,6 +8,7 @@ import { createHash, createHmac, randomUUID } from "node:crypto";
 import { buildApp } from "../apps/api/src/app";
 import { totp } from "../apps/api/src/auth";
 import { db } from "../apps/api/src/core";
+import { caseDistrict } from "../apps/api/src/synthetic-review-routing";
 import { technicalReferralDeadline } from "../packages/shared/src/synthetic-completion";
 import { inspectDemoHost } from "../apps/api/src/demo-host-config.mjs";
 
@@ -1228,6 +1229,109 @@ it.runIf(Boolean(kitFile))(
           if(previousRetention===undefined) delete process.env.STAYLINK_SYNTHETIC_RETENTION_DAYS;
           else process.env.STAYLINK_SYNTHETIC_RETENTION_DAYS=previousRetention;
         }
+      }
+      {
+        // Priority 1 item 8: downstream acceptance of a cross-district transfer.
+        // Transfers stay limited to cases that are not yet registered, so the
+        // fixture records an ACCEPTED SPU->SPT transfer resolved before the
+        // registration event. Completion, Finance and Records must follow the
+        // accepted district: the source district is refused and the target
+        // district (a separately built SPT sandbox) may proceed.
+        const accountId = (l: string) => kit.accounts.find((a) => a.label === l)!.id;
+        const original = await db.syntheticSubmission.findUniqueOrThrow({where:{id}});
+        // movedId is transferred to SPT; stayingId is an identical SPU control case.
+        // Transfers follow the application-draft lineage and evidence is bound to
+        // the draft: the moved case reuses the journey's draft (this block runs
+        // last, after the journey case is closed and archived), the control case
+        // gets its own draft and is only used for scope checks.
+        const [movedId, stayingId] = [randomUUID(), randomUUID()];
+        const ownDraft = await db.applicationDraft.create({data:{
+          initiatedByUserId:accountId("pemohon"), capacity:"INDIVIDUAL",
+          officialApplicantUserId:accountId("pemohon"), initiatorSnapshot:{}, applicantSnapshot:{},
+        }});
+        for (const [key, draftId, step] of [[movedId, original.draftId, 500], [stayingId, ownDraft.id, 0]] as const)
+          await db.syntheticSubmission.create({data:{
+            ...original, id:key, key, previousId:null, draftId, draftVersion:original.draftVersion+step,
+            snapshot:original.snapshot as Prisma.InputJsonValue,
+          }});
+        const intake = await db.auditLog.findMany({
+          where:{target:id,action:{in:["SYNTHETIC_PORTAL_COMPLETE","SYNTHETIC_PORTAL_REGISTERED"]}},
+          select:{action:true,actorId:true,activeRole:true,metadata:true,createdAt:true},
+          orderBy:{createdAt:"asc"},
+        });
+        expect(intake.map(({action})=>action)).toEqual(["SYNTHETIC_PORTAL_COMPLETE","SYNTHETIC_PORTAL_REGISTERED"]);
+        const registeredAt = intake[1].createdAt;
+        await db.$executeRaw`INSERT INTO synthetic_case_transfers
+          (id,submission_id,version,source_district,target_district,source_officer_id,target_officer_id,
+           requested_by,status,requested_at,resolved_at,reason,decision_reason)
+          VALUES (${randomUUID()},${movedId},1,'SPU','SPT',${accountId("pic-spu")},${accountId("pic-spt")},
+           ${accountId("ppsk")},'ACCEPTED',${new Date(registeredAt.getTime()-120_000)},
+           ${new Date(registeredAt.getTime()-60_000)},'Serah tugas latihan sebelum pendaftaran','Diterima oleh daerah sasaran')`;
+        await db.auditLog.createMany({data:[movedId,stayingId].flatMap((target)=>intake.map((event)=>({
+          ...event, target,
+          metadata:event.metadata===null ? undefined : event.metadata as Prisma.InputJsonValue,
+        })))});
+        expect(await db.$transaction((tx)=>caseDistrict(tx,stayingId))).toBe("SPU");
+        const stayingCompletion = root + "/completion/" + stayingId;
+        expect(await db.$transaction((tx)=>caseDistrict(tx,movedId))).toBe("SPT");
+        const movedReview = root + "/reviews/" + movedId;
+        const movedCompletion = root + "/completion/" + movedId;
+        // Source district (SPU sandbox) is refused at every downstream stage.
+        expect((await app.inject({url:movedCompletion,headers:ppsk})).statusCode).toBe(404);
+        const close = {version:0,command:{action:"CLOSE"}}, settle = {version:0,command:{action:"SETTLE_SECOND"}};
+        expect((await post(movedCompletion,recordsOfficer,close)).statusCode).toBe(404);
+        expect((await post(movedCompletion,finance,settle)).statusCode).toBe(404);
+        // Control: the untransferred SPU case remains in scope (state conflicts only).
+        expect((await app.inject({url:stayingCompletion,headers:ppsk})).statusCode).toBe(200);
+        expect((await post(stayingCompletion,recordsOfficer,close)).statusCode).toBe(409);
+        expect((await post(stayingCompletion,finance,settle)).statusCode).toBe(409);
+        expect((await app.inject({url:movedReview+"/billing",headers:ppsk})).statusCode).toBe(404);
+        expect((await app.inject({url:movedReview+"/billing",headers:finance})).statusCode).toBe(404);
+        expect((await post(movedReview+"/billing",ppsk,{action:"ISSUE"})).statusCode).toBe(404);
+        expect((await post(movedCompletion,ppsk,{version:0,command:{action:"REFER"}})).statusCode).toBe(404);
+        expect(await db.auditLog.count({where:{target:movedId,action:{startsWith:"SYNTHETIC_PORTAL_INVOICE"}}})).toBe(0);
+        // Target district: the same synthetic appointments moved to SPT.
+        const moves = [["ppsk","PPSK"],["kewangan","KEWANGAN"],["rekod","REKOD"]] as const;
+        const previousDistrict = process.env.STAYLINK_SYNTHETIC_DISTRICT;
+        const previousTransfers = process.env.STAYLINK_SYNTHETIC_CASE_TRANSFERS;
+        process.env.STAYLINK_SYNTHETIC_CASE_TRANSFERS="true"; // as in the kit's demo.env
+        const assignments = await Promise.all(moves.map(([l,roleId])=>
+          db.userRoleAssignment.findFirstOrThrow({where:{userId:accountId(l),roleId,districtId:"SPU"}})));
+        process.env.STAYLINK_SYNTHETIC_DISTRICT="SPT";
+        const target = await buildApp();
+        try {
+          await db.userRoleAssignment.updateMany({where:{id:{in:assignments.map((a)=>a.id)}},data:{districtId:"SPT"}});
+          const view = await target.inject({url:movedCompletion,headers:ppsk});
+          expect(view.statusCode,view.body).toBe(200);
+          // In scope for the target Records/Finance officers: refused only for case state (409), not scope.
+          expect((await target.inject({method:"POST",url:movedCompletion,headers:recordsOfficer,payload:close})).statusCode).toBe(409);
+          expect((await target.inject({method:"POST",url:movedCompletion,headers:finance,payload:settle})).statusCode).toBe(409);
+          // The untransferred SPU case is outside the target officers' scope.
+          expect((await target.inject({url:stayingCompletion,headers:ppsk})).statusCode).toBe(404);
+          expect((await target.inject({method:"POST",url:stayingCompletion,headers:recordsOfficer,payload:close})).statusCode).toBe(404);
+          expect((await target.inject({method:"POST",url:root+"/reviews/"+stayingId+"/billing",headers:finance,
+            payload:{action:"SIMULATE_SETTLEMENT"}})).statusCode).toBe(404);
+          const issued = await target.inject({method:"POST",url:movedReview+"/billing",headers:ppsk,payload:{action:"ISSUE"}});
+          expect(issued.statusCode,issued.body).toBe(200);
+          const bill = await target.inject({url:movedReview+"/billing",headers:finance});
+          expect(bill.statusCode,bill.body).toBe(200);
+          expect(bill.json()).toMatchObject({collector:"KEWANGAN"});
+          expect((await target.inject({method:"POST",url:movedReview+"/billing",headers:ppsk,
+            payload:{action:"SIMULATE_SETTLEMENT"}})).statusCode).toBe(403);
+          const paid = await target.inject({method:"POST",url:movedReview+"/billing",headers:finance,
+            payload:{action:"SIMULATE_SETTLEMENT"}});
+          expect(paid.statusCode,paid.body).toBe(200);
+          expect(await db.syntheticFinancialEntry.count({where:{submissionId:movedId}})).toBe(2);
+        } finally {
+          await db.userRoleAssignment.updateMany({where:{id:{in:assignments.map((a)=>a.id)}},data:{districtId:"SPU"}});
+          await target.close();
+          if (previousDistrict===undefined) delete process.env.STAYLINK_SYNTHETIC_DISTRICT;
+          else process.env.STAYLINK_SYNTHETIC_DISTRICT=previousDistrict;
+          if (previousTransfers===undefined) delete process.env.STAYLINK_SYNTHETIC_CASE_TRANSFERS;
+          else process.env.STAYLINK_SYNTHETIC_CASE_TRANSFERS=previousTransfers;
+        }
+        // Back in the SPU sandbox the settled SPT case is still refused.
+        expect((await app.inject({url:movedReview+"/billing",headers:finance})).statusCode).toBe(404);
       }
     } finally {
       await app.close();
