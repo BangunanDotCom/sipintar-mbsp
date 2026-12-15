@@ -144,6 +144,44 @@ Isolating these modules means the Oracle lab path **does not include K05–K15 b
   That port should follow the PR #90 K21/K22 merge, and it needs Oracle runtime tests.
 - **Runtime:** Oracle runtime verification is **PENDING** for all modules. Playwright and HTTPS suites were not run in this pass.
 
+
+## 3a. Update under the Final Development and Consolidation Directive (K21–K23)
+
+Heads: RC `c161b7d` (merges PR #90 `2c54985`). Evidence: `evidence/rc-verification-0a2f85d.txt`.
+
+- **PR #90 merges.** `72480e9` (K21/K22, staged CI) and `0a2f85d` (F-18 Dashboard split, K21 upgrade evidence, demo docs) merged **without conflicts**. K21 recollection and K22 exceptional review run on the PostgreSQL provider. They are **not** in the isolated `oracle-lab/` modules, which still lack K05–K22.
+- **Oracle DDL 014** (`fb461dd`, `database/oracle/014-billing-evidence-recollections.sql` + inventory). It covers:
+  - BKT attachments and paper bindings;
+  - `STL_SYNTHETIC_INVOICE_VERSIONS` with `ISSUING_DISTRICT`, a one-active-per-stage index and a compound guard;
+  - a receipt guard on `STL_SYNTH_FINANCIAL_ENTRIES`;
+  - `STL_SYNTH_RECOLLECTIONS` (K21), with an append-only compound trigger, a submission `FOR UPDATE` lock, and over-collection, duplicate-open, matching and distinct-settler checks.
+
+  It was registered in `scripts/oracle/migrations.ts`, `snapshot.ts` and the contract test. `tests/oracle-contract.test.ts` now passes (12/12), and RC unit runs **426 passed, 0 failed**. **Statically validated only. Never executed on Oracle.**
+- **PG→Oracle differences in 014** (to verify on Oracle Free / 19c):
+  - no TRUNCATE trigger (owner separation instead);
+  - self-reading checks run AFTER STATEMENT (mutating-table rule);
+  - `FOR UPDATE` replaces `FOR SHARE`;
+  - BLOB length and sha256 are checked in the trigger (needs `SYS.DBMS_CRYPTO`);
+  - `UPDATING('CONTENT')` rejects naming the column;
+  - `''` becomes NULL;
+  - finite VARCHAR2 widths.
+- **Still open for Oracle:**
+  - runtime adapters for BKT attachments, invoice versions, recollections and case transfers;
+  - lab grants (`scripts/oracle/lab.ts`) and a migration gate (`completion-gate.ts`);
+  - restore ordering for self-referencing or event tables (snapshot restore inserts in key order with triggers active);
+  - `import-postgres.ts` name mapping for `STL_SYNTH_RECOLLECTIONS`, `STL_SYNTH_FIN_ADJUSTMENTS`, `STL_SYNTH_REOPEN_LINKS`;
+  - no Oracle table yet for `synthetic_case_transfers`;
+  - live Oracle tests for 014.
+- **Browser suites on the RC.**
+  - The Oracle-line `portal.spec.ts` logs in more often than the 10 logins / 15 min auth limiter allows from one source. On the plain single-source harness, 6 tests fail with "Rate limit exceeded"; each passes alone.
+  - Through the Oracle-line parity proxy (`scripts/serve-provider-parity-proxy.mjs`, one loopback source per test, limiter unchanged), the result is **27 passed, 15 skipped, 0 failed** (`local-rehearsal/run-browser-parity.sh`).
+  - The RC CI browser job must use the parity proxy before activation. The limiter must not be relaxed.
+- **Other RC results at `0a2f85d`:**
+  - PG API: 106 passed, 1 skipped.
+  - Completion journey (16-account kit): passed.
+  - HTTPS completion (TLS stand-in): 2 passed.
+  - Not run on the RC: HTTPS demo/personal, kit scope.
+
 ## 4. Per-file 3-way base (PR #87-line commit closest to the Oracle port)
 
 | File | Base commit | Lines differing from Oracle version |
