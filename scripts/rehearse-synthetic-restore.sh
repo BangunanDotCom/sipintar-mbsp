@@ -94,7 +94,7 @@ if [[ $(sql "$source_db" "SELECT to_regclass('bkt_attachments') IS NOT NULL") ==
   echo "BKT document bytes, verdicts and paper-version bindings match."
 fi
 
-for journal in synthetic_case_transfers synthetic_financial_adjustments synthetic_reopen_links; do
+for journal in synthetic_case_transfers synthetic_financial_adjustments synthetic_reopen_links synthetic_invoice_versions; do
   if [[ $(sql "$source_db" "SELECT to_regclass('$journal') IS NOT NULL") == t ]]; then
     row_proof="SELECT count(*), encode(sha256(convert_to(COALESCE(
       string_agg(to_jsonb(j)::text, chr(10) ORDER BY to_jsonb(j)::text), ''), 'UTF8')), 'hex')

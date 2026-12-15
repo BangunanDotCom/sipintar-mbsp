@@ -8,6 +8,7 @@ import { reconcileSyntheticLedger } from "./synthetic-financial-reconciliation.j
 import { technicalConsolidation, overdueTechnicalDepartments } from "../../../packages/shared/src/synthetic-technical-consolidation.js";
 import { stateFor, assertCompletionAppendBudget } from "./synthetic-completion-journal.js";
 import { recordSyntheticFinancialEntry } from "./synthetic-financial-journal.js";
+import { recordInvoiceVersion, reconcileInvoiceVersions } from "./synthetic-invoice-versions.js";
 import { trainingLetterPdf, unicodeTrainingPdf, trainingPdfDigest, UnsupportedTrainingGlyph } from "./synthetic-letter-pdf.js";
 import {
   completionEvent as eventName,
@@ -263,6 +264,11 @@ function registerCompletion(api: FastifyInstance, config: Config) {
     if (result.changed) {
       if ((command.action === "ISSUE_SECOND" || command.action === "SETTLE_SECOND") && result.state.invoice) {
         const invoice = result.state.invoice;
+        if (command.action === "ISSUE_SECOND")
+          await recordInvoiceVersion(tx, {
+            submissionId: id, invoiceId: invoice.id, stage: 2,
+            amountSen: invoice.amountSen, expiresAt: null, issuedBy: actor.userId,
+          });
         await recordSyntheticFinancialEntry(tx, {
           submissionId:id, invoiceId:invoice.id, stage:2,
           event:command.action === "ISSUE_SECOND" ? "INVOICE" : "RECEIPT",
@@ -509,6 +515,16 @@ function registerCompletion(api: FastifyInstance, config: Config) {
       const report = await reconcileSyntheticLedger(
         tx, id, state.caseId, snapshot.units.map(({ id }) => id), inventory(snapshot).scopes, apply,
       );
+      // K11: idempotent invoice-version backfill and reconciliation.
+      const versions = await reconcileInvoiceVersions(tx, id, apply);
+      if (versions.added > 0 || versions.voided > 0)
+        await tx.auditLog.create({ data: {
+          actorId: officer.operator.userId,
+          activeRole: officer.role,
+          target: id,
+          action: "SYNTHETIC_INVOICE_VERSIONS_BACKFILLED",
+          metadata: { missing: versions.missing, voidsMissing: versions.voidsMissing },
+        } });
       if (report.added > 0) {
         await tx.auditLog.create({ data: {
           actorId: officer.operator.userId,
@@ -519,7 +535,7 @@ function registerCompletion(api: FastifyInstance, config: Config) {
         } });
       }
       if (apply) await lockSyntheticPortalSession(tx,officer.operator,officer.role,officer.district);
-      return report;
+      return { ...report, versions };
     }, apply ? undefined : { isolationLevel: "RepeatableRead" });
   }
   api.get("/completion/:id/financial-ledger/reconciliation", async (req) =>

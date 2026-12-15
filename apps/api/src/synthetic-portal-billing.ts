@@ -1,6 +1,7 @@
 import { enqueueCaseReminder } from "./training-case-reminders.js";
 import { trainingRemindersEnabled } from "./training-reminders.js";
 import { recordSyntheticFinancialEntry } from "./synthetic-financial-journal.js";
+import { recordInvoiceVersion, voidInvoiceVersion } from "./synthetic-invoice-versions.js";
 import { createHmac, randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import type { FastifyInstance } from "fastify";
@@ -274,6 +275,12 @@ export async function syntheticBillingRoutes(
         fail(409, "Invois yang telah dijelaskan tidak boleh dibatalkan.");
       if (output.status !== "VOIDED")
         fail(409, "Tiada invois aktif untuk dibatalkan.");
+      // K11: the structured version is voided (one-way) before the audit event.
+      await voidInvoiceVersion(tx, id, {
+        invoiceId: output.void.invoiceId,
+        voidedBy: actor.userId,
+        voidReason: output.void.reason,
+      });
       await tx.auditLog.create({
         data: {
           actorId: actor.userId,
@@ -422,6 +429,16 @@ export async function syntheticBillingRoutes(
           });
         }
         if (output.status === "ISSUED") {
+          // K11: durable version row (original or replacement of the voided
+          // version) before the audit event it is projected from.
+          await recordInvoiceVersion(tx, {
+            submissionId: id,
+            invoiceId: output.invoice.id,
+            stage: 1,
+            amountSen: output.invoice.amountSen,
+            expiresAt: new Date(output.invoice.expiresAt),
+            issuedBy: officer.operator.userId,
+          });
           await tx.auditLog.create({
             data: {
               actorId: officer.operator.userId,

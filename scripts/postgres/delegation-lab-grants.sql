@@ -22,13 +22,21 @@ SELECT format('GRANT SELECT, INSERT, UPDATE, DELETE ON public.%I TO stl_p0_api',
 FROM pg_tables
 WHERE schemaname = 'public'
   AND tablename NOT IN ('_prisma_migrations', '_staylink_migrations', 'delegation_documents', 'audit_logs',
-                        'synthetic_financial_entries', 'synthetic_submissions')
+                        'synthetic_financial_entries', 'synthetic_submissions',
+                        'synthetic_invoice_versions')
 \gexec
 GRANT SELECT, INSERT ON public.audit_logs, public.synthetic_financial_entries,
   public.synthetic_submissions TO stl_p0_api;
 -- Row locking needs UPDATE on at least one column. The append-only trigger
 -- on synthetic_submissions still rejects every UPDATE.
 GRANT UPDATE (id) ON public.synthetic_submissions TO stl_p0_api;
+-- K11: invoice versions are append-only except the one-way void columns.
+DO $$ BEGIN
+  IF to_regclass('public.synthetic_invoice_versions') IS NOT NULL THEN
+    GRANT SELECT, INSERT, UPDATE ("voidedAt", "voidedBy", "voidReason")
+      ON public.synthetic_invoice_versions TO stl_p0_api;
+  END IF;
+END $$;
 
 GRANT SELECT ON public.delegation_documents TO stl_p0_api;
 GRANT INSERT (id, "companyId", "representativeId", version, "authorityType",

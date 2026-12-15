@@ -4,6 +4,7 @@ import { deliverTrainingReminders } from "../apps/api/src/training-reminders";
 import { afterAll, expect, it, vi } from "vitest";
 import { readFile } from "node:fs/promises";
 import { reconcileSyntheticLedger } from "../apps/api/src/synthetic-financial-reconciliation";
+import { reconcileInvoiceVersions } from "../apps/api/src/synthetic-invoice-versions";
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { buildApp } from "../apps/api/src/app";
 import { totp } from "../apps/api/src/auth";
@@ -969,6 +970,7 @@ it.runIf(Boolean(kitFile))(
         source: { invoicedSen: 6234, settledSen: 6234, outstandingSen: 0 },
         ledger: { invoicedSen: 6234, settledSen: 6234, outstandingSen: 0 },
         missing: [], conflicts: [], added: 0,
+        versions: { missing: [], voidsMissing: [], conflicts: [], added: 0, voided: 0 },
       });
       expect((await app.inject({ url: reconciliation, headers: pic })).statusCode).toBe(404);
       expect((await app.inject({ url: reconciliation, headers: spt })).statusCode).toBe(404);
@@ -1471,6 +1473,105 @@ it.runIf(Boolean(kitFile))(
         expect((closure.metadata as {financialStanding:unknown}).financialStanding).toEqual(expect.arrayContaining([
           {stage:2,receiptSen:receipt.amountSen,reversedSen:receipt.amountSen,netSettledSen:0,waivedSen:receipt.amountSen},
         ]));
+      }
+
+      {
+        const accountIdOf = (l: string) => kit.accounts.find((a) => a.label === l)!.id;
+        // K11: durable invoice versions. The journey case has LIVE versions for
+        // both stages, guarded against modification, deletion and settled voids.
+        const versions = await db.syntheticInvoiceVersion.findMany({where:{submissionId:id},orderBy:[{stage:"asc"},{version:"asc"}]});
+        expect(versions.map(({stage,version,source,voidedAt})=>({stage,version,source,voided:Boolean(voidedAt)})))
+          .toEqual([{stage:1,version:1,source:"LIVE",voided:false},{stage:2,version:1,source:"LIVE",voided:false}]);
+        const reconciliation = await app.inject({method:"GET",url:root+"/completion/"+id+"/financial-ledger/reconciliation",headers:ppsk});
+        expect(reconciliation.statusCode,reconciliation.body).toBe(200);
+        expect(reconciliation.json().versions).toMatchObject({missing:[],voidsMissing:[],conflicts:[]});
+        const [stageOne] = versions;
+        await expect(db.$executeRaw`UPDATE synthetic_invoice_versions SET "amountSen" = 1 WHERE "invoiceId" = ${stageOne.invoiceId}`).rejects.toThrow(/append-only/);
+        await expect(db.$executeRaw`DELETE FROM synthetic_invoice_versions WHERE "invoiceId" = ${stageOne.invoiceId}`).rejects.toThrow(/append-only/);
+        await expect(db.$executeRaw`UPDATE synthetic_invoice_versions SET "voidedAt" = now(), "voidReason" = 'Cubaan batal selepas bayaran' WHERE "invoiceId" = ${stageOne.invoiceId}`).rejects.toThrow(/settled/);
+
+        // Guards and concurrency on an isolated clone without events.
+        const original = await db.syntheticSubmission.findUniqueOrThrow({where:{id}});
+        const clone = async (offset: number) => {
+          const cloneId = randomUUID();
+          await db.syntheticSubmission.create({data:{...original,id:cloneId,key:cloneId,previousId:null,
+            draftVersion:original.draftVersion+offset,snapshot:original.snapshot as Prisma.InputJsonValue}});
+          return cloneId;
+        };
+        const sub = await clone(3000);
+        const amount = stageOne.amountSen;
+        const version = (invoiceId: string, n: number, replaces: string | null, extra: Partial<Prisma.SyntheticInvoiceVersionUncheckedCreateInput> = {}) =>
+          db.syntheticInvoiceVersion.create({data:{invoiceId,submissionId:sub,stage:1,version:n,amountSen:amount,
+            replacesInvoiceId:replaces,issuedAt:new Date(),source:"LIVE",...extra}});
+        const receiptFor = (invoiceId: string, tx: Prisma.TransactionClient = db) =>
+          tx.syntheticFinancialEntry.create({data:{submissionId:sub,invoiceId,stage:1,event:"RECEIPT",amountSen:amount}});
+        const outcomes = (results: PromiseSettledResult<unknown>[]) => results.map(({status})=>status).sort();
+        // Concurrent duplicate issuance: one original only.
+        const [a, b] = [randomUUID(), randomUUID()];
+        expect(outcomes(await Promise.allSettled([version(a,1,null), version(b,1,null)]))).toEqual(["fulfilled","rejected"]);
+        const v1 = (await db.syntheticInvoiceVersion.findFirstOrThrow({where:{submissionId:sub,stage:1,version:1}})).invoiceId;
+        // A replacement needs a voided predecessor with the same amount.
+        await expect(version(randomUUID(),2,v1)).rejects.toThrow(/supersede/);
+        await expect(version(randomUUID(),1,null,{stage:2,voidedAt:new Date(),voidReason:"Batal semasa dijana"})).rejects.toThrow(/void/);
+        await expect(receiptFor(randomUUID())).rejects.toThrow(/unknown invoice version/);
+        await db.syntheticInvoiceVersion.update({where:{invoiceId:v1},data:{voidedAt:new Date(),voidedBy:"fixture",voidReason:"Tamat tempoh latihan"}});
+        await expect(db.syntheticInvoiceVersion.update({where:{invoiceId:v1},data:{voidReason:"Sebab dipinda kemudian"}})).rejects.toThrow(/append-only/);
+        await expect(db.syntheticInvoiceVersion.update({where:{invoiceId:v1},data:{voidedAt:null,voidReason:null}})).rejects.toThrow(/append-only/);
+        await expect(receiptFor(v1)).rejects.toThrow(/active invoice version/);
+        await expect(version(randomUUID(),2,v1,{amountSen:amount+1})).rejects.toThrow(/supersede/);
+        expect(outcomes(await Promise.allSettled([version(randomUUID(),2,v1), version(randomUUID(),2,v1)]))).toEqual(["fulfilled","rejected"]);
+        const v2 = (await db.syntheticInvoiceVersion.findFirstOrThrow({where:{submissionId:sub,version:2}})).invoiceId;
+        // Void wins the race: the waiting receipt sees the void and fails.
+        const pause = () => new Promise((resolve)=>setTimeout(resolve,300));
+        const voidFirst = db.$transaction(async (tx)=>{
+          await tx.syntheticInvoiceVersion.update({where:{invoiceId:v2},data:{voidedAt:new Date(),voidedBy:"fixture",voidReason:"Tamat tempoh latihan"}});
+          await pause();
+        });
+        await pause();
+        const lateReceipt = receiptFor(v2);
+        await voidFirst;
+        await expect(lateReceipt).rejects.toThrow(/active invoice version/);
+        const v3 = randomUUID();
+        await version(v3,3,v2);
+        // Receipt wins the race: the waiting void sees the settlement and fails.
+        const receiptFirst = db.$transaction(async (tx)=>{ await receiptFor(v3,tx); await pause(); });
+        await pause();
+        const lateVoid = db.syntheticInvoiceVersion.update({where:{invoiceId:v3},data:{voidedAt:new Date(),voidReason:"Batal lewat latihan"}});
+        await receiptFirst;
+        await expect(lateVoid).rejects.toThrow(/settled/);
+        await expect(receiptFor(v3)).rejects.toThrow(); // one receipt per stage
+        expect(await db.syntheticInvoiceVersion.count({where:{submissionId:sub,voidedAt:null}})).toBe(1);
+
+        // Idempotent backfill from the audit chain: original voided, then reissued.
+        const legacy = await clone(4000);
+        const issuedMeta = (await db.auditLog.findFirstOrThrow({where:{target:id,action:"SYNTHETIC_PORTAL_INVOICE_ISSUED"}})).metadata as Record<string,unknown>;
+        const [old, next] = [randomUUID(), randomUUID()];
+        const at = (ms: number) => new Date(Date.UTC(2026,10,1) + ms);
+        await db.auditLog.createMany({data:[
+          {target:legacy,action:"SYNTHETIC_PORTAL_INVOICE_ISSUED",actorId:accountIdOf("ppsk"),activeRole:"PPSK",createdAt:at(0),
+            metadata:{...issuedMeta,id:old,submissionId:legacy,expiresAt:at(60_000).getTime()}},
+          {target:legacy,action:"SYNTHETIC_PORTAL_INVOICE_VOIDED",actorId:accountIdOf("ppsk"),activeRole:"PPSK",createdAt:at(120_000),
+            metadata:{invoiceId:old,reason:"Tamat tempoh latihan",voidedAt:at(120_000).getTime()}},
+          {target:legacy,action:"SYNTHETIC_PORTAL_INVOICE_ISSUED",actorId:accountIdOf("ppsk"),activeRole:"PPSK",createdAt:at(180_000),
+            metadata:{...issuedMeta,id:next,submissionId:legacy,expiresAt:at(240_000).getTime()}},
+        ]});
+        const dry = await db.$transaction((tx)=>reconcileInvoiceVersions(tx,legacy,false));
+        expect(dry).toMatchObject({missing:[{stage:1,version:1},{stage:1,version:2}],conflicts:[],added:0});
+        const applied = await db.$transaction((tx)=>reconcileInvoiceVersions(tx,legacy,true));
+        expect(applied.added).toBe(2);
+        const rerun = await db.$transaction((tx)=>reconcileInvoiceVersions(tx,legacy,true));
+        expect(rerun).toMatchObject({missing:[],voidsMissing:[],conflicts:[],added:0,voided:0});
+        const rows = await db.syntheticInvoiceVersion.findMany({where:{submissionId:legacy},orderBy:{version:"asc"}});
+        expect(rows.map(({invoiceId,replacesInvoiceId,source,voidReason})=>({invoiceId,replacesInvoiceId,source,voidReason}))).toEqual([
+          {invoiceId:old,replacesInvoiceId:null,source:"BACKFILL",voidReason:"Tamat tempoh latihan"},
+          {invoiceId:next,replacesInvoiceId:old,source:"BACKFILL",voidReason:null},
+        ]);
+        // A later void in the audit chain is reconciled; a row without source is reported.
+        await db.auditLog.create({data:{target:legacy,action:"SYNTHETIC_PORTAL_INVOICE_VOIDED",actorId:accountIdOf("ppsk"),activeRole:"PPSK",
+          metadata:{invoiceId:next,reason:"Tamat tempoh latihan kedua",voidedAt:Date.now()}}});
+        expect((await db.$transaction((tx)=>reconcileInvoiceVersions(tx,legacy,true))).voided).toBe(1);
+        await db.syntheticInvoiceVersion.create({data:{invoiceId:randomUUID(),submissionId:legacy,stage:2,version:1,amountSen:amount,issuedAt:new Date(),source:"LIVE"}});
+        expect((await db.$transaction((tx)=>reconcileInvoiceVersions(tx,legacy,false))).conflicts).toEqual([{stage:2,version:1,reason:"NO_SOURCE"}]);
       }
     } finally {
       await app.close();

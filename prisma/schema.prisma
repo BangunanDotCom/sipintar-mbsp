@@ -489,6 +489,28 @@ model SyntheticFinancialEntry {
  @@map("synthetic_financial_entries")
 }
 
+/// K11: durable invoice versions. Guarded by triggers: append-only except a
+/// one-way void of an unsettled version; one active version per stage.
+model SyntheticInvoiceVersion {
+  invoiceId String @id
+  submissionId String
+  stage Int
+  version Int
+  amountSen Int
+  currency String @default("MYR")
+  replacesInvoiceId String? @unique
+  issuedAt DateTime
+  expiresAt DateTime?
+  issuedBy String?
+  source String
+  voidedAt DateTime?
+  voidedBy String?
+  voidReason String?
+  createdAt DateTime @default(now())
+  @@unique([submissionId, stage, version], map: "synthetic_invoice_versions_version_key")
+  @@map("synthetic_invoice_versions")
+}
+
 model BktAttachment {
   id String @id @default(uuid())
   submissionId String
