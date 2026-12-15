@@ -21,7 +21,7 @@ export async function lockTrainingCaseDraft(tx: Tx, id: string) {
 // A pending or rejected offer does not change review authority.
 export const reviewAssignmentJoin = Prisma.sql`
   LEFT JOIN LATERAL (
-    SELECT t.target_officer_id, t.target_district
+    SELECT t.target_officer_id, t.target_district, t.phase
     FROM synthetic_submissions lineage
     JOIN synthetic_case_transfers t ON t.submission_id=lineage.id
     WHERE lineage."draftId"=s."draftId" AND t.status='ACCEPTED'
@@ -51,6 +51,9 @@ export function reviewAssignmentScope(officer: {
     (assignment.target_officer_id IS NULL AND ${officer.baselineAssignment}
       AND s.snapshot->>'districtId'=${officer.district})
     OR (${trainingCaseTransfersEnabled()} AND assignment.target_district=${officer.district}
-      AND (${officer.role === "PPSK"} OR assignment.target_officer_id=${officer.operator.userId}))
+      AND (${officer.role === "PPSK"} OR assignment.target_officer_id=${officer.operator.userId}
+        -- K10: after a registered transfer the destination PIC continues the
+        -- downstream stages (the accepting officer is the destination PPSK).
+        OR assignment.phase='REGISTERED'))
   )`;
 }

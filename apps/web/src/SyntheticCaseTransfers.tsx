@@ -5,6 +5,7 @@ import { syntheticErrorMessage } from "./synthetic-portal-ui";
 
 type Transfer = {
   id: string;
+  phase?: "PRE_REGISTRATION" | "REGISTERED";
   submission_id: string;
   version: number;
   source_district: string;
@@ -34,6 +35,8 @@ export function SyntheticCaseTransfers({
 }) {
   const [area, setArea] = useState("");
   const [destination, setDestination] = useState("");
+  // K10: a registered case is handed to a PPSK of the destination district.
+  const [registered, setRegistered] = useState(false);
   const [feedback, setFeedback] = useState("");
   const [pending, setPending] = useState(false);
   const [overdueOnly, setOverdueOnly] = useState(false);
@@ -45,9 +48,16 @@ export function SyntheticCaseTransfers({
     retry: false,
   });
   const recipients = useQuery<{ id: string; name: string }[]>({
-    queryKey: [root, "officers", userId, area, destination],
+    queryKey: [root, "officers", userId, area, destination, registered],
     queryFn: () =>
-      api(root + "/officers?source=" + area + "&target=" + destination),
+      api(
+        root +
+          "/officers?source=" +
+          area +
+          "&target=" +
+          destination +
+          (registered ? "&role=PPSK" : ""),
+      ),
     enabled: role === "PPSK" && Boolean(area && destination),
     retry: false,
   });
@@ -78,6 +88,9 @@ export function SyntheticCaseTransfers({
       <h3>Serah tugas kes latihan</h3>
       <p>
         Serahan yang diterima muncul dalam tugasan semakan PIC penerima.
+        Kes berdaftar diserahkan oleh PPSK daerah asal kepada PPSK daerah
+        sasaran; nombor rujukan, sejarah, tempoh SLA dan daerah pengeluar
+        invois kekal. Kes yang ditutup menggunakan proses buka semula.
         Lokasi premis dalam snapshot serahan asal kekal sebagai rekod.
       </p>
       <label>
@@ -112,6 +125,14 @@ export function SyntheticCaseTransfers({
             );
           }}
         >
+          <label>
+            <input
+              type="checkbox"
+              checked={registered}
+              onChange={(event) => setRegistered(event.target.checked)}
+            />{" "}
+            Kes berdaftar (penerima ialah PPSK daerah sasaran)
+          </label>
           <label>
             ID serahan
             <input name="submission" required />
@@ -183,6 +204,7 @@ export function SyntheticCaseTransfers({
                 <h4>
                   {row.source_district} → {row.target_district} · Versi{" "}
                   {row.version}
+                  {row.phase === "REGISTERED" && " · Kes berdaftar"}
                 </h4>
                 <p>
                   <code>{row.submission_id}</code> · {labels[row.status]}
@@ -194,7 +216,8 @@ export function SyntheticCaseTransfers({
                 <p>{row.reason}</p>
                 {row.decision_reason && <p>Keputusan {row.decision_reason}</p>}
                 {row.status === "PENDING" &&
-                  ((role === "PIC_KAWASAN" &&
+                  ((role ===
+                    (row.phase === "REGISTERED" ? "PPSK" : "PIC_KAWASAN") &&
                     row.target_officer_id === userId &&
                     row.target_district === area) ||
                     (role === "PPSK" && row.source_district === area)) && (
@@ -227,7 +250,8 @@ export function SyntheticCaseTransfers({
                           required
                         />
                       </label>
-                      {role === "PIC_KAWASAN" ? (
+                      {row.target_officer_id === userId &&
+                      row.target_district === area ? (
                         <>
                           <button value="ACCEPT" disabled={pending || row.stale}>
                             Terima serah tugas

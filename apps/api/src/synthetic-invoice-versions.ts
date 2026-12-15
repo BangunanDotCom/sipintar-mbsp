@@ -202,6 +202,8 @@ export async function recordInvoiceVersion(
     amountSen: number;
     expiresAt: Date | null;
     issuedBy: string | null;
+    /** K10: the district that issued the invoice; kept across transfers. */
+    issuingDistrict: string;
   },
 ) {
   await current(tx, data.submissionId);

@@ -9,6 +9,8 @@ import { loadSyntheticReview } from "./synthetic-portal-review.js";
 import { lockTrainingCaseDraft, trainingCaseTransfersEnabled } from "./synthetic-review-routing.js";
 import { requireSyntheticSnapshotAuthority } from "./synthetic-submissions.js";
 import { queueCaseTransferNotice } from "./training-case-transfer-reminders.js";
+import { replayCompletion } from "./synthetic-completion-journal.js";
+import { syntheticPaymentStanding } from "./synthetic-financial-adjustments.js";
 
 const district = z.enum(["SPU", "SPT", "SPS"]);
 const reason = z.string().trim().min(5).max(400);
@@ -26,8 +28,10 @@ const decide = z.strictObject({
   action: z.enum(["ACCEPT", "REJECT", "CANCEL"]),
   reason,
 });
+type Phase = "PRE_REGISTRATION" | "REGISTERED";
 type Transfer = {
   id: string;
+  phase: Phase;
   submission_id: string;
   version: number;
   source_district: string;
@@ -42,7 +46,7 @@ type Transfer = {
   decision_reason: string | null;
 };
 type Tx = Prisma.TransactionClient;
-const columns = Prisma.sql`id,submission_id,version,source_district,target_district,source_officer_id,
+const columns = Prisma.sql`id,phase,submission_id,version,source_district,target_district,source_officer_id,
   target_officer_id,requested_by,status,requested_at,resolved_at,reason,decision_reason`;
 
 export { trainingCaseTransfersEnabled } from "./synthetic-review-routing.js";
@@ -72,16 +76,70 @@ async function lockTrainingCase(tx: Tx, id: string, requireCurrent = true) {
   return row;
 }
 
+/** K10: registered cases may move between districts only where enabled. */
+export function registeredTransfersEnabled() {
+  return trainingCaseTransfersEnabled() &&
+    process.env.STAYLINK_SYNTHETIC_REGISTERED_TRANSFERS === "true";
+}
+
+/**
+ * Returns the transfer phase of a case. K10: a registered case keeps its
+ * reference number, journal and SLA clocks (nothing is reset or rewritten);
+ * it may not move while closed (reopen instead), while a technical referral
+ * awaits comments, while a decision is unsigned or returned, or while a
+ * financial adjustment or waiver is pending.
+ */
 async function requireMovableCase(
   tx: Tx,
   row: Awaited<ReturnType<typeof lockTrainingCase>>,
-) {
+): Promise<Phase> {
   await requireSyntheticSnapshotAuthority(tx, row);
   const review = await loadSyntheticReview(tx, row);
-  if (review.state.status === "REGISTERED")
+  if (review.state.status !== "REGISTERED") return "PRE_REGISTRATION";
+  if (!registeredTransfersEnabled())
     fail(409, "Serahan berdaftar kekal di bawah proses rasmi latihan.");
-  return review;
+  const scopes = review.snapshot.units.flatMap((unit) =>
+    unit.floorIds.map((floorId) => ({ unitId: unit.id, floorId })));
+  const { state } = await replayCompletion(tx, row.id, scopes);
+  if (state.closed)
+    fail(409, "Kes telah ditutup. Gunakan proses buka semula, bukan serah tugas.");
+  const referral = state.referral;
+  if (referral && referral.departments.some((department) => !referral.comments[department]))
+    fail(409, "Rujukan teknikal masih menunggu ulasan jabatan.");
+  if ((state.decisions.length > 0 && !state.decisionSigned) || state.decisionReturn)
+    fail(409, "Keputusan belum ditandatangani atau dipulangkan untuk pembetulan.");
+  if ((await syntheticPaymentStanding(tx, row.id)).pending)
+    fail(409, "Pelarasan atau pengecualian kewangan masih menunggu keputusan.");
+  return "REGISTERED";
 }
+
+// K10: the destination of a registered case is a PPSK appointed only in the
+// target district, with a verified MFA factor, at database time.
+async function availablePpsk(tx: Tx, id: string, area: string) {
+  const [value] = await tx.$queryRaw<{ eligible: boolean }[]>`
+    WITH now AS MATERIALIZED (SELECT clock_timestamp() AT TIME ZONE 'UTC' AS instant)
+    SELECT EXISTS (SELECT 1 FROM users u
+      JOIN user_role_assignments a ON a."userId"=u.id
+      JOIN permissions p ON p."roleId"=a."roleId" AND p.action='areas.read'
+      JOIN mfa_factors f ON f."userId"=u.id AND f.verified
+      CROSS JOIN now
+      WHERE u.id=${id} AND u.kind='OFFICER' AND u.status='ACTIVE' AND u."emailVerified"
+        AND lower(u.email) LIKE '%@example.test'
+        AND a."roleId"='PPSK' AND a."districtId"=${area}
+        AND a.status='ACTIVE' AND a."startsAt"<=now.instant
+        AND (a."endsAt" IS NULL OR a."endsAt">now.instant)
+        AND NOT EXISTS (SELECT 1 FROM user_role_assignments other
+          WHERE other."userId"=u.id AND other."roleId"='PPSK'
+            AND other."districtId" IS DISTINCT FROM a."districtId"
+            AND other.status='ACTIVE' AND other."startsAt"<=now.instant
+            AND (other."endsAt" IS NULL OR other."endsAt">now.instant))
+    ) AS eligible`;
+  if (!value?.eligible)
+    fail(409, "PPSK penerima tiada pelantikan aktif dan MFA dalam daerah sasaran.");
+}
+
+const recipientFor = (phase: Phase) =>
+  phase === "REGISTERED" ? availablePpsk : availablePic;
 
 async function availablePic(tx: Tx, id: string, area: string) {
   const [value] = await tx.$queryRaw<{ eligible: boolean }[]>`
@@ -132,8 +190,8 @@ export async function syntheticCaseTransferRoutes(portal: FastifyInstance) {
         ) AS current_owner,
         status='PENDING' AND (
           EXISTS (SELECT 1 FROM synthetic_submissions child WHERE child."previousId"=t.submission_id)
-          OR EXISTS (SELECT 1 FROM audit_logs event WHERE event.target=t.submission_id
-            AND event.action='SYNTHETIC_PORTAL_REGISTERED' AND event.outcome='SUCCESS')
+          OR (t.phase='PRE_REGISTRATION' AND EXISTS (SELECT 1 FROM audit_logs event WHERE event.target=t.submission_id
+            AND event.action='SYNTHETIC_PORTAL_REGISTERED' AND event.outcome='SUCCESS'))
         ) AS stale
         FROM synthetic_case_transfers t
         WHERE ${filter} ORDER BY requested_at DESC,id DESC LIMIT 50`;
@@ -155,9 +213,15 @@ export async function syntheticCaseTransferRoutes(portal: FastifyInstance) {
     const operator = await trainingOfficer(req);
     if (operator.activeRole !== "PPSK")
       fail(403, "Senarai penerima memerlukan PPSK.");
-    const { source, target } = z
-      .strictObject({ source: district, target: district })
+    const { source, target, role: recipientRole } = z
+      .strictObject({
+        source: district,
+        target: district,
+        role: z.enum(["PIC_KAWASAN", "PPSK"]).default("PIC_KAWASAN"),
+      })
       .parse(req.query);
+    if (recipientRole === "PPSK" && !registeredTransfersEnabled())
+      fail(404, "Serah tugas latihan tidak tersedia.");
     return db.$transaction((tx) =>
       withStaffAuthority(
         tx,
@@ -172,9 +236,10 @@ export async function syntheticCaseTransferRoutes(portal: FastifyInstance) {
               emailVerified: true,
               id: { not: operator.userId },
               email: { endsWith: "@example.test", mode: "insensitive" },
+              ...(recipientRole === "PPSK" && { factors: { some: { verified: true } } }),
               roles: {
                 some: {
-                  roleId: "PIC_KAWASAN",
+                  roleId: recipientRole,
                   districtId: target,
                   status: "ACTIVE",
                   startsAt: { lte: now },
@@ -182,7 +247,7 @@ export async function syntheticCaseTransferRoutes(portal: FastifyInstance) {
                   role: { permissions: { some: { action: "areas.read" } } },
                 },
                 none: {
-                  roleId: "PIC_KAWASAN",
+                  roleId: recipientRole,
                   status: "ACTIVE",
                   startsAt: { lte: now },
                   AND: [
@@ -237,13 +302,14 @@ export async function syntheticCaseTransferRoutes(portal: FastifyInstance) {
               (accepted?.target_district ?? stored.data.districtId)
           )
             fail(404, "Serahan latihan tidak tersedia.");
-          await requireMovableCase(tx, row);
+          const phase = await requireMovableCase(tx, row);
           if (
             (previous?.version ?? 0) !== input.expectedVersion ||
             previous?.status === "PENDING"
           )
             fail(409, "Versi serah tugas sudah berubah atau masih menunggu.");
-          const priorOwner =
+          // A registered case is handed over by the PPSK who holds it now.
+          const priorOwner = phase === "REGISTERED" ? operator.userId :
             accepted?.target_officer_id ??
             (process.env.STAYLINK_SYNTHETIC_DISTRICT === input.sourceDistrict &&
             z.uuid().safeParse(process.env.STAYLINK_SYNTHETIC_PIC_ID).success
@@ -251,14 +317,16 @@ export async function syntheticCaseTransferRoutes(portal: FastifyInstance) {
               : null);
           if (priorOwner === input.targetOfficerId)
             fail(409, "Pegawai ini sudah mempunyai tugasan.");
+          if (input.sourceDistrict === input.targetDistrict)
+            fail(409, "Daerah sasaran mesti berbeza.");
           await tx.$queryRaw`SELECT id FROM user_role_assignments WHERE "userId"=${input.targetOfficerId}
-        AND "roleId"='PIC_KAWASAN' ORDER BY id FOR SHARE`;
-          await availablePic(tx, input.targetOfficerId, input.targetDistrict);
+        AND "roleId"=${phase === "REGISTERED" ? "PPSK" : "PIC_KAWASAN"} ORDER BY id FOR SHARE`;
+          await recipientFor(phase)(tx, input.targetOfficerId, input.targetDistrict);
           const [created] = await tx.$queryRaw<Transfer[]>`
         INSERT INTO synthetic_case_transfers
-          (id,submission_id,version,source_district,target_district,source_officer_id,
+          (id,phase,submission_id,version,source_district,target_district,source_officer_id,
             target_officer_id,requested_by,reason)
-        VALUES (${randomUUID()},${row.id},${input.expectedVersion + 1},${input.sourceDistrict},
+        VALUES (${randomUUID()},${phase},${row.id},${input.expectedVersion + 1},${input.sourceDistrict},
             ${input.targetDistrict},${priorOwner},${input.targetOfficerId},${operator.userId},${input.reason})
         RETURNING ${columns}`;
           await tx.auditLog.create({
@@ -267,7 +335,7 @@ export async function syntheticCaseTransferRoutes(portal: FastifyInstance) {
               activeRole: operator.activeRole,
               action: "SYNTHETIC_CASE_TRANSFER_OFFERED",
               target: created.id,
-              metadata: { submissionId: row.id, version: created.version },
+              metadata: { submissionId: row.id, version: created.version, phase },
             },
           });
           await queueCaseTransferNotice(tx, {
@@ -276,7 +344,7 @@ export async function syntheticCaseTransferRoutes(portal: FastifyInstance) {
             recipientId: input.targetOfficerId,
             event: "OFFERED",
           });
-          await availablePic(tx, input.targetOfficerId, input.targetDistrict);
+          await recipientFor(phase)(tx, input.targetOfficerId, input.targetDistrict);
           return created;
         },
         {
@@ -301,7 +369,8 @@ export async function syntheticCaseTransferRoutes(portal: FastifyInstance) {
         !reference ||
         (cancel
           ? operator.activeRole !== "PPSK"
-          : operator.activeRole !== "PIC_KAWASAN" ||
+          : operator.activeRole !==
+              (reference.phase === "REGISTERED" ? "PPSK" : "PIC_KAWASAN") ||
             reference.target_officer_id !== operator.userId ||
             reference.requested_by === operator.userId)
       )
@@ -337,8 +406,10 @@ export async function syntheticCaseTransferRoutes(portal: FastifyInstance) {
             )
               fail(409, "Versi serah tugas sudah berubah.");
             if (input.action === "ACCEPT") {
-              await requireMovableCase(tx, row);
-              await availablePic(tx, operator.userId, current.target_district);
+              // The case must still be in the phase the offer was made for.
+              if ((await requireMovableCase(tx, row)) !== current.phase)
+                fail(409, "Fasa serahan sudah berubah. Buat permintaan baharu.");
+              await recipientFor(current.phase)(tx, operator.userId, current.target_district);
             }
             const status = input.action === "ACCEPT" ? "ACCEPTED" : "REJECTED";
             const [result] = await tx.$queryRaw<
@@ -357,6 +428,7 @@ export async function syntheticCaseTransferRoutes(portal: FastifyInstance) {
                   submissionId: row.id,
                   version: current.version,
                   action: input.action,
+                  phase: current.phase,
                 },
               },
             });
@@ -368,7 +440,7 @@ export async function syntheticCaseTransferRoutes(portal: FastifyInstance) {
                 event: "ACCEPTED",
               });
             if (status === "ACCEPTED")
-              await availablePic(tx, operator.userId, current.target_district);
+              await recipientFor(current.phase)(tx, operator.userId, current.target_district);
             return result;
           },
           { scope },

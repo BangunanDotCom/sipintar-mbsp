@@ -438,6 +438,7 @@ export async function syntheticBillingRoutes(
             amountSen: output.invoice.amountSen,
             expiresAt: new Date(output.invoice.expiresAt),
             issuedBy: officer.operator.userId,
+            issuingDistrict: officer.district,
           });
           await tx.auditLog.create({
             data: {

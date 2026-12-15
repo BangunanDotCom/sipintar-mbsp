@@ -268,6 +268,7 @@ function registerCompletion(api: FastifyInstance, config: Config) {
           await recordInvoiceVersion(tx, {
             submissionId: id, invoiceId: invoice.id, stage: 2,
             amountSen: invoice.amountSen, expiresAt: null, issuedBy: actor.userId,
+            issuingDistrict: district,
           });
         await recordSyntheticFinancialEntry(tx, {
           submissionId:id, invoiceId:invoice.id, stage:2,

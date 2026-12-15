@@ -506,6 +506,7 @@ model SyntheticInvoiceVersion {
   voidedAt DateTime?
   voidedBy String?
   voidReason String?
+  issuingDistrict String?
   createdAt DateTime @default(now())
   @@unique([submissionId, stage, version], map: "synthetic_invoice_versions_version_key")
   @@map("synthetic_invoice_versions")

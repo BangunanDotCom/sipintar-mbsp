@@ -46,7 +46,7 @@ it.runIf(Boolean(kitFile))(
     for (const key of flags) process.env[key]="true";
     const app = await buildApp();
     try {
-      expect(kit.accounts).toHaveLength(13);
+      expect(kit.accounts).toHaveLength(14);
       let sequence = 0;
       const signIn = async (label: string) => {
         const account = kit.accounts.find((item) => item.label === label)!;
@@ -1572,6 +1572,152 @@ it.runIf(Boolean(kitFile))(
         expect((await db.$transaction((tx)=>reconcileInvoiceVersions(tx,legacy,true))).voided).toBe(1);
         await db.syntheticInvoiceVersion.create({data:{invoiceId:randomUUID(),submissionId:legacy,stage:2,version:1,amountSen:amount,issuedAt:new Date(),source:"LIVE"}});
         expect((await db.$transaction((tx)=>reconcileInvoiceVersions(tx,legacy,false))).conflicts).toEqual([{stage:2,version:1,reason:"NO_SOURCE"}]);
+      }
+
+      {
+        // K10: transfer of a registered case. The source PPSK requests; a
+        // different PPSK appointed in the destination district (with MFA)
+        // accepts. The reference number, journal and SLA clocks are kept; the
+        // invoice keeps its issuing district; blocked states are refused.
+        const accountOf = (l: string) => kit.accounts.find((a) => a.label === l)!.id;
+        const ppskSpt = await signIn("ppsk-spt");
+        const original = await db.syntheticSubmission.findUniqueOrThrow({where:{id}});
+        const completionEvents = await db.auditLog.findMany({where:{target:id,action:"SYNTHETIC_PORTAL_COMPLETION"},
+          select:{action:true,actorId:true,activeRole:true,metadata:true,createdAt:true},orderBy:{createdAt:"asc"}});
+        const intake = await db.auditLog.findMany({where:{target:id,action:{in:["SYNTHETIC_PORTAL_COMPLETE","SYNTHETIC_PORTAL_REGISTERED"]}},
+          select:{action:true,actorId:true,activeRole:true,metadata:true,createdAt:true},orderBy:{createdAt:"asc"}});
+        const versionOf = (action: string) => (completionEvents.find(({metadata})=>
+          (metadata as {command:{action:string}}).command.action===action)!.metadata as {version:number}).version;
+        // Each fixture case has its own draft: transfers follow the draft lineage.
+        const fixture = async (upTo: number) => {
+          const draftRow = await db.applicationDraft.create({data:{initiatedByUserId:accountOf("pemohon"),capacity:"INDIVIDUAL",
+            officialApplicantUserId:accountOf("pemohon"),initiatorSnapshot:{},applicantSnapshot:{}}});
+          const caseId = randomUUID();
+          await db.syntheticSubmission.create({data:{...original,id:caseId,key:caseId,previousId:null,draftId:draftRow.id,
+            snapshot:original.snapshot as Prisma.InputJsonValue}});
+          await db.auditLog.createMany({data:[...intake,...completionEvents.filter(({metadata})=>
+            (metadata as {version:number}).version<=upTo)].map((event)=>({...event,target:caseId,
+            metadata:event.metadata===null ? undefined : event.metadata as Prisma.InputJsonValue}))});
+          return caseId;
+        };
+        const offer = (caseId: string, headers: typeof owner, targetOfficerId = accountOf("ppsk-spt"), expectedVersion = 0) =>
+          app.inject({method:"POST",url:root+"/case-transfers",headers,payload:{submissionId:caseId,expectedVersion,
+            sourceDistrict:"SPU",targetDistrict:"SPT",targetOfficerId,reason:"Serah tugas kes berdaftar latihan"}});
+        const moving = await fixture(0);
+        // Stage-1 invoice issued and settled in SPU before the transfer.
+        const invoiceId = randomUUID();
+        await db.syntheticInvoiceVersion.create({data:{invoiceId,submissionId:moving,stage:1,version:1,amountSen:5000,
+          issuedAt:new Date(),source:"LIVE",issuingDistrict:"SPU",issuedBy:accountOf("ppsk")}});
+        await db.syntheticFinancialEntry.createMany({data:[
+          {submissionId:moving,invoiceId,stage:1,event:"INVOICE",amountSen:5000},
+          {submissionId:moving,invoiceId,stage:1,event:"RECEIPT",amountSen:5000}]});
+        const flag = process.env.STAYLINK_SYNTHETIC_REGISTERED_TRANSFERS;
+        process.env.STAYLINK_SYNTHETIC_CASE_TRANSFERS = "true";
+        delete process.env.STAYLINK_SYNTHETIC_REGISTERED_TRANSFERS;
+        try {
+          const disabled = await offer(moving, ppsk);
+          expect(disabled.statusCode).toBe(409);
+          expect(disabled.body).toContain("berdaftar kekal");
+          process.env.STAYLINK_SYNTHETIC_REGISTERED_TRANSFERS = "true";
+          const recipients = await app.inject({url:root+"/case-transfers/officers?source=SPU&target=SPT&role=PPSK",headers:ppsk});
+          expect(recipients.json().map(({id}:{id:string})=>id)).toEqual([accountOf("ppsk-spt")]);
+          // Blocked states: closed, technical referral awaiting comments,
+          // unsigned decision, pending financial adjustment.
+          const blocked = async (caseId: string, text: string) => {
+            const response = await offer(caseId, ppsk);
+            expect(response.statusCode, response.body).toBe(409);
+            expect(response.body).toContain(text);
+          };
+          await blocked(await fixture(Number.MAX_SAFE_INTEGER), "Gunakan proses buka semula");
+          await blocked(await fixture(versionOf("REFER")), "Rujukan teknikal");
+          await blocked(await fixture(versionOf("DECIDE")), "Keputusan belum");
+          const receipt = await db.syntheticFinancialEntry.findFirstOrThrow({where:{submissionId:moving,event:"RECEIPT"}});
+          const requestId = randomUUID();
+          const adjustment = (step: 1 | 2 | 3, actor: string, event: string) => db.syntheticFinancialAdjustment.create({data:{
+            receiptId:receipt.id,submissionId:moving,requestId,step,actorId:accountOf(actor),kind:"REFUND",event,amountSen:1000,reason:"Bayaran balik latihan"}});
+          await adjustment(1,"pemohon","REQUESTED");
+          await blocked(moving, "Pelarasan atau pengecualian");
+          await adjustment(2,"kewangan","REVIEWED");
+          await adjustment(3,"ppsk","REJECTED");
+          // Recipient rules: a PIC, the requester, or a PPSK without verified MFA is refused.
+          expect((await offer(moving, ppsk, accountOf("pic-spt"))).statusCode).toBe(409);
+          expect((await offer(moving, ppsk, accountOf("ppsk"))).statusCode).toBe(403);
+          await db.mfaFactor.update({where:{userId:accountOf("ppsk-spt")},data:{verified:false}});
+          try { expect((await offer(moving, ppsk)).statusCode).toBe(409); }
+          finally { await db.mfaFactor.update({where:{userId:accountOf("ppsk-spt")},data:{verified:true}}); }
+          expect((await offer(moving, ppskSpt)).statusCode).toBe(403); // not appointed in the holding district
+          const offered = await offer(moving, ppsk);
+          expect(offered.statusCode, offered.body).toBe(200);
+          expect(offered.json()).toMatchObject({phase:"REGISTERED",status:"PENDING",source_officer_id:accountOf("ppsk"),
+            target_officer_id:accountOf("ppsk-spt"),requested_by:accountOf("ppsk")});
+          const transferId = offered.json().id;
+          const decision = root + "/case-transfers/" + transferId + "/decision";
+          const accept = (headers: typeof owner) => app.inject({method:"POST",url:decision,headers,
+            payload:{version:1,action:"ACCEPT",reason:"Diterima oleh PPSK daerah sasaran"}});
+          expect((await accept(spt)).statusCode).toBe(404);   // destination PIC cannot accept
+          expect((await accept(ppsk)).statusCode).toBe(404);  // requester cannot accept
+          // Authority revoked mid-transaction: the acceptance rolls back.
+          const assignment = await db.userRoleAssignment.findFirstOrThrow({where:{userId:accountOf("ppsk-spt"),roleId:"PPSK",districtId:"SPT"}});
+          expect(assignment.id).toMatch(/^[0-9a-f-]{36}$/);
+          await db.$executeRawUnsafe(`CREATE FUNCTION team4_k10_revoke() RETURNS trigger LANGUAGE plpgsql AS $fn$
+            BEGIN IF NEW.action = 'SYNTHETIC_CASE_TRANSFER_ACCEPTED' THEN
+              UPDATE user_role_assignments SET "endsAt" = now() - interval '1 second' WHERE id = '${assignment.id}';
+            END IF; RETURN NEW; END $fn$`);
+          try {
+            await db.$executeRaw`CREATE TRIGGER team4_k10_revoke AFTER INSERT ON audit_logs FOR EACH ROW EXECUTE FUNCTION team4_k10_revoke()`;
+            // The database-time recheck after the write refuses and rolls back.
+            const revoked = await accept(ppskSpt);
+            expect(revoked.statusCode).toBe(409);
+            expect(revoked.body).toContain("PPSK penerima tiada pelantikan");
+          } finally {
+            await db.$executeRaw`DROP TRIGGER IF EXISTS team4_k10_revoke ON audit_logs`;
+            await db.$executeRaw`DROP FUNCTION IF EXISTS team4_k10_revoke()`;
+          }
+          expect(await db.$queryRaw`SELECT status FROM synthetic_case_transfers WHERE id=${transferId}`).toEqual([{status:"PENDING"}]);
+          expect((await db.userRoleAssignment.findUniqueOrThrow({where:{id:assignment.id}})).endsAt).toBeNull();
+          const before = await db.$transaction(async (tx)=>({
+            reference: (await tx.auditLog.findFirstOrThrow({where:{target:moving,action:"SYNTHETIC_PORTAL_REGISTERED"}})).metadata,
+            journal: await tx.auditLog.count({where:{target:moving,action:"SYNTHETIC_PORTAL_COMPLETION"}}),
+          }));
+          const accepted = await accept(ppskSpt);
+          expect(accepted.statusCode, accepted.body).toBe(200);
+          expect(accepted.json()).toMatchObject({status:"ACCEPTED",phase:"REGISTERED"});
+          expect(await db.$transaction((tx)=>caseDistrict(tx,moving))).toBe("SPT");
+          expect(await db.$transaction((tx)=>caseDistrict(tx,id))).toBe("SPU");
+          // Reference, journal (and so the SLA clocks it carries) are unchanged.
+          expect((await db.auditLog.findFirstOrThrow({where:{target:moving,action:"SYNTHETIC_PORTAL_REGISTERED"}})).metadata).toEqual(before.reference);
+          expect(await db.auditLog.count({where:{target:moving,action:"SYNTHETIC_PORTAL_COMPLETION"}})).toBe(before.journal);
+          // The invoice keeps its issuing district.
+          expect((await db.syntheticInvoiceVersion.findUniqueOrThrow({where:{invoiceId}})).issuingDistrict).toBe("SPU");
+          await expect(db.$executeRaw`UPDATE synthetic_case_transfers SET phase='PRE_REGISTRATION' WHERE id=${transferId}`).rejects.toThrow();
+          const inbox = await app.inject({url:root+"/case-transfers?area=SPT",headers:ppskSpt});
+          expect(inbox.json().rows.find(({id:row}:{id:string})=>row===transferId)).toMatchObject({phase:"REGISTERED",current_owner:true});
+          // Downstream: the SPU sandbox loses the case; the SPT sandbox serves it.
+          const movingCompletion = root + "/completion/" + moving;
+          expect((await app.inject({url:movingCompletion,headers:ppsk})).statusCode).toBe(404);
+          expect((await app.inject({url:root+"/reviews/"+moving+"/billing",headers:ppsk})).statusCode).toBe(404);
+          const previousDistrict = process.env.STAYLINK_SYNTHETIC_DISTRICT;
+          process.env.STAYLINK_SYNTHETIC_DISTRICT = "SPT";
+          const target = await buildApp();
+          try {
+            expect((await target.inject({url:movingCompletion,headers:ppskSpt})).statusCode).toBe(200);
+            expect((await target.inject({url:movingCompletion,headers:spt})).statusCode).toBe(200);
+            const bill = await target.inject({url:root+"/reviews/"+moving+"/billing",headers:ppskSpt});
+            expect(bill.statusCode, bill.body).toBe(200);
+            expect((await target.inject({url:movingCompletion,headers:ppsk})).statusCode).toBe(404);
+            // A second registered transfer needs the current holder (SPT PPSK).
+            const back = await target.inject({method:"POST",url:root+"/case-transfers",headers:ppsk,payload:{submissionId:moving,
+              expectedVersion:1,sourceDistrict:"SPT",targetDistrict:"SPU",targetOfficerId:accountOf("ppsk-spt"),reason:"Cubaan tanpa kuasa"}});
+            expect(back.statusCode).toBe(403);
+          } finally {
+            await target.close();
+            if (previousDistrict === undefined) delete process.env.STAYLINK_SYNTHETIC_DISTRICT;
+            else process.env.STAYLINK_SYNTHETIC_DISTRICT = previousDistrict;
+          }
+        } finally {
+          if (flag === undefined) delete process.env.STAYLINK_SYNTHETIC_REGISTERED_TRANSFERS;
+          else process.env.STAYLINK_SYNTHETIC_REGISTERED_TRANSFERS = flag;
+        }
       }
     } finally {
       await app.close();
