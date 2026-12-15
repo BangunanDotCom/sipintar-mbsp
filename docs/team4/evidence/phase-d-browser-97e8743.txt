@@ -1,0 +1,47 @@
+# Phase D browser evidence — 2026-12-15, local container (not GitHub CI)
+# PR #90 head 97e8743 (d-*), RC head 3f549fc (rc-*). TLS stand-in = tls-standin.mjs (not Nginx); SMTP stand-in = fake-mailpit.mjs (not Mailpit).
+# d-kit3 = all specs in kit mode (outside CI scope; 429 from auth limiter); d-kit2 = CI scope (synthetic-portal.spec.ts).
+== d-browser
+SERVERS_READY
+  6 skipped
+  27 passed (3.5m)
+== d-https-demo
+READINESS_OK
+PREFLIGHT_OK
+HTTPS_READY
+  2 passed (1.2m)
+  2 passed (10.0s)
+  1 passed (2.8s)
+== d-https-personal
+READINESS_OK
+PREFLIGHT_OK
+STAGE_OK
+HTTPS_READY
+  1 passed (7.4s)
+== d-https-completion4
+READINESS_OK
+PREFLIGHT_OK
+      Tests  1 passed (1)
+HTTPS_READY
+  2 passed (16.1s)
+== d-kit2
+PREFLIGHT_OK
+SERVERS_READY
+  1 passed (13.2s)
+== d-kit3
+PREFLIGHT_OK
+SERVERS_READY
+  ✘  29 tests/e2e/synthetic-portal.spec.ts:12:1 › synthetic portal joins applicant, PIC, supervisor and invoicing (31ms)
+  1 failed
+  6 skipped
+  26 passed (2.4m)
+== rc-https-completion
+READINESS_OK
+PREFLIGHT_OK
+      Tests  1 passed (1)
+HTTPS_READY
+  2 passed (14.9s)
+== rc-browser
+SERVERS_READY
+  6 skipped
+  27 passed (3.6m)

@@ -66,3 +66,10 @@ Plan after the integration branch lands (Phase C step 5):
 ## 5. Browser and e-mail evidence
 
 See `local-rehearsal/README.md`. All six CI browser suites ran locally and passed. HTTPS runs used a **TLS stand-in** instead of the Nginx container, and e-mail steps used an **SMTP stand-in** instead of Mailpit. Neither is CI evidence. Real Mailpit delivery and the real Nginx config remain proven only by the CI jobs.
+
+## 6. Master Development Directive update (2026-12-15)
+
+- Accounts: 14 (`ppsk-spt` added for K10). Demo script extended for K10–K14: [`DEMO-PACKAGE.md`](DEMO-PACKAGE.md); Bahasa Melayu guide: [`PANDUAN-DEMO-TEAM4.md`](PANDUAN-DEMO-TEAM4.md).
+- The §4 gap (single-district host) now has a two-instance rehearsal design (`DEMO-PACKAGE.md` §4), executed automatically by the journey test; not yet rehearsed manually.
+- Browser suites executed at `97e8743` with TLS/SMTP stand-ins: `evidence/phase-d-browser-97e8743.txt`.
+- Consolidated status: [`MASTER-DIRECTIVE-STATUS.md`](MASTER-DIRECTIVE-STATUS.md); governance: [`K17-GOVERNANCE-ASSESSMENT.md`](K17-GOVERNANCE-ASSESSMENT.md).
