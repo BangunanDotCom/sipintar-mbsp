@@ -9,10 +9,10 @@ branch.
 (`3095579`) and `integration/oracle-business-modules-pr87` (`cac5a26`). The
 common ancestor with PR #90 is `72b04f6`.
 
-**Status:** *partially integrated.*
+**Status:** *application code integrated on PostgreSQL; Oracle runtime verification PENDING.*
 
 - **Stage 1 — migration lines and duplicate database functions:** integrated and locally tested on PostgreSQL.
-- **Stage 2 — module-by-module code merge:** blocked. The exact blocker and the procedure to resume are recorded below.
+- **Stage 2 — module-by-module code merge:** integrated. Conflicting synthetic modules are isolated for the Oracle lab, and Oracle runtime verification is PENDING (section 2).
 
 Nothing here is independently verified or operationally accepted.
 
@@ -59,76 +59,90 @@ Nothing here is independently verified or operationally accepted.
 - The unified SQL function, if called, writes `TRAINING_STAFF_APPOINTMENT`.
 - PR #90 code does not call `staylink_outbox_notify`, so nothing changes today.
 
-## 2. Stage 2: module-by-module code integration (blocked)
+## 2. Stage 2: module-by-module code integration (application code integrated; Oracle runtime PENDING)
 
-**Why it is blocked.**
+The Oracle line (`63d5498`) application code is now on this branch (commits
+`4291896`, `e7343d1`, `a1c5a55`). It was not merged blindly:
 
-- The Oracle line rebuilt the API as a provider/repository architecture:
-  - `database-provider.ts`, `*-repository.ts`;
-  - `apps/api/src/oracle/*` (6,190 lines);
-  - routes that return early into `repository.*`;
-  - provider-neutral handles such as `FinancialJournal` and `tx.auditHistory()`.
-- PR #87's business modules were hand-ported into that structure across about 40 commits, so the two lines share no merge base after `72b04f6`.
-- A trial merge gives **52 conflicted files**.
-  - 24 resolve automatically when each file is 3-way merged against the PR #87-line version closest to Oracle's port (list in section 4).
-  - **28 files / 108 hunks** stay conflicted, and they are semantic rather than textual.
-  - Resolving them means re-expressing about 2,000 lines of PR #87-later and Team 4 logic (K01–K15) against the repository abstractions.
-  - It also means implementing K10–K14 storage and logic in the Oracle provider and Oracle DDL.
-- None of that can be executed here: no Oracle Free or 19c SE2 is reachable. A merge done here would ship unverified Oracle behaviour, which the directive forbids presenting as integrated.
+- Every file was 3-way merged against the per-file base in section 4.
+- All 108 conflicted hunks were resolved by hand in the directive's module order.
+- Where the Oracle port of a synthetic module conflicted with K05–K15 business logic, the module was **isolated**:
+  - the PostgreSQL path keeps the PR #90 (K01–K15) implementation at its original path;
+  - the pure Oracle-line version is kept under `apps/api/src/oracle-lab/`, and only the Oracle lab provider uses it.
 
-| # | Module (directive order) | Status | Conflicting files (hunks) and required work |
-|---|---|---|---|
-| 1 | Contracts and provider interfaces | Blocked | Shared contracts merge cleanly (`synthetic-completion-contract.ts` 0, `synthetic-completion.ts` 2). Provider interfaces are new Oracle-line files: adopt them unchanged, then route PG code through them |
-| 2 | Authentication, MFA, staff authz | Blocked | `routes.ts` (13), `company-invitations.ts` (4), `delegation-routes.ts` (1, verdict timestamp: Oracle `finalizedAt`, stronger, keep), `delegation-evidence.ts` (1), `synthetic-portal-session.ts` (2); `services.ts` deleted by Oracle (logic moved to `admin-repository.ts`, `oracle/admin.ts`) |
-| 3 | Submission and documents | Blocked | `synthetic-portal.ts` (3), `application-drafts.ts` (2); `synthetic-submissions.ts`, `premise*.ts` auto-merge |
-| 4 | Technical review and SLA | Blocked, **policy conflict** | `synthetic-portal-review.ts` (7), `synthetic-technical-consolidation.ts` (1). Oracle `63d5498` keeps a rolling 7×24h SLA; Team 4 K07 uses 23:59 MYT on day 7 (owner-approved). Keep K07 |
-| 5 | Decisions (SK/SKB/Tangguh) | Blocked | `synthetic-portal-completion.ts` (19), `synthetic-completion-journal.ts` (5). Team 4 K01–K04 and K13 rules live here |
-| 6 | Transfers | Oracle parity gap | Oracle has no case-transfer DDL or provider. PG-only on the candidate (K10 included) |
-| 7 | BKT attachments | Oracle parity gap | Oracle has no BKT attachment DDL or provider |
-| 8 | Finance and invoice versions | Blocked | `synthetic-portal-billing.ts` (9), `synthetic-financial-adjustments.ts` (5), `synthetic-financial-journal.ts` (1, `FinancialJournal` abstraction), `synthetic-financial-reconciliation.ts` (1). K11 invoice versions and K14 waivers have no Oracle DDL yet |
-| 9 | Records and reopening | Blocked | `synthetic-record-overlay.ts` (1, `tx.auditHistory`). K12/K13 need the Oracle provider |
-| 10 | Outbox, notifications, letters | **Database part integrated (stage 1)**; code blocked | `training-reminders.ts` (12), `scripts/training-reminders.ts` (2). FA-02: keep the combined gate (K15) |
-| 11 | Dashboard, reporting, Personal Demo | Blocked | `synthetic-analytics.ts` (4), `Dashboard.tsx` (2), `SyntheticOfficerPanel.tsx` (3); e2e specs (1 each) |
+Isolated modules (PG = RC, Oracle lab = `oracle-lab/`):
 
-**Resume procedure (Team 1–3 or a later Team 4 pass, with an Oracle lab):**
+- `synthetic-portal`, `synthetic-portal-review`, `synthetic-portal-completion`, `synthetic-portal-billing`
+- `synthetic-completion-journal`, `synthetic-record-overlay`
+- `synthetic-financial-journal`, `synthetic-financial-adjustments`, `synthetic-financial-reconciliation`
+- `synthetic-analytics`, `synthetic-submissions`
+- `training-reminders`, `training-case-reminders`, `training-technical-reminders`, `training-outbox-scope`
+- Oracle-only interfaces: `completion-repository`, `postgres-completion-history`, `synthetic-submit-route`
 
-1. Start from this branch and run `git merge --no-commit origin/fix/fa02-inactive-reminder-final-gate`.
-2. For each conflicted file, run `git merge-file` with ours = `HEAD`, base = the commit listed in section 4, theirs = `MERGE_HEAD`. This leaves the 108 hunks in section 3.
-3. Resolve each hunk in the module order above, keeping the Oracle structure and re-applying the PR #90 behaviour on top.
-4. Add Oracle DDL for K10 (`phase`), K11 (`synthetic_invoice_versions` and receipt guard), K14 (waiver audit events), case transfers and BKT attachments.
-5. Run both adapters' suites. Oracle Free results are lab evidence only, not 19c SE2 acceptance.
+Isolating these modules means the Oracle lab path **does not include K05–K15 behaviour**:
 
-## 3. Remaining hunks per file (after per-file base selection)
+- invoice versions, waivers, finance and records roles;
+- transfers, exceptional reopening;
+- the K07 day-boundary SLA in the lab's review module.
 
-| File | Hunks |
-|---|---|
-| `apps/api/src/synthetic-portal-completion.ts` | 19 |
-| `apps/api/src/routes.ts` | 13 |
-| `apps/api/src/training-reminders.ts` | 12 |
-| `apps/api/src/synthetic-portal-billing.ts` | 9 |
-| `apps/api/src/synthetic-portal-review.ts` | 7 |
-| `apps/api/src/synthetic-financial-adjustments.ts` | 5 |
-| `apps/api/src/synthetic-completion-journal.ts` | 5 |
-| `apps/api/src/synthetic-analytics.ts` | 4 |
-| `apps/api/src/company-invitations.ts` | 4 |
-| `apps/web/src/SyntheticOfficerPanel.tsx` | 3 |
-| `apps/api/src/synthetic-portal.ts` | 3 |
-| `tests/synthetic-completion-api.test.ts` | 2 |
-| `scripts/training-reminders.ts` | 2 |
-| `packages/shared/src/synthetic-completion.ts` | 2 |
-| `apps/web/src/Dashboard.tsx` | 2 |
-| `apps/api/src/synthetic-portal-session.ts` | 2 |
-| `apps/api/src/application-drafts.ts` | 2 |
-| `tests/e2e/synthetic-completion.spec.ts` | 1 |
-| `tests/e2e/portal.spec.ts` | 1 |
-| `scripts/postgres/delegation-lab-grants.sql` | 1 |
-| `prisma/schema.prisma` | 1 |
-| `packages/shared/src/synthetic-technical-consolidation.ts` | 1 |
-| `apps/api/src/synthetic-record-overlay.ts` | 1 |
-| `apps/api/src/synthetic-financial-reconciliation.ts` | 1 |
-| `apps/api/src/synthetic-financial-journal.ts` | 1 |
-| `apps/api/src/delegation-routes.ts` | 1 |
-| `apps/api/src/delegation-evidence.ts` | 1 |
+**Oracle verification status.** Oracle code paths are statically validated only (`tsc --noEmit`, ESLint). **Oracle runtime verification: PENDING.** No Oracle Free or 19c SE2 instance was available. Nothing here is claimed as functional parity.
+
+| # | Module | Files (hunks) | Approach | Static validation | PG tests | Oracle runtime | Remaining blockers |
+|---|---|---|---|---|---|---|---|
+| 1 | Contracts and provider interfaces | `database-provider.ts`, `*-repository.ts` (new); `packages/shared/src/synthetic-completion.ts` (2), `synthetic-technical-consolidation.ts` (1); `prisma/schema.prisma` (1) | Oracle provider/repository architecture adopted. Shared contracts keep the K04 decision fields, F-06 and F-16. **K07 SLA kept**: the Oracle rolling-deadline duplicate was removed and `technicalSla` uses the inclusive day-7 23:59:59.999 MYT deadline. Schema keeps `SyntheticInvoiceVersion`, `BktAttachment` and `BktPaperAttachment` | typecheck, lint pass | pass (unit, API, completion) | PENDING | Oracle DDL has no `synthetic_invoice_versions`, `bkt_attachments` or `bkt_paper_attachments` (`tests/oracle-contract.test.ts` fails on this, see section 3) |
+| 2 | Auth, MFA, staff authority | `routes.ts` (13, Oracle); `services.ts` deleted (logic in `admin-repository.ts`); `staff-mutation-authority.ts`; `company-invitations.ts` (4); `delegation-routes.ts` (1); `delegation-evidence.ts` (1); `synthetic-portal-session.ts` (2) | See the two notes after this table | typecheck, lint pass | pass | PENDING | — |
+| 3 | Application and documents | `application-drafts.ts` (2), `draft-repository.ts`, `premise*.ts` | Oracle repository version; inactivity is in `draft-repository.list` | pass | pass | PENDING | — |
+| 4 | Referrals and SLA | `synthetic-portal-review.ts` (7) | Isolated: PG = RC (K07, review routing, transfers); Oracle lab = `oracle-lab/` | pass | pass | PENDING | Port K07 day-boundary SLA and routing to the Oracle lab module |
+| 5 | Decisions | `synthetic-portal-completion.ts` (19), `synthetic-completion-journal.ts` (5) | Isolated. The Oracle lab restricts completion roles to its four lab assignments; KEWANGAN and REKOD get 404 there | pass | pass (completion journey) | PENDING | K01–K04 and K13 not in the Oracle lab |
+| 6 | Transfers | `synthetic-case-transfers.ts` (RC only) | PG only. The dashboard flag `caseTransfers` is reported only by the PG provider | pass | pass | N/A (no Oracle DDL) | Oracle transfer DDL and provider |
+| 7 | BKT | BKT attachment modules (RC only) | PG only | pass | pass | N/A | Oracle BKT DDL and provider |
+| 8 | Finance | `synthetic-portal-billing.ts` (9), `synthetic-financial-*.ts` (5, 1, 1) | Isolated: PG = RC K05, K11, K14 and finance officer; Oracle lab = `FinancialJournal` variant | pass | pass | PENDING | K11 and K14 Oracle DDL and logic. PR #90 K21/K22 finance changes are merged by the parent pass, not here |
+| 9 | Records | `synthetic-record-overlay.ts` (1) | Isolated: PG = RC K12 and K13; Oracle lab = `auditHistory` variant | pass | pass | PENDING | K12 and K13 in Oracle |
+| 10 | Outbox, notifications, letters | `training-reminders.ts` (12), `scripts/training-reminders.ts` (2), `training-staffing.ts` | Reminders isolated (PG = RC with the K15 combined gate). `scripts/training-reminders.ts` keeps the K15 worker preflight. `training-staffing.ts` is **unified** (see notes) | pass | pass | PENDING | — |
+| 11 | Dashboard and reporting | `synthetic-analytics.ts` (4) isolated; `dashboard-routes.ts` | RC analytics on PG. Dashboard routes come from the Oracle repository version, with the K10/U14 `caseTransfers` flag re-applied | pass | pass | PENDING | — |
+| 12 | Web and demo | `Dashboard.tsx` (2), `SyntheticOfficerPanel.tsx` (3), e2e specs (1 each) | RC UI kept (KEWANGAN and REKOD, K12, K13, transfers); the Oracle hunks were formatting only. The e2e completion spec keeps the RC journey scoping (`3f549fc`) and appends the env-gated Oracle parity-browser, MFA-matrix and UI-flow tests | pass | Playwright not run in this pass | PENDING | Browser suites to be run in the full verification pass |
+
+**Module 2 notes.**
+
+- **`routes.ts`:** every RC endpoint is still present.
+- **Staff authority:** the **K15 `scope` (`globalOnly`/`allowGlobal`) is kept**. The Oracle `district` option is accepted as an alias for `{district, allowGlobal:true}`.
+- **Company invitations:** the RC bound-token logic lives in Oracle's `delegation-company-invitations.ts`.
+- **Delegation:**
+  - delegation uses database time: `principalAtUse` returns `clock_timestamp()`, and the PIC path requires MFA and a global appointment;
+  - the PIC finalisation verdict uses the database `finalizedAt`, which is the stronger control.
+- **Synthetic session:** staff authority comes from the K15 `assertStaffAuthority`; applicant checks use database time.
+
+**Module 10 note.** `training-staffing.ts` is unified: it takes the Oracle version (provider flag, database-time START, gated queueing) and keeps the RC `lockTrainingOutboxAppointment` helper.
+
+**PostgreSQL validation of this candidate (fresh `rcfork` databases; Playwright and HTTPS suites not run):**
+
+- `npm run typecheck`: 0 errors. `npm run lint`: 0 problems. `npm run build`: success.
+- Unit tests (`npx vitest run --exclude tests/api.test.ts`, DB `staylink_issue58_rcfork_unit_test`): **420 passed, 1 failed, 82 skipped** (75 files: 60 passed, 1 failed, 14 skipped).
+  - The failure is `tests/oracle-contract.test.ts`: the Oracle DDL inventory lacks `STL_BKT_ATTACHMENTS`, `STL_BKT_PAPER_ATTACHMENTS` and `STL_SYNTHETIC_INVOICE_VERSIONS`. This is a genuine Oracle parity gap, not a PG regression.
+  - The skipped tests are env-gated Oracle and lab suites.
+- PG API suite (`tests/api.test.ts`, fresh DB `staylink_issue58_rcfork_api_test`):
+  - run 1: 105 passed, 1 failed, 1 skipped. The failure was the Mailpit verification delivery recorded `FAILED`, from the shared local SMTP stand-in.
+  - run 2 on a fresh DB: **106 passed, 1 skipped**.
+- Completion journey (`tests/synthetic-completion-api.test.ts`, DB `staylink_issue62_personal_completionrcfork_test`): kit preflight OK, **1/1 passed**.
+
+## 3. Remaining conflict inventory and blockers
+
+- **Unresolved conflict markers:** none. All 108 hunks in 27 files are resolved, and the `services.ts` deletion is accepted.
+- **Oracle DDL gaps:**
+  - K10 transfers;
+  - K11 `synthetic_invoice_versions` and the receipt guard;
+  - K14 waiver events;
+  - BKT attachments (`bkt_attachments`, `bkt_paper_attachments`).
+
+  `tests/oracle-contract.test.ts` stays red until Oracle DDL `014+` is added. That requires migration approval and an Oracle lab.
+- **Oracle-lab synthetic modules lack K05–K15.** Porting them into the provider-neutral form means re-expressing the following against the `SyntheticReviewTransaction` and `FinancialJournal` interfaces:
+  - `lockFinanceCase`;
+  - K14 waivers read from `auditLog`;
+  - `reviewAssignmentJoin` and transfer routing;
+  - K12/K13 overlay.
+
+  That port should follow the PR #90 K21/K22 merge, and it needs Oracle runtime tests.
+- **Runtime:** Oracle runtime verification is **PENDING** for all modules. Playwright and HTTPS suites were not run in this pass.
 
 ## 4. Per-file 3-way base (PR #87-line commit closest to the Oracle port)
 
