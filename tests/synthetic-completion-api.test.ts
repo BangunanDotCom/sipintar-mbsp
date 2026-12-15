@@ -1056,10 +1056,12 @@ it.runIf(Boolean(kitFile))(
         expect((await app.inject({remoteAddress:"192.0.2.85",url:retentionPath,headers:pic})).statusCode).toBe(404);
         expect((await app.inject({remoteAddress:"192.0.2.85",url:retentionPath,headers:spt})).statusCode).toBe(404);
         expect(await db.auditLog.count({where:{target:"SPU",action:"SYNTHETIC_RETENTION_REVIEW_ACCESSED"}})).toBe(1);
-        const held = await recordsPost(completion+"/records",ppsk,{version:0,action:"PLACE_HOLD",reason:"Semak fail untuk retensi"});
+        // K12: Records owns legal holds; PPSK may no longer place them.
+        expect((await recordsPost(completion+"/records",ppsk,{version:0,action:"PLACE_HOLD",reason:"Semak fail untuk retensi"})).statusCode).toBe(403);
+        const held = await recordsPost(completion+"/records",recordsOfficer,{version:0,action:"PLACE_HOLD",reason:"Semak fail untuk retensi"});
         expect(held.statusCode,held.body).toBe(200);
         expect((await app.inject({remoteAddress:"192.0.2.85",url:retentionPath,headers:ppsk})).json().items).toEqual([]);
-        const released = await recordsPost(completion+"/records",ppsk,{version:1,action:"RELEASE_HOLD",reason:"Selesai semakan fail"});
+        const released = await recordsPost(completion+"/records",recordsOfficer,{version:1,action:"RELEASE_HOLD",reason:"Selesai semakan fail"});
         expect(released.statusCode,released.body).toBe(200);
         expect((await app.inject({remoteAddress:"192.0.2.85",url:retentionPath,headers:ppsk})).json().items).toHaveLength(1);
       } finally {
@@ -1070,7 +1072,7 @@ it.runIf(Boolean(kitFile))(
 
       const records=completion+"/records";
       expect((await recordsPost(records, spt, {version:0,action:"PLACE_HOLD",reason:"Semak fail latihan"})).statusCode).toBe(404);
-      const hold=await recordsPost(records,ppsk,{version:2,action:"PLACE_HOLD",reason:"Semak fail latihan"});
+      const hold=await recordsPost(records,recordsOfficer,{version:2,action:"PLACE_HOLD",reason:"Semak fail latihan"});
       expect(hold.json()).toMatchObject({legalHold:true,disposalEnabled:false});
       expect((await recordsPost(records,ppsk,{version:0,action:"REQUEST_REOPEN",reason:"Permintaan lapuk"})).statusCode).toBe(409);
       const reopen=await recordsPost(records,ppsk,{version:3,action:"REQUEST_REOPEN",reason:"Rujukan permohonan latihan"});
@@ -1078,8 +1080,11 @@ it.runIf(Boolean(kitFile))(
       const reopenApproval = { version: 4, action: "APPROVE_REOPEN", reason: "Persetujuan pegawai rekod latihan." };
       expect((await recordsPost(records, ppsk, reopenApproval)).statusCode).toBe(403);
       expect((await recordsPost(records, spt, reopenApproval)).statusCode).toBe(404);
-      expect((await recordsPost(records, pic, reopenApproval)).statusCode).toBe(409);
-      const released = await recordsPost(records, ppsk, {version:4,action:"RELEASE_HOLD",reason:"Tahanan selesai untuk semakan latihan."});
+      // K12: PIC no longer decides; Records may not approve while the hold stands.
+      expect((await recordsPost(records, pic, reopenApproval)).statusCode).toBe(403);
+      expect((await recordsPost(records, recordsOfficer, reopenApproval)).statusCode).toBe(409);
+      expect((await recordsPost(records, recordsOfficer, {...reopenApproval, action:"REQUEST_REOPEN"})).statusCode).toBe(403);
+      const released = await recordsPost(records, recordsOfficer, {version:4,action:"RELEASE_HOLD",reason:"Tahanan selesai untuk semakan latihan."});
       expect(released.statusCode,released.body).toBe(200);
       const originalSnapshot = await db.syntheticSubmission.findUniqueOrThrow({ where: { id } });
       const countBefore = await db.applicationDraft.count({ where: { initiatedByUserId: originalSnapshot.actorId } });
@@ -1093,15 +1098,15 @@ it.runIf(Boolean(kitFile))(
       try {
         await db.$executeRaw`CREATE TRIGGER training_reopen_abort BEFORE INSERT ON audit_logs
           FOR EACH ROW EXECUTE FUNCTION training_reopen_abort()`;
-        expect((await recordsPost(records, pic, { ...reopenApproval, version: 5 })).statusCode).toBe(500);
+        expect((await recordsPost(records, recordsOfficer, { ...reopenApproval, version: 5 })).statusCode).toBe(500);
         expect(await db.applicationDraft.count({ where: { initiatedByUserId: originalSnapshot.actorId } })).toBe(countBefore);
       } finally {
         await db.$executeRaw`DROP TRIGGER IF EXISTS training_reopen_abort ON audit_logs`;
         await db.$executeRaw`DROP FUNCTION training_reopen_abort()`;
       }
       const decisions = await Promise.all([
-        recordsPost(records, pic, { ...reopenApproval, version: 5 }),
-        recordsPost(records, pic, { ...reopenApproval, version: 5 }),
+        recordsPost(records, recordsOfficer, { ...reopenApproval, version: 5 }),
+        recordsPost(records, recordsOfficer, { ...reopenApproval, version: 5 }),
       ]);
       expect(decisions.map(({ statusCode }) => statusCode).sort()).toEqual([200,409]);
       const approved = decisions.find(({ statusCode }) => statusCode === 200)!.json();
@@ -1120,7 +1125,7 @@ it.runIf(Boolean(kitFile))(
       const successorPath = `/api/application-drafts/${approved.successorDraftId}`;
       expect((await app.inject({remoteAddress:"192.0.2.85", url: successorPath, headers: owner })).statusCode).toBe(200);
       expect((await app.inject({remoteAddress:"192.0.2.85", url: successorPath, headers: other })).statusCode).toBe(404);
-      expect((await recordsPost(records, ppsk, {version:6,action:"PLACE_HOLD",reason:"Tahanan arkib latihan selepas keputusan."})).statusCode).toBe(200);
+      expect((await recordsPost(records, recordsOfficer, {version:6,action:"PLACE_HOLD",reason:"Tahanan arkib latihan selepas keputusan."})).statusCode).toBe(200);
       expect((await app.inject({remoteAddress:"192.0.2.85",url:appUrl+"/completion",headers:owner})).json().closed).toBe(true);
       const archivePath = root + "/reports/archive";
       const archive = await app.inject({remoteAddress:"192.0.2.85",url:archivePath,headers:ppsk});
@@ -1324,6 +1329,80 @@ it.runIf(Boolean(kitFile))(
             ["STAYLINK_SYNTHETIC_CASE_TRANSFERS",previous.transfers]] as const)
             if (value===undefined) delete process.env[key]; else process.env[key]=value;
         }
+      }
+      {
+        // K13: exceptional reopening on a clone of the closed journey case.
+        // Three ordinary requests are used up through the live endpoints, then
+        // an exceptional request needs a written justification and the
+        // configured higher-level officer (default: PEGAWAI_PENANDATANGAN).
+        const original = await db.syntheticSubmission.findUniqueOrThrow({where:{id}});
+        const cloneId = randomUUID();
+        await db.syntheticSubmission.create({data:{
+          ...original, id:cloneId, key:cloneId, previousId:null, draftVersion:original.draftVersion+1000,
+          snapshot:original.snapshot as Prisma.InputJsonValue,
+        }});
+        const history = await db.auditLog.findMany({
+          where:{target:id,action:{in:["SYNTHETIC_PORTAL_COMPLETION","SYNTHETIC_PORTAL_COMPLETE","SYNTHETIC_PORTAL_REGISTERED"]}},
+          select:{action:true,actorId:true,activeRole:true,metadata:true,createdAt:true},
+        });
+        await db.auditLog.createMany({data:history.map((event)=>({...event,target:cloneId,
+          metadata:event.metadata===null ? undefined : event.metadata as Prisma.InputJsonValue}))});
+        const register = root + "/completion/" + cloneId + "/records";
+        const post = (headers: typeof owner, payload: object) =>
+          app.inject({ method:"POST", remoteAddress:"192.0.2.86", url:register, headers, payload });
+        let version = 0;
+        for (let round = 0; round < 3; round++) {
+          expect((await post(ppsk,{version:version++,action:"REQUEST_REOPEN",reason:"Permohonan biasa latihan."})).statusCode).toBe(200);
+          expect((await post(recordsOfficer,{version:version++,action:"REJECT_REOPEN",reason:"Ditolak oleh Pegawai Rekod."})).statusCode).toBe(200);
+        }
+        const viewPpsk = await app.inject({remoteAddress:"192.0.2.86",url:register,headers:ppsk});
+        expect(viewPpsk.json()).toMatchObject({reopenRequests:3,reopenRequestsExhausted:true,
+          allowedActions:["REQUEST_EXCEPTIONAL_REOPEN"],exceptionApproverRole:"PEGAWAI_PENANDATANGAN"});
+        // A fourth ordinary request is refused; a short justification is invalid.
+        expect((await post(ppsk,{version,action:"REQUEST_REOPEN",reason:"Permohonan keempat."})).statusCode).toBe(409);
+        expect((await post(ppsk,{version,action:"REQUEST_EXCEPTIONAL_REOPEN",reason:"Terlalu ringkas."})).statusCode).toBe(400);
+        // Only PPSK requests.
+        const justification = {version,action:"REQUEST_EXCEPTIONAL_REOPEN",
+          reason:"Bukti baharu daripada jabatan teknikal memerlukan pertimbangan semula luar biasa."};
+        expect((await post(recordsOfficer,justification)).statusCode).toBe(403);
+        const asked = await post(ppsk,justification);
+        expect(asked.statusCode,asked.body).toBe(200);
+        expect(asked.json()).toMatchObject({reopenStatus:"PENDING",reopenKind:"EXCEPTIONAL",exceptionalRequests:1,allowedActions:[]});
+        version++;
+        const decision = {version,action:"APPROVE_EXCEPTIONAL_REOPEN",reason:"Diluluskan oleh pegawai kanan latihan."};
+        // Records cannot decide an exceptional request, nor use an ordinary decision for it.
+        expect((await post(recordsOfficer,decision)).statusCode).toBe(403);
+        expect((await post(recordsOfficer,{...decision,action:"APPROVE_REOPEN"})).statusCode).toBe(409);
+        // Other completion officers have no register access.
+        expect((await post(council,decision)).statusCode).toBe(403);
+        // Final database-time authority: revoking the approver during the write rolls everything back.
+        const signerGrant = await db.userRoleAssignment.findFirstOrThrow({ where: {
+          userId: kit.accounts.find((a) => a.label === "penandatangan")!.id, roleId: "PEGAWAI_PENANDATANGAN", districtId: "SPU" } });
+        const draftsBefore = await db.applicationDraft.count();
+        await db.$executeRawUnsafe(`CREATE FUNCTION team4_exception_revoke() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN IF NEW.action = 'SYNTHETIC_ARCHIVE_CONTROL' AND NEW.metadata->>'action' = 'APPROVE_EXCEPTIONAL_REOPEN' THEN
+            UPDATE user_role_assignments SET "endsAt" = clock_timestamp() AT TIME ZONE 'UTC' WHERE id = '${signerGrant.id}';
+          END IF; RETURN NEW; END $$`);
+        try {
+          await db.$executeRaw`CREATE TRIGGER team4_exception_revoke AFTER INSERT ON audit_logs
+            FOR EACH ROW EXECUTE FUNCTION team4_exception_revoke()`;
+          expect((await post(signer,decision)).statusCode).toBe(403);
+        } finally {
+          await db.$executeRaw`DROP TRIGGER IF EXISTS team4_exception_revoke ON audit_logs`;
+          await db.$executeRaw`DROP FUNCTION team4_exception_revoke()`;
+        }
+        expect(await db.applicationDraft.count()).toBe(draftsBefore);
+        expect((await db.userRoleAssignment.findUniqueOrThrow({where:{id:signerGrant.id}})).endsAt).toBeNull();
+        const approved = await post(signer,decision);
+        expect(approved.statusCode,approved.body).toBe(200);
+        expect(approved.json()).toMatchObject({reopenStatus:"APPROVED",exceptionalDecisions:1,successorDraftId:expect.any(String)});
+        expect(await db.applicationDraft.count()).toBe(draftsBefore+1);
+        // The closed record itself is unchanged and stays closed.
+        expect(await db.syntheticSubmission.findUniqueOrThrow({where:{id:cloneId}}))
+          .toMatchObject({snapshot:original.snapshot});
+        const summary = await app.inject({remoteAddress:"192.0.2.86",url:root+"/reports/archive",headers:ppsk});
+        expect(summary.json().register).toMatchObject({exceptionalRequests:1,exceptionalApproved:1,exceptionalRejected:0});
+        expect(summary.json().register.reopenRejected).toBeGreaterThanOrEqual(3);
       }
     } finally {
       await app.close();

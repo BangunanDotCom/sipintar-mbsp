@@ -46,3 +46,52 @@ describe("Synthetic reopen audit replay", () => {
     await expect(read(request, ask(2))).rejects.toThrow();
   });
 });
+
+describe("K12 Records ownership and K13 exceptional reopening (replay)", () => {
+  const ask = (v: number) => event(v, "REQUEST_REOPEN", "requester", "PPSK");
+  const rekodReject = (v: number) => event(v, "REJECT_REOPEN", "records", "REKOD");
+  const exhausted = [ask(1), rekodReject(2), ask(3), rekodReject(4), ask(5), rekodReject(6)];
+  const exceptional = (v: number, reason = "Justifikasi bertulis untuk buka semula luar biasa latihan.") => ({
+    ...event(v, "REQUEST_EXCEPTIONAL_REOPEN", "requester", "PPSK"),
+    metadata: { version: v, action: "REQUEST_EXCEPTIONAL_REOPEN", reason },
+  });
+
+  it("accepts Records decisions and still replays historical PIC decisions", async () => {
+    expect(await read(ask(1), event(2, "APPROVE_REOPEN", "records", "REKOD", successorDraftId)))
+      .toMatchObject({ reopenStatus: "APPROVED", successorDraftId, reopenKind: "ORDINARY" });
+    expect(await read(ask(1), event(2, "REJECT_REOPEN", "approver", "PIC_KAWASAN")))
+      .toMatchObject({ reopenStatus: "REJECTED" });
+    // Holds recorded by PPSK before K12 remain valid history.
+    expect(await read(event(1, "PLACE_HOLD", "supervisor", "PPSK"))).toMatchObject({ legalHold: true });
+    // No other role may decide, and the requester may never decide.
+    await expect(read(ask(1), event(2, "APPROVE_REOPEN", "other", "PPSK", successorDraftId))).rejects.toThrow();
+    await expect(read(ask(1), event(2, "REJECT_REOPEN", "requester", "REKOD"))).rejects.toThrow();
+  });
+
+  it("allows an exceptional request only after three ordinary requests", async () => {
+    await expect(read(ask(1), rekodReject(2), exceptional(3))).rejects.toThrow();
+    const pending = await read(...exhausted, exceptional(7));
+    expect(pending).toMatchObject({ reopenStatus: "PENDING", reopenKind: "EXCEPTIONAL", exceptionalRequests: 1, reopenRequested: true });
+  });
+
+  it("is decided only by the higher-level role, independently, and never under legal hold", async () => {
+    const approve = (v: number, actor = "signer", role = "PEGAWAI_PENANDATANGAN") =>
+      event(v, "APPROVE_EXCEPTIONAL_REOPEN", actor, role, successorDraftId);
+    expect(await read(...exhausted, exceptional(7), approve(8)))
+      .toMatchObject({ reopenStatus: "APPROVED", successorDraftId, exceptionalDecisions: 1 });
+    await expect(read(...exhausted, exceptional(7), approve(8, "records", "REKOD"))).rejects.toThrow();
+    await expect(read(...exhausted, exceptional(7), approve(8, "requester"))).rejects.toThrow();
+    await expect(read(...exhausted, exceptional(7), event(8, "PLACE_HOLD", "records", "REKOD"), approve(9))).rejects.toThrow();
+    // An ordinary decision cannot settle an exceptional request, and vice versa.
+    await expect(read(...exhausted, exceptional(7), event(8, "APPROVE_REOPEN", "records", "REKOD", successorDraftId))).rejects.toThrow();
+    await expect(read(ask(1), approve(2))).rejects.toThrow();
+    // After a rejected exceptional request another exceptional request may follow.
+    const again = await read(...exhausted, exceptional(7),
+      event(8, "REJECT_EXCEPTIONAL_REOPEN", "signer", "PEGAWAI_PENANDATANGAN"), exceptional(9));
+    expect(again).toMatchObject({ reopenStatus: "PENDING", exceptionalRequests: 2, exceptionalDecisions: 1 });
+  });
+
+  it("refuses a short exceptional justification", async () => {
+    await expect(read(...exhausted, exceptional(7, "Terlalu ringkas"))).rejects.toThrow();
+  });
+});

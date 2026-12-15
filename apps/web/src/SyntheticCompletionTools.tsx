@@ -77,6 +77,10 @@ type Overlay = {
   reopenRequested: boolean;
   reopenStatus: "NONE" | "PENDING" | "APPROVED" | "REJECTED";
   reopenEnabled: boolean;
+  reopenKind?: "ORDINARY" | "EXCEPTIONAL" | null;
+  reopenRequests?: number;
+  reopenRequestsExhausted?: boolean;
+  exceptionApproverRole?: string;
   allowedActions: string[];
   history: {
     version: number;
@@ -91,7 +95,12 @@ const descriptions: Record<string, string> = {
   REQUEST_REOPEN: "Rekod permohonan buka semula",
   APPROVE_REOPEN: "Lulus permohonan buka semula",
   REJECT_REOPEN: "Tolak permohonan buka semula",
+  REQUEST_EXCEPTIONAL_REOPEN: "Rekod permohonan buka semula luar biasa",
+  APPROVE_EXCEPTIONAL_REOPEN: "Lulus permohonan buka semula luar biasa",
+  REJECT_EXCEPTIONAL_REOPEN: "Tolak permohonan buka semula luar biasa",
 };
+// K13: an exceptional request needs a written justification of at least 30 characters.
+const minimumReason = (action: string) => action === "REQUEST_EXCEPTIONAL_REOPEN" ? 30 : 5;
 
 export function CompletionRecordOverlay({ path, identity, role, letters }: { path: string; identity: string; role: string; letters: number[] }) {
   const [open, setOpen] = useState(false);
@@ -136,7 +145,12 @@ export function CompletionRecordOverlay({ path, identity, role, letters }: { pat
             {query.data.legalHold ? "Rekod ditahan" : "Tiada tahanan rekod"}
           </p>
           {query.data.reopenRequested && query.data.reopenStatus === "PENDING" && (
-            <p>Permohonan buka semula direkodkan. Kes kekal ditutup.</p>
+            <p>{query.data.reopenKind === "EXCEPTIONAL"
+              ? "Permohonan buka semula luar biasa menunggu keputusan pegawai kanan. Kes kekal ditutup."
+              : "Permohonan buka semula direkodkan dan menunggu keputusan Pegawai Rekod. Kes kekal ditutup."}</p>
+          )}
+          {query.data.reopenRequestsExhausted && !query.data.reopenRequested && (
+            <p>Had tiga permohonan biasa telah digunakan. Permohonan seterusnya memerlukan justifikasi bertulis dan kelulusan luar biasa.</p>
           )}
           {query.data.reopenStatus === "APPROVED" && <p>Draf susulan tersedia kepada pemohon. Rekod asal kekal ditutup.</p>}
           {query.data.reopenStatus === "REJECTED" && <p>Permohonan buka semula ditolak.</p>}
@@ -148,7 +162,7 @@ export function CompletionRecordOverlay({ path, identity, role, letters }: { pat
             Sebab tindakan rekod
             <textarea
               value={reason}
-              maxLength={500}
+              maxLength={1000}
               onChange={(e) => setReason(e.target.value)}
             />
           </label>
@@ -158,7 +172,7 @@ export function CompletionRecordOverlay({ path, identity, role, letters }: { pat
               key={action}
               type="button"
               className="button small secondary"
-              disabled={busy || reason.trim().length < 5}
+              disabled={busy || reason.trim().length < minimumReason(action)}
               onClick={() => void record(action)}
             >
               {descriptions[action]}

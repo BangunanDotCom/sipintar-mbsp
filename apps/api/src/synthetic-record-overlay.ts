@@ -12,18 +12,52 @@ export const reopenDecision = z.strictObject({
   action: z.enum(["APPROVE_REOPEN", "REJECT_REOPEN"]),
   reason: recordAction.shape.reason,
 });
+// K13: after the ordinary requests are used up, a written justification
+// (at least 30 characters) is decided by a configured higher-level officer.
+export const exceptionalReopenRequest = z.strictObject({
+  version: recordAction.shape.version,
+  action: z.literal("REQUEST_EXCEPTIONAL_REOPEN"),
+  reason: z.string().trim().min(30).max(1000),
+});
+export const exceptionalReopenDecision = z.strictObject({
+  version: recordAction.shape.version,
+  action: z.enum(["APPROVE_EXCEPTIONAL_REOPEN", "REJECT_EXCEPTIONAL_REOPEN"]),
+  reason: recordAction.shape.reason,
+});
 
+const positive = { version: z.number().int().positive() };
 const archiveEvent = z.union([
-  recordAction.extend({ version: z.number().int().positive() }),
-  reopenDecision.extend({
-    version: z.number().int().positive(),
-    action: z.literal("APPROVE_REOPEN"),
-    successorDraftId: z.uuid(),
-  }),
-  reopenDecision.extend({ version: z.number().int().positive(), action: z.literal("REJECT_REOPEN") }),
+  recordAction.extend(positive),
+  reopenDecision.extend({ ...positive, action: z.literal("APPROVE_REOPEN"), successorDraftId: z.uuid() }),
+  reopenDecision.extend({ ...positive, action: z.literal("REJECT_REOPEN") }),
+  exceptionalReopenRequest.extend(positive),
+  exceptionalReopenDecision.extend({ ...positive, action: z.literal("APPROVE_EXCEPTIONAL_REOPEN"), successorDraftId: z.uuid() }),
+  exceptionalReopenDecision.extend({ ...positive, action: z.literal("REJECT_EXCEPTIONAL_REOPEN") }),
 ]);
 
 export const maxReopenRequests = 3;
+
+/**
+ * K12/K13 roles. Live writes enforce the current owners; replay also accepts
+ * the roles that owned these actions before K12 (PPSK holds, PIC decisions),
+ * so historical registers stay readable.
+ */
+export const recordsRoles = {
+  hold: ["REKOD"],
+  request: ["PPSK"],
+  decide: ["REKOD"],
+  replayDecide: ["REKOD", "PIC_KAWASAN"],
+} as const;
+/** Roles that may be configured as the K13 higher-level approver. */
+export const exceptionalReopenRoles = ["PEGAWAI_PENANDATANGAN", "URUS_SETIA_JK"] as const;
+export type ExceptionalReopenRole = (typeof exceptionalReopenRoles)[number];
+
+export function exceptionalReopenRole(env = process.env): ExceptionalReopenRole {
+  const parsed = z.enum(exceptionalReopenRoles)
+    .safeParse(env.STAYLINK_SYNTHETIC_REOPEN_EXCEPTION_ROLE ?? "PEGAWAI_PENANDATANGAN");
+  if (!parsed.success) throw Error("Peranan kelulusan buka semula luar biasa tidak sah.");
+  return parsed.data;
+}
 
 export async function syntheticRecordOverlay(
   tx: Prisma.TransactionClient,
@@ -49,9 +83,13 @@ export async function syntheticRecordOverlay(
     .sort((a, b) => a.version - b.version);
   let legalHold = false;
   let reopenStatus: "NONE" | "PENDING" | "APPROVED" | "REJECTED" = "NONE";
+  let reopenKind: "ORDINARY" | "EXCEPTIONAL" | null = null;
   let requestedBy: string | null = null;
   let successorDraftId: string | null = null;
   let reopenRequests = 0;
+  let exceptionalRequests = 0;
+  let exceptionalDecisions = 0;
+  const outstanding = () => reopenStatus === "PENDING" || reopenStatus === "APPROVED";
   for (const [index, event] of history.entries()) {
     if (event.version !== index + 1)
       fail(409, "Sejarah daftar rekod tidak konsisten.");
@@ -60,31 +98,44 @@ export async function syntheticRecordOverlay(
     if (event.action === "REQUEST_REOPEN") {
       // F-17: a rejected request may be followed by a new one, up to a cap;
       // a pending or approved request still blocks another.
-      if (
-        reopenStatus === "PENDING" ||
-        reopenStatus === "APPROVED" ||
-        reopenRequests >= maxReopenRequests
-      )
+      if (outstanding() || reopenRequests >= maxReopenRequests)
         fail(409, "Permohonan buka semula berganda.");
       reopenRequests++;
       requestedBy = event.actorId;
       reopenStatus = "PENDING";
+      reopenKind = "ORDINARY";
     }
-    if (event.action === "APPROVE_REOPEN" || event.action === "REJECT_REOPEN") {
-      if (reopenStatus !== "PENDING" || !requestedBy || !event.actorId ||
-          event.role !== "PIC_KAWASAN" || event.actorId === requestedBy ||
-          (event.action === "APPROVE_REOPEN" && legalHold))
+    if (event.action === "REQUEST_EXCEPTIONAL_REOPEN") {
+      if (outstanding() || reopenRequests < maxReopenRequests)
+        fail(409, "Permohonan buka semula luar biasa tidak konsisten.");
+      exceptionalRequests++;
+      requestedBy = event.actorId;
+      reopenStatus = "PENDING";
+      reopenKind = "EXCEPTIONAL";
+    }
+    const exceptional = event.action === "APPROVE_EXCEPTIONAL_REOPEN" || event.action === "REJECT_EXCEPTIONAL_REOPEN";
+    if (exceptional || event.action === "APPROVE_REOPEN" || event.action === "REJECT_REOPEN") {
+      const roles: readonly string[] = exceptional ? exceptionalReopenRoles : recordsRoles.replayDecide;
+      if (reopenStatus !== "PENDING" || reopenKind !== (exceptional ? "EXCEPTIONAL" : "ORDINARY") ||
+          !requestedBy || !event.actorId || !roles.includes(event.role ?? "") ||
+          event.actorId === requestedBy ||
+          ((event.action === "APPROVE_REOPEN" || event.action === "APPROVE_EXCEPTIONAL_REOPEN") && legalHold))
         fail(409, "Keputusan buka semula tidak konsisten.");
-      reopenStatus = event.action === "APPROVE_REOPEN" ? "APPROVED" : "REJECTED";
-      if (event.action === "APPROVE_REOPEN") successorDraftId = event.successorDraftId;
+      const approved = event.action === "APPROVE_REOPEN" || event.action === "APPROVE_EXCEPTIONAL_REOPEN";
+      reopenStatus = approved ? "APPROVED" : "REJECTED";
+      if (exceptional) exceptionalDecisions++;
+      if ("successorDraftId" in event) successorDraftId = event.successorDraftId;
     }
   }
   return {
     version: history.length,
     legalHold,
-    reopenRequested: reopenStatus === "PENDING" || reopenStatus === "APPROVED",
+    reopenRequested: outstanding(),
     reopenRequests,
     reopenRequestsExhausted: reopenRequests >= maxReopenRequests,
+    reopenKind,
+    exceptionalRequests,
+    exceptionalDecisions,
     reopenStatus,
     requestedBy,
     successorDraftId,

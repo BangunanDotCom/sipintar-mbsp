@@ -77,7 +77,8 @@ function ApplicationReport({ userId, role }: { userId:string; role:string }) {
 function ApplicationArchive({userId, role}:{userId:string;role:string}) {
   const [page,setPage] = useState(0);
   const [retention, setRetention] = useState(false);
-  const query = useQuery<{district:string;items:{id:string;closedAt:string;eligibleAt?:string}[];nextPage:number|null;retentionDays?:number}>({
+  const query = useQuery<{district:string;items:{id:string;closedAt:string;eligibleAt?:string}[];nextPage:number|null;retentionDays?:number;
+    register?:{reopenRequests:number;reopenApproved:number;reopenRejected:number;exceptionalRequests:number;exceptionalApproved:number;exceptionalRejected:number}}>({
     queryKey:["synthetic-archive",userId,role,page,retention],
     queryFn:()=>api(`/synthetic-portal/reports/archive?page=${page}${retention ? "&review=retention" : ""}`),
     enabled:page>0,
@@ -91,6 +92,10 @@ function ApplicationArchive({userId, role}:{userId:string;role:string}) {
       {query.isFetching && <p role="status">Memuatkan arkib…</p>}
       {query.isError && <p role="alert">{syntheticErrorMessage(query.error)}</p>}
       {query.data && <p>{query.data.district} · Halaman {page}</p>}
+      {query.data?.register && <p>Daftar rekod daerah: {query.data.register.reopenRequests} permohonan buka semula biasa
+        ({query.data.register.reopenApproved} lulus, {query.data.register.reopenRejected} ditolak) ·{" "}
+        {query.data.register.exceptionalRequests} permohonan luar biasa ({query.data.register.exceptionalApproved} lulus,{" "}
+        {query.data.register.exceptionalRejected} ditolak)</p>}
       {(query.data?.retentionDays !== undefined || retention) && <label>
         <input type="checkbox" checked={retention} onChange={(event)=>{
           setRetention(event.currentTarget.checked);

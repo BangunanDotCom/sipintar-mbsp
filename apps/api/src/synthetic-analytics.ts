@@ -272,7 +272,26 @@ export async function syntheticAnalyticsRoutes(portal: FastifyInstance) {
       `;
         const items = rows.slice(0, 20);
         const nextPage = rows.length === 21 ? page + 1 : null;
-        if (!review || retention === null) return { items, nextPage };
+        // K13: ordinary and exceptional reopen activity in this district, for
+        // the dashboard. Counted from the audited register events.
+        const counts = await tx.$queryRaw<{ action: string; count: number }[]>`
+          SELECT log.metadata->>'action' AS action, count(*)::int AS count
+          FROM synthetic_submissions s
+          ${reviewAssignmentJoin}
+          JOIN audit_logs log ON log.target = s.id AND log.action = 'SYNTHETIC_ARCHIVE_CONTROL'
+            AND log.outcome = 'SUCCESS'
+          WHERE ${reviewAssignmentScope(officer)} AND s."policyVersion" LIKE 'SYNTHETIC-%'
+          GROUP BY 1`;
+        const count = (action: string) => counts.find((row) => row.action === action)?.count ?? 0;
+        const register = {
+          reopenRequests: count("REQUEST_REOPEN"),
+          reopenApproved: count("APPROVE_REOPEN"),
+          reopenRejected: count("REJECT_REOPEN"),
+          exceptionalRequests: count("REQUEST_EXCEPTIONAL_REOPEN"),
+          exceptionalApproved: count("APPROVE_EXCEPTIONAL_REOPEN"),
+          exceptionalRejected: count("REJECT_EXCEPTIONAL_REOPEN"),
+        };
+        if (!review || retention === null) return { items, nextPage, register };
 
         const candidates = [];
         for (const item of items) {
