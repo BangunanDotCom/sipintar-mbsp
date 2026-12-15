@@ -2,8 +2,9 @@ import { completionDatabaseName } from "../../../packages/shared/src/synthetic-c
 import type { Prisma } from "@prisma/client";
 import { fail } from "./auth.js";
 import { syntheticPortalDatabase } from "./synthetic-portal-gate.js";
-
-import { completionEvent } from "../../../packages/shared/src/synthetic-completion-contract.js";
+import { completionData } from "./synthetic-store/completion.js";
+import { asCore } from "./synthetic-store/pg-only.js";
+import type { SyntheticCoreTx } from "./synthetic-store/types.js";
 
 export function completionSandbox(env = process.env) {
   return (
@@ -14,24 +15,14 @@ export function completionSandbox(env = process.env) {
 }
 
 export async function requireUnclosedTrainingDraft(
-  tx: Prisma.TransactionClient,
+  tx: SyntheticCoreTx | Prisma.TransactionClient,
   draftId: string,
 ) {
   if (!completionSandbox()) return;
+  const data = completionData(asCore(tx));
   // Completion CLOSE and every edit take the same parent lock.
-  await tx.$queryRaw`SELECT id FROM application_drafts WHERE id = ${draftId} FOR UPDATE`;
-  const [latest] = await tx.$queryRaw<{ id: string }[]>`
-    SELECT id FROM synthetic_submissions WHERE "draftId" = ${draftId}
-    ORDER BY "draftVersion" DESC LIMIT 1`;
+  await data.drafts.lock(draftId);
+  const latest = await data.submissions.latestForDraft(draftId);
   if (!latest) return;
-  const closure = await tx.auditLog.findFirst({
-    where: {
-      target: latest.id,
-      action: completionEvent,
-      outcome: "SUCCESS",
-      metadata: { path: ["command", "action"], equals: "CLOSE" },
-    },
-    select: { id: true },
-  });
-  if (closure) fail(409, "Permohonan latihan telah ditutup.");
+  if (await data.journal.closed(latest.id)) fail(409, "Permohonan latihan telah ditutup.");
 }
