@@ -1,6 +1,9 @@
 import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { fail } from "./auth.js";
+import { completionData } from "./synthetic-store/completion.js";
+import { asCore } from "./synthetic-store/pg-only.js";
+import type { SyntheticCoreTx } from "./synthetic-store/types.js";
 
 export const recordAction = z.strictObject({
   version: z.number().int().nonnegative(),
@@ -76,18 +79,10 @@ export function exceptionalReopenRole(env = process.env): ExceptionalReopenRole 
 }
 
 export async function syntheticRecordOverlay(
-  tx: Prisma.TransactionClient,
+  tx: SyntheticCoreTx | Prisma.TransactionClient,
   id: string,
 ) {
-  const events = await tx.auditLog.findMany({
-    where: {
-      target: id,
-      action: "SYNTHETIC_ARCHIVE_CONTROL",
-      outcome: "SUCCESS",
-    },
-    select: { metadata: true, createdAt: true, actorId: true, activeRole: true },
-    take: 101,
-  });
+  const events = await completionData(asCore(tx)).records.archiveEvents(id, 101);
   if (events.length > 100)
     fail(409, "Sejarah daftar rekod latihan melebihi had.");
   const history = events

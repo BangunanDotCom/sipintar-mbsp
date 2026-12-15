@@ -1,0 +1,20 @@
+baseline seed: ok
+baseline journey:       Tests  1 passed (1)
+baseline: migrations=27 submissions=10 audit=252
+Applied 202611270002_training_outbox_locks
+Recorded 202611300005_training_outbox_security as equivalent of 202611300070_training_outbox_scope (not executed)
+Applied 202612150030_outbox_function_reconciliation
+equivalence records: 202611300005_training_outbox_security -> 202611300070_training_outbox_scope
+outbox functions: staylink_lock_outbox_case,staylink_lock_outbox_drafts,staylink_outbox_append_draft,staylink_outbox_claimed_case,staylink_outbox_claimed_events,staylink_outbox_lock_appointment,staylink_outbox_lock_drafts,staylink_outbox_notify,staylink_outbox_record_run
+case-transfer branch present: t ; notify maps transfers: t
+public EXECUTE on outbox functions: 0
+post-upgrade: migrations=30 submissions=10 audit=252
+Match (submissions|evidence links|completion|invoices|settlement|review notifications|immutable trigger): 10|3|8|3|1|12|1
+Training reminder rows and delivery states match.
+Synthetic financial journal and archive control events match.
+Restored delegation PDFs: 1; application document metadata: 3; encrypted MFA factors: 12.
+BKT document bytes, verdicts and paper-version bindings match.
+Rows and trigger states match for synthetic_case_transfers.
+Rows and trigger states match for synthetic_financial_adjustments.
+Rows and trigger states match for synthetic_reopen_links.
+Rows and trigger states match for synthetic_invoice_versions.

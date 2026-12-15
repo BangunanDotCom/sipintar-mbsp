@@ -1,10 +1,10 @@
+import { syntheticCompletionOpen } from "./synthetic-store/gates.js";
+import { syntheticTransaction } from "./synthetic-store/registry.js";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import type { CompletionState } from "../../../packages/shared/src/synthetic-completion.js";
 import { fail } from "./auth.js";
-import { db } from "./core.js";
-import { completionSandbox } from "./synthetic-completion-gate.js";
 import { matchesDeclaredFileSignature } from "./document-file-signatures.js";
 import {
   hasCleanPrivatePdfVerdict,
@@ -12,25 +12,13 @@ import {
   privatePdfDigest,
 } from "./private-pdf-verdict.js";
 import { validateDelegationPdf } from "./upload-policy.js";
+import { asCore } from "./synthetic-store/pg-only.js";
+import { reviewData, type BktAttachmentMeta } from "./synthetic-store/review.js";
+import type { SyntheticCoreTx } from "./synthetic-store/types.js";
 
 type Tx = Prisma.TransactionClient;
-const metadata = {
-  id: true,
-  slot: true,
-  version: true,
-  fileName: true,
-  mimeType: true,
-  sha256: true,
-  byteSize: true,
-  supersededAt: true,
-  scanStatus: true,
-  scanSha256: true,
-  scanEngine: true,
-  scanValidUntil: true,
-  scanLeaseToken: true,
-  scanLeaseExpiresAt: true,
-} satisfies Prisma.BktAttachmentSelect;
-type Attachment = Prisma.BktAttachmentGetPayload<{ select: typeof metadata }>;
+type CoreTx = SyntheticCoreTx;
+type Attachment = BktAttachmentMeta;
 const params = z.strictObject({ id: z.uuid() });
 const input = z.strictObject({
   slot: z.number().int().min(1).max(5),
@@ -52,7 +40,7 @@ const paperBindingLimit = 100;
 
 export function bktAttachmentsEnabled(env = process.env) {
   return (
-    completionSandbox(env) &&
+    syntheticCompletionOpen(env) &&
     env.STAYLINK_SYNTHETIC_BKT === "true" &&
     env.STAYLINK_SYNTHETIC_BKT_ATTACHMENTS === "true"
   );
@@ -64,34 +52,27 @@ function downloadable(doc: Attachment) {
   );
 }
 
-async function verifiedAttachment(tx: Tx, doc: Attachment) {
+async function verifiedAttachment(tx: CoreTx, doc: Attachment) {
   if (!downloadable(doc)) return null;
-  const row = await tx.bktAttachment.findUnique({
-    where: { id: doc.id },
-    select: { content: true },
-  });
-  if (!row || !matchesPrivatePdfBytes(doc, row.content) || !downloadable(doc))
+  const stored = await reviewData(tx).bkt.content(doc.id);
+  if (!stored || !matchesPrivatePdfBytes(doc, stored) || !downloadable(doc))
     return null;
-  const content = Buffer.from(row.content);
+  const content = Buffer.from(stored);
   return matchesDeclaredFileSignature(content, doc.mimeType) ? content : null;
 }
 
-async function lockAttachments(tx: Tx, id: string) {
-  await tx.$queryRaw`SELECT id FROM bkt_attachments WHERE "submissionId" = ${id}
-    AND "supersededAt" IS NULL ORDER BY slot FOR SHARE`;
+async function lockAttachments(tx: CoreTx, id: string) {
+  await reviewData(tx).bkt.lockCurrent(id);
 }
 
 export async function bindBktPaperAttachments(
-  tx: Tx,
+  transaction: Tx | CoreTx,
   id: string,
   paperVersion: number,
 ) {
+  const tx = asCore(transaction);
   await lockAttachments(tx, id);
-  const rows = await tx.bktAttachment.findMany({
-    where: { submissionId: id, supersededAt: null },
-    select: metadata,
-    orderBy: { slot: "asc" },
-  });
+  const rows = await reviewData(tx).bkt.current(id);
   for (const row of rows) {
     if (!(await verifiedAttachment(tx, row)))
       fail(
@@ -100,13 +81,11 @@ export async function bindBktPaperAttachments(
       );
   }
   if (rows.length)
-    await tx.bktPaperAttachment.createMany({
-      data: rows.map(({ id: attachmentId }) => ({
-        submissionId: id,
-        paperVersion,
-        attachmentId,
-      })),
-    });
+    await reviewData(tx).bkt.bind(
+      id,
+      paperVersion,
+      rows.map(({ id: attachmentId }) => attachmentId),
+    );
   if (rows.some((row) => !downloadable(row)))
     fail(409, "Verdict lampiran BKT telah tamat sebelum KP dapat diserah.");
 }
@@ -117,7 +96,7 @@ type Scope = {
   recheck: () => Promise<void>;
 };
 type Access = (
-  tx: Tx,
+  tx: CoreTx,
   req: FastifyRequest,
   id: string,
   write: boolean,
@@ -127,27 +106,11 @@ export function registerBktAttachments(api: FastifyInstance, access: Access) {
   api.get("/completion/:id/bkt-attachments", async (req, reply) => {
     reply.header("Cache-Control", "private, no-store, max-age=0");
     const { id } = params.parse(req.params);
-    return db.$transaction(async (tx) => {
+    return syntheticTransaction(async (tx) => {
       const { state, actor, recheck } = await access(tx, req, id, false);
-      const papers = await tx.bktPaperAttachment.groupBy({
-        by: ["paperVersion"],
-        where: { submissionId: id },
-        orderBy: { paperVersion: "desc" },
-        take: paperBindingLimit,
-      });
-      const bindings = await tx.bktPaperAttachment.findMany({
-        where: {
-          submissionId: id,
-          paperVersion: { in: papers.map(({ paperVersion }) => paperVersion) },
-        },
-        select: { paperVersion: true, attachmentId: true },
-        orderBy: { paperVersion: "desc" },
-      });
-      const history = await tx.bktAttachment.findMany({
-        where: { submissionId: id },
-        select: metadata,
-        orderBy: [{ slot: "asc" }, { version: "desc" }],
-      });
+      const bkt = reviewData(asCore(tx)).bkt;
+      const bindings = await bkt.bindings(id, paperBindingLimit);
+      const history = await bkt.history(id);
       await recheck();
       return {
         canUpload:
@@ -177,8 +140,10 @@ export function registerBktAttachments(api: FastifyInstance, access: Access) {
       reply.header("Cache-Control", "private, no-store, max-age=0");
       const { id } = params.parse(req.params);
       const body = input.parse(req.body);
-      const result = await db.$transaction(async (tx) => {
+      const result = await syntheticTransaction(async (tx) => {
         const { state, actor, recheck } = await access(tx, req, id, true);
+        const core = asCore(tx);
+        const bkt = reviewData(core).bkt;
         if (actor.role !== "URUS_SETIA_JK")
           fail(404, "Lampiran BKT latihan tidak ditemui.");
         if (state.closed || state.referral?.paperSubmitted)
@@ -192,45 +157,31 @@ export function registerBktAttachments(api: FastifyInstance, access: Access) {
         } catch {
           fail(400, "Lampiran mesti PDF sah dan tidak melebihi 2 MiB.");
         }
-        const current = await tx.bktAttachment.findFirst({
-          where: { submissionId: id, slot: body.slot, supersededAt: null },
-          select: metadata,
-        });
+        const current = await bkt.currentInSlot(id, body.slot);
         if ((current?.id ?? null) !== body.expectedId)
           fail(409, "Versi lampiran BKT telah berubah.");
         if ((current?.version ?? 0) >= 30)
           fail(409, "Had versi lampiran BKT latihan telah dicapai.");
-        if (current)
-          await tx.bktAttachment.update({
-            where: { id: current.id },
-            data: { supersededAt: new Date() },
-          });
-        const row = await tx.bktAttachment.create({
-          data: {
-            submissionId: id,
-            slot: body.slot,
-            version: (current?.version ?? 0) + 1,
-            fileName: body.fileName,
-            mimeType: "application/pdf",
-            content: Uint8Array.from(bytes),
-            byteSize: bytes.length,
-            sha256: privatePdfDigest(bytes),
-            uploadedBy: actor.userId,
-          },
-          select: { id: true, version: true, scanStatus: true },
+        if (current) await bkt.supersede(current.id, new Date());
+        const row = await bkt.create({
+          submissionId: id,
+          slot: body.slot,
+          version: (current?.version ?? 0) + 1,
+          fileName: body.fileName,
+          content: bytes,
+          sha256: privatePdfDigest(bytes),
+          uploadedBy: actor.userId,
         });
-        await tx.auditLog.create({
-          data: {
-            actorId: actor.userId,
-            activeRole: actor.role,
-            action: "SYNTHETIC_BKT_ATTACHMENT_UPLOADED",
-            target: id,
-            metadata: {
-              attachmentId: row.id,
-              slot: body.slot,
-              version: row.version,
-              previousId: current?.id ?? null,
-            },
+        await core.audit.append({
+          actorId: actor.userId,
+          activeRole: actor.role,
+          action: "SYNTHETIC_BKT_ATTACHMENT_UPLOADED",
+          target: id,
+          metadata: {
+            attachmentId: row.id,
+            slot: body.slot,
+            version: row.version,
+            previousId: current?.id ?? null,
           },
         });
         await recheck();
@@ -245,23 +196,19 @@ export function registerBktAttachments(api: FastifyInstance, access: Access) {
     const { id, attachment } = params
       .extend({ attachment: z.uuid() })
       .parse(req.params);
-    const bytes = await db.$transaction(async (tx) => {
+    const bytes = await syntheticTransaction(async (tx) => {
       const { actor, recheck } = await access(tx, req, id, false);
-      await lockAttachments(tx, id);
-      const row = await tx.bktAttachment.findFirst({
-        where: { id: attachment, submissionId: id, supersededAt: null },
-        select: metadata,
-      });
-      const content = row ? await verifiedAttachment(tx, row) : null;
+      const core = asCore(tx);
+      await lockAttachments(core, id);
+      const row = await reviewData(core).bkt.find(id, attachment);
+      const content = row ? await verifiedAttachment(core, row) : null;
       if (!row || !content) fail(404, "Lampiran BKT latihan tidak ditemui.");
-      await tx.auditLog.create({
-        data: {
-          actorId: actor.userId,
-          activeRole: actor.role,
-          action: "SYNTHETIC_BKT_ATTACHMENT_DOWNLOADED",
-          target: id,
-          metadata: { attachmentId: row.id, version: row.version },
-        },
+      await core.audit.append({
+        actorId: actor.userId,
+        activeRole: actor.role,
+        action: "SYNTHETIC_BKT_ATTACHMENT_DOWNLOADED",
+        target: id,
+        metadata: { attachmentId: row.id, version: row.version },
       });
       await recheck();
       if (!downloadable(row)) fail(404, "Lampiran BKT latihan tidak ditemui.");

@@ -1,12 +1,12 @@
+import { syntheticTransaction, syntheticAuth } from "./synthetic-store/registry.js";
 import { enqueueCaseReminder } from "./training-case-reminders.js";
 import { trainingRemindersEnabled } from "./training-reminders.js";
 import { configuredPrecheckProvider, precheckResult, runSyntheticPrecheck } from "./synthetic-precheck.js";
 import { floorFacilitySchema } from "../../../packages/shared/src/floor-summary.js";
-import { Prisma } from "@prisma/client";
+import type { Prisma } from "@prisma/client";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { authorize, fail } from "./auth.js";
-import { db } from "./core.js";
 import { requireSyntheticSnapshotAuthority } from "./synthetic-submissions.js";
 import {
   isPersonalDemoDatabase,
@@ -14,12 +14,18 @@ import {
 } from "./demo-host-config.mjs";
 import { syntheticPortalDatabase } from "./synthetic-portal-gate.js";
 import {
+  assignmentScope,
   lockTrainingCaseDraft,
-  reviewAssignmentJoin,
-  reviewAssignmentScope,
   trainingCaseTransfersEnabled,
 } from "./synthetic-review-routing.js";
-import { lockSyntheticPortalSession } from "./synthetic-portal-session.js";
+import { asCore } from "./synthetic-store/pg-only.js";
+import {
+  reviewActions,
+  reviewData,
+  type EvidenceRow,
+  type ReviewEvent,
+} from "./synthetic-store/review.js";
+import type { SyntheticCoreTx } from "./synthetic-store/types.js";
 import {
   applySyntheticReview,
   mockPrecheck,
@@ -69,13 +75,13 @@ const snapshotSchema = z.object({
     .min(1),
 });
 
-export const correctionAction = "SYNTHETIC_PORTAL_CORRECTION_REQUESTED";
-const completeAction = "SYNTHETIC_PORTAL_COMPLETE";
-const registerAction = "SYNTHETIC_PORTAL_REGISTERED";
-const actions = [correctionAction, completeAction, registerAction];
+export const correctionAction = reviewActions.correction;
+const completeAction = reviewActions.complete;
+const registerAction = reviewActions.register;
+type Tx = SyntheticCoreTx | Prisma.TransactionClient;
 
 export async function syntheticReviewOfficer(req: FastifyRequest) {
-  const operator = await authorize(req, "areas.read");
+  const operator = await authorize(req, "areas.read", syntheticAuth());
   const assignedRole = role.safeParse(operator.activeRole);
   const personal =
     process.env.STAYLINK_DEMO_HOST === "true" &&
@@ -118,12 +124,8 @@ export async function syntheticReviewOfficer(req: FastifyRequest) {
 
 export type ReviewOfficer = Awaited<ReturnType<typeof syntheticReviewOfficer>>;
 
-export async function lockSyntheticOfficer(
-  tx: Prisma.TransactionClient,
-  officer: ReviewOfficer,
-) {
-  await lockSyntheticPortalSession(
-    tx,
+export async function lockSyntheticOfficer(tx: Tx, officer: ReviewOfficer) {
+  await asCore(tx).lockPortalSession(
     officer.operator,
     officer.role,
     officer.district,
@@ -139,27 +141,11 @@ type Submission = {
 
 type SnapshotEvidence = z.infer<typeof snapshotSchema>["evidence"][number];
 
-function evidenceRows(tx: Prisma.TransactionClient, ids: string[]) {
-  return tx.applicationDocument.findMany({
-    where: {
-      id: { in: ids },
-      supersededAt: null,
-      scanStatus: "CLEAN",
-      storageKey: { startsWith: "issue31-fixture/" },
-      verificationStatus: { in: ["UNVERIFIED", "VERIFIED"] },
-    },
-    select: {
-      id: true,
-      draftId: true,
-      category: true,
-      version: true,
-      verificationStatus: true,
-      scope: { select: { unitId: true, floorId: true } },
-    },
-  });
+function evidenceRows(tx: SyntheticCoreTx, ids: string[]) {
+  return reviewData(tx).review.evidence(ids);
 }
 
-type CurrentEvidence = Awaited<ReturnType<typeof evidenceRows>>[number];
+type CurrentEvidence = EvidenceRow;
 
 function eligibleEvidence(
   draftId: string,
@@ -188,12 +174,12 @@ function eligibleEvidence(
 }
 
 export async function requireCurrentSyntheticEvidence(
-  tx: Prisma.TransactionClient,
+  transaction: Tx,
   draftId: string,
   expected: SnapshotEvidence[],
 ) {
-  await tx.$queryRaw`SELECT id FROM application_documents WHERE "draftId" = ${draftId} FOR SHARE`;
-  await tx.$queryRaw`SELECT "documentId" FROM draft_document_scopes WHERE "draftId" = ${draftId} FOR SHARE`;
+  const tx = asCore(transaction);
+  await reviewData(tx).review.lockEvidence(draftId);
   const rows = await evidenceRows(
     tx,
     expected.map(({ id }) => id),
@@ -209,19 +195,12 @@ export async function requireCurrentSyntheticEvidence(
     fail(409, "Bukti sintetik tidak lagi layak.");
 }
 
-function reviewEvents(tx: Prisma.TransactionClient, ids: string[]) {
-  return tx.auditLog.findMany({
-    where: { target: { in: ids }, action: { in: actions }, outcome: "SUCCESS" },
-    select: { target: true, action: true, actorId: true, metadata: true },
-  });
+function reviewEvents(tx: SyntheticCoreTx, ids: string[]) {
+  return reviewData(tx).review.events(ids);
 }
-type ReviewEvent = Awaited<ReturnType<typeof reviewEvents>>[number];
 
-export async function loadSyntheticReview(
-  tx: Prisma.TransactionClient,
-  row: Submission,
-) {
-  return assembleSyntheticReview(row, await reviewEvents(tx, [row.id]));
+export async function loadSyntheticReview(tx: Tx, row: Submission) {
+  return assembleSyntheticReview(row, await reviewEvents(asCore(tx), [row.id]));
 }
 
 function assembleSyntheticReview(row: Submission, events: ReviewEvent[]) {
@@ -262,33 +241,33 @@ function assembleSyntheticReview(row: Submission, events: ReviewEvent[]) {
 }
 
 export async function lockSyntheticReview(
-  tx: Prisma.TransactionClient,
+  transaction: Tx,
   id: string,
   officer: ReviewOfficer,
   options: { forWrite: boolean } = { forWrite: true },
 ) {
+  const tx = asCore(transaction);
+  const data = reviewData(tx);
   await lockSyntheticOfficer(tx, officer);
   if (options.forWrite) {
     await lockTrainingCaseDraft(tx, id);
-    await tx.$queryRaw`SELECT id FROM synthetic_submissions WHERE id = ${id} FOR UPDATE`;
+    await tx.submissions.lock(id);
   }
-  const [routing] = await tx.$queryRaw<{ district: z.infer<typeof district>; moved: boolean }[]>`
-    SELECT COALESCE(assignment.target_district,s.snapshot->>'districtId') AS district,
-      assignment.target_officer_id IS NOT NULL AS moved
-    FROM synthetic_submissions s ${reviewAssignmentJoin}
-    WHERE s.id=${id} AND s."actorId" <> ${officer.operator.userId}
-      AND ${reviewAssignmentScope(officer)}`;
+  const routing = await data.routing.assignment(
+    id,
+    officer.operator.userId,
+    assignmentScope(officer),
+  );
   if (!routing) fail(404, "Tugasan sintetik tidak ditemui.");
-  const row = await tx.syntheticSubmission.findFirst({
-    where: { id, correction: null },
-  });
+  const row = await data.review.current(id);
   if (!row || row.actorId === officer.operator.userId)
     fail(404, "Tugasan sintetik tidak ditemui.");
+  // Parity gap: snapshot authority lives in synthetic-submissions (other group).
   await requireSyntheticSnapshotAuthority(tx, row);
   const review = await loadSyntheticReview(tx, row);
   return {
     ...review,
-    state: { ...review.state, scopeId: routing.district },
+    state: { ...review.state, scopeId: routing.district as z.infer<typeof district> },
     moved: routing.moved,
     actorId: row.actorId,
     previousId: row.previousId,
@@ -334,64 +313,18 @@ function readCursor(input: string | undefined) {
 }
 
 async function findReviewPage(
-  tx: Prisma.TransactionClient,
+  tx: SyntheticCoreTx,
   officer: ReviewOfficer,
   input: z.infer<typeof reviewQuery>,
   limit = reviewPageSize + 1,
 ) {
   const cursor = readCursor(input.cursor);
-  const range = cursor
-    ? Prisma.sql`AND (s."createdAt", s.id) < (${cursor[0]}::timestamptz, ${cursor[1]}::text)`
-    : Prisma.empty;
-  const event = (kinds: string[]) => Prisma.sql`EXISTS (
-    SELECT 1 FROM audit_logs a
-    WHERE a.target = s.id AND a.outcome = 'SUCCESS' AND a.action IN (${Prisma.join(kinds)})
-  )`;
-  const submitted = Prisma.sql`AND NOT ${event(actions)}`;
-  const awaitingRegistration = Prisma.sql`AND ${event([completeAction])} AND NOT ${event([registerAction, correctionAction])}`;
-  const filter = {
-    all: Prisma.empty,
-    action: officer.role === "PIC_KAWASAN" ? submitted : awaitingRegistration,
-    submitted,
-    correction: Prisma.sql`AND ${event([correctionAction])}`,
-    complete: awaitingRegistration,
-    registered: Prisma.sql`AND ${event([registerAction])}`,
-  }[input.view];
-  const search = input.search?.toLowerCase();
-  const prefix = search?.replace(/^synthetic-/, "");
-  const matches = !prefix
-    ? Prisma.empty
-    : search?.startsWith("synthetic-")
-      ? Prisma.sql`AND s."draftId" LIKE ${prefix + "%"} AND ${event([registerAction])}`
-      : Prisma.sql`AND s.id LIKE ${prefix + "%"}`;
-  // Apply district, assignment context and live company eligibility before
-  // the page limit. A revoked case cannot fill the page or leak a cursor.
-  return tx.$queryRaw<(Submission & { cursorTime: string })[]>`
-    SELECT s.id, s."draftId", s."actorId", s.snapshot,
-      to_char(s."createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorTime"
-    FROM synthetic_submissions s ${reviewAssignmentJoin}
-    WHERE ${reviewAssignmentScope(officer)}
-      AND s."actorId" <> ${officer.operator.userId}
-      AND NOT EXISTS (
-        SELECT 1 FROM synthetic_submissions next
-        WHERE next."draftId" = s."draftId" AND next."previousId" = s.id
-      )
-      AND (
-        (s.snapshot->>'capacity' = 'INDIVIDUAL' AND s.snapshot->'companyId' = 'null'::jsonb)
-        OR (s.snapshot->>'capacity' = 'COMPANY' AND EXISTS (
-          SELECT 1 FROM company_representatives r
-          JOIN companies company ON company.id = r."companyId"
-          WHERE r."userId" = s."actorId" AND r."companyId" = s.snapshot->>'companyId'
-            AND company.status = 'ACTIVE' AND r.status = 'VERIFIED'
-            AND r."startsAt" <= now() AND (r."endsAt" IS NULL OR r."endsAt" > now())
-        ))
-      )
-      ${range}
-      ${filter}
-      ${matches}
-    ORDER BY s."createdAt" DESC, s.id DESC
-    LIMIT ${limit}
-  `;
+  return reviewData(tx).review.page(assignmentScope(officer), {
+    view: input.view,
+    search: input.search,
+    cursor,
+    limit,
+  });
 }
 
 function comparisonSummary(
@@ -448,8 +381,9 @@ export async function syntheticReviewRoutes(portal: FastifyInstance) {
   portal.get("/reviews", async (req) => {
     const officer = await syntheticReviewOfficer(req);
     const input = reviewQuery.parse(req.query);
-    return db.$transaction(
-      async (tx) => {
+    return syntheticTransaction(
+      async (prismaTx) => {
+        const tx = asCore(prismaTx);
         await lockSyntheticOfficer(tx, officer);
         const rows = await findReviewPage(tx, officer, input);
         if (!officer.baselineAssignment && rows.length === 0) {
@@ -542,8 +476,9 @@ export async function syntheticReviewRoutes(portal: FastifyInstance) {
   portal.get("/reviews/:id/comparison", async (req) => {
     const officer = await syntheticReviewOfficer(req);
     const { id } = params.parse(req.params);
-    return db.$transaction(
-      async (tx) => {
+    return syntheticTransaction(
+      async (prismaTx) => {
+        const tx = asCore(prismaTx);
         const visible = await lockSyntheticReview(tx, id, officer, {
           forWrite: false,
         });
@@ -554,20 +489,12 @@ export async function syntheticReviewRoutes(portal: FastifyInstance) {
         );
         if (!visible.previousId)
           return { current, previous: null, unitChanges: [], newEvidence: [] };
-        const previousRow = await tx.syntheticSubmission.findFirst({
-          where: {
-            id: visible.previousId,
-            draftId: visible.state.caseId,
-            actorId: { not: officer.operator.userId },
-            ...(!visible.moved && { snapshot: { path: ["districtId"], equals: officer.district } }),
-          },
-          select: {
-            actorId: true,
-            draftVersion: true,
-            policyVersion: true,
-            snapshot: true,
-          },
-        });
+        const previousRow = await reviewData(tx).review.previous(
+          visible.previousId,
+          visible.state.caseId,
+          officer.operator.userId,
+          visible.moved ? null : officer.district,
+        );
         if (!previousRow)
           return { current, previous: null, unitChanges: [], newEvidence: [] };
         try {
@@ -623,13 +550,10 @@ export async function syntheticReviewRoutes(portal: FastifyInstance) {
     reply.header("Cache-Control", "private, no-store");
     const officer = await syntheticReviewOfficer(req);
     const { id } = params.parse(req.params);
-    return db.$transaction(async (tx) => {
+    return syntheticTransaction(async (prismaTx) => {
+      const tx = asCore(prismaTx);
       await lockSyntheticReview(tx, id, officer, { forWrite: false });
-      const rows = await tx.auditLog.findMany({
-        where: { target: id, action: precheckAction, outcome: "SUCCESS" },
-        select: { id: true, createdAt: true, metadata: true },
-        orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 20,
-      });
+      const rows = await reviewData(tx).review.history(id, precheckAction, 20);
       return { history: rows.map(({ id, createdAt, metadata }) => ({
         id, createdAt, ...recordedPrecheck.parse(metadata),
       })) };
@@ -640,7 +564,8 @@ export async function syntheticReviewRoutes(portal: FastifyInstance) {
     if (officer.role !== "PIC_KAWASAN") fail(403, "Semakan awal memerlukan PIC.");
     const { id } = params.parse(req.params);
     const input = precheckInput.parse(req.body);
-    return db.$transaction(async (tx) => {
+    return syntheticTransaction(async (prismaTx) => {
+      const tx = asCore(prismaTx);
       const { state, snapshot } = await lockSyntheticReview(tx, id, officer);
       if (state.status !== "SUBMITTED" || state.version !== input.version)
         fail(409, "Versi atau status semakan sudah berubah.");
@@ -654,10 +579,10 @@ export async function syntheticReviewRoutes(portal: FastifyInstance) {
             expectedEvidence: snapshot.evidence.length, cleanEvidence: eligible.length,
             unverifiedEvidence: eligible.filter((d) => current.get(d.id)?.verificationStatus === "UNVERIFIED").length,
           });
-      await tx.auditLog.create({ data: {
+      await tx.audit.append({
         target: id, actorId: officer.operator.userId, activeRole: officer.role,
         action: precheckAction, metadata: { version: state.version, result },
-      }});
+      });
       await lockSyntheticOfficer(tx,officer);
       return result;
     });
@@ -667,7 +592,8 @@ export async function syntheticReviewRoutes(portal: FastifyInstance) {
     const officer = await syntheticReviewOfficer(req);
     const { id } = params.parse(req.params);
     const input = edit.parse(req.body);
-    return db.$transaction(async (tx) => {
+    return syntheticTransaction(async (prismaTx) => {
+      const tx = asCore(prismaTx);
       const { state, snapshot, completerId, actorId, moved } =
         await lockSyntheticReview(tx, id, officer);
       if (input.action === "REGISTER" && moved &&
@@ -703,34 +629,31 @@ export async function syntheticReviewRoutes(portal: FastifyInstance) {
           state.caseId,
           snapshot.evidence,
         );
-      await tx.auditLog.create({
-        data: {
-          actorId: officer.operator.userId,
-          activeRole: officer.role,
-          target: id,
-          action:
-            input.action === "REGISTER"
-              ? registerAction
-              : input.action === "CONFIRM_COMPLETE"
-                ? completeAction
-                : correctionAction,
-          metadata: decision.audit,
-        },
+      await tx.audit.append({
+        actorId: officer.operator.userId,
+        activeRole: officer.role,
+        target: id,
+        action:
+          input.action === "REGISTER"
+            ? registerAction
+            : input.action === "CONFIRM_COMPLETE"
+              ? completeAction
+              : correctionAction,
+        metadata: decision.audit,
       });
-      await tx.notification.create({
-        data: {
-          userId: actorId,
-          type: "SYNTHETIC_REVIEW",
-          title: "Status permohonan latihan dikemas kini",
-          message:
-            input.action === "REQUEST_CORRECTION"
-              ? "PIC meminta pembetulan. Buka draf latihan untuk melihat perkara yang perlu dibaiki."
-              : input.action === "CONFIRM_COMPLETE"
-                ? "PIC mengesahkan kelengkapan. Permohonan latihan menunggu PPSK."
-                : "PPSK mendaftar permohonan latihan. Semak status dalam portal.",
-        },
+      await reviewData(tx).review.notify({
+        userId: actorId,
+        type: "SYNTHETIC_REVIEW",
+        title: "Status permohonan latihan dikemas kini",
+        message:
+          input.action === "REQUEST_CORRECTION"
+            ? "PIC meminta pembetulan. Buka draf latihan untuk melihat perkara yang perlu dibaiki."
+            : input.action === "CONFIRM_COMPLETE"
+              ? "PIC mengesahkan kelengkapan. Permohonan latihan menunggu PPSK."
+              : "PPSK mendaftar permohonan latihan. Semak status dalam portal.",
       });
       if (input.action === "REQUEST_CORRECTION" && trainingRemindersEnabled()) {
+        // Parity gap: the reminder outbox belongs to training-case-reminders.
         await enqueueCaseReminder(tx, id, "CASE_CORRECTION", { portalAlreadyNotified: true });
       }
       await lockSyntheticOfficer(tx, officer);

@@ -1,0 +1,292 @@
+{
+  "host": "sandbox 4 vCPU / 15 GiB; PostgreSQL 16 local; Oracle AI Database 26ai Free 23.26.4 (container, loopback)",
+  "note": "Synthetic lab measurement only; mutations rolled back; Oracle runtime pool poolMax=3 queueMax=12 by design (NJS-076 rejections at concurrency 16). Not a production performance acceptance.",
+  "runs": [
+    {
+      "file": "perf-pg.json",
+      "measuredAt": "2026-12-15T12:05:32.467Z",
+      "node": "v22.23.5",
+      "results": [
+        {
+          "provider": "postgres",
+          "concurrency": 1,
+          "operations": 1000,
+          "errors": 0,
+          "throughputPerSecond": 256.5,
+          "latencyMs": {
+            "all": {
+              "n": 1000,
+              "p50": 3.58,
+              "p95": 6.28,
+              "p99": 7.91
+            },
+            "read": {
+              "n": 600,
+              "p50": 3.32,
+              "p95": 6.09,
+              "p99": 7.71
+            },
+            "mutation": {
+              "n": 300,
+              "p50": 3.94,
+              "p95": 6.59,
+              "p99": 8.13
+            },
+            "contended": {
+              "n": 100,
+              "p50": 3.84,
+              "p95": 7.19,
+              "p99": 16.33
+            }
+          },
+          "contendedLockTarget": "seeded submission"
+        },
+        {
+          "provider": "postgres",
+          "concurrency": 4,
+          "operations": 1000,
+          "errors": 0,
+          "throughputPerSecond": 605.1,
+          "latencyMs": {
+            "all": {
+              "n": 1000,
+              "p50": 6.26,
+              "p95": 10.09,
+              "p99": 15.48
+            },
+            "read": {
+              "n": 600,
+              "p50": 5.96,
+              "p95": 9.99,
+              "p99": 15.8
+            },
+            "mutation": {
+              "n": 300,
+              "p50": 6.79,
+              "p95": 10.56,
+              "p99": 15.48
+            },
+            "contended": {
+              "n": 100,
+              "p50": 6.49,
+              "p95": 11.39,
+              "p99": 19.71
+            }
+          },
+          "contendedLockTarget": "seeded submission"
+        },
+        {
+          "provider": "postgres",
+          "concurrency": 8,
+          "operations": 1000,
+          "errors": 0,
+          "throughputPerSecond": 698,
+          "latencyMs": {
+            "all": {
+              "n": 1000,
+              "p50": 10.55,
+              "p95": 18.91,
+              "p99": 23.67
+            },
+            "read": {
+              "n": 600,
+              "p50": 10.19,
+              "p95": 18.34,
+              "p99": 23.05
+            },
+            "mutation": {
+              "n": 300,
+              "p50": 11.03,
+              "p95": 19.16,
+              "p99": 23.87
+            },
+            "contended": {
+              "n": 100,
+              "p50": 11.29,
+              "p95": 22.99,
+              "p99": 25.73
+            }
+          },
+          "contendedLockTarget": "seeded submission"
+        },
+        {
+          "provider": "postgres",
+          "concurrency": 16,
+          "operations": 1000,
+          "errors": 0,
+          "throughputPerSecond": 673.2,
+          "latencyMs": {
+            "all": {
+              "n": 1000,
+              "p50": 23.08,
+              "p95": 33.39,
+              "p99": 37.48
+            },
+            "read": {
+              "n": 600,
+              "p50": 23.09,
+              "p95": 32.64,
+              "p99": 39.34
+            },
+            "mutation": {
+              "n": 300,
+              "p50": 22.57,
+              "p95": 33.84,
+              "p99": 35.54
+            },
+            "contended": {
+              "n": 100,
+              "p50": 25.66,
+              "p95": 34.03,
+              "p99": 36.25
+            }
+          },
+          "contendedLockTarget": "seeded submission"
+        }
+      ]
+    },
+    {
+      "file": "perf-ora.json",
+      "measuredAt": "2026-12-15T12:05:39.409Z",
+      "node": "v22.23.5",
+      "results": [
+        {
+          "provider": "oracle",
+          "concurrency": 1,
+          "operations": 1000,
+          "errors": 0,
+          "throughputPerSecond": 301.3,
+          "latencyMs": {
+            "all": {
+              "n": 1000,
+              "p50": 2.77,
+              "p95": 7.9,
+              "p99": 11.37
+            },
+            "read": {
+              "n": 600,
+              "p50": 1.74,
+              "p95": 4.64,
+              "p99": 6.96
+            },
+            "mutation": {
+              "n": 300,
+              "p50": 4.46,
+              "p95": 9.11,
+              "p99": 13.2
+            },
+            "contended": {
+              "n": 100,
+              "p50": 4.6,
+              "p95": 9.94,
+              "p99": 15.78
+            }
+          },
+          "contendedLockTarget": "seeded submission"
+        },
+        {
+          "provider": "oracle",
+          "concurrency": 4,
+          "operations": 1000,
+          "errors": 0,
+          "throughputPerSecond": 971.7,
+          "latencyMs": {
+            "all": {
+              "n": 1000,
+              "p50": 2.4,
+              "p95": 5.76,
+              "p99": 8.17
+            },
+            "read": {
+              "n": 600,
+              "p50": 1.85,
+              "p95": 3.51,
+              "p99": 6.69
+            },
+            "mutation": {
+              "n": 300,
+              "p50": 4.03,
+              "p95": 6.11,
+              "p99": 7.6
+            },
+            "contended": {
+              "n": 100,
+              "p50": 4.39,
+              "p95": 8.03,
+              "p99": 9.71
+            }
+          },
+          "contendedLockTarget": "seeded submission"
+        },
+        {
+          "provider": "oracle",
+          "concurrency": 8,
+          "operations": 1000,
+          "errors": 0,
+          "throughputPerSecond": 1036,
+          "latencyMs": {
+            "all": {
+              "n": 1000,
+              "p50": 2.3,
+              "p95": 5.49,
+              "p99": 7.93
+            },
+            "read": {
+              "n": 600,
+              "p50": 1.76,
+              "p95": 3.44,
+              "p99": 5.4
+            },
+            "mutation": {
+              "n": 300,
+              "p50": 3.98,
+              "p95": 6.21,
+              "p99": 15.61
+            },
+            "contended": {
+              "n": 100,
+              "p50": 4.32,
+              "p95": 6.63,
+              "p99": 11.03
+            }
+          },
+          "contendedLockTarget": "seeded submission"
+        },
+        {
+          "provider": "oracle",
+          "concurrency": 16,
+          "operations": 1000,
+          "errors": 985,
+          "throughputPerSecond": 349,
+          "latencyMs": {
+            "all": {
+              "n": 15,
+              "p50": 37.96,
+              "p95": 42.9,
+              "p99": 42.9
+            },
+            "read": {
+              "n": 11,
+              "p50": 33.77,
+              "p95": 42.9,
+              "p99": 42.9
+            },
+            "mutation": {
+              "n": 3,
+              "p50": 37.96,
+              "p95": 38.13,
+              "p99": 38.13
+            },
+            "contended": {
+              "n": 1,
+              "p50": 42.77,
+              "p95": 42.77,
+              "p99": 42.77
+            }
+          },
+          "contendedLockTarget": "seeded submission"
+        }
+      ]
+    }
+  ]
+}

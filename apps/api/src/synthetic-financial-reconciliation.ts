@@ -3,6 +3,9 @@ import { MOCK_UNIT_FEE_SEN } from "./synthetic-owner-policy.js";
 import { legacyFirstPayment } from "./synthetic-portal-billing.js";
 import { replayCompletion } from "./synthetic-completion-journal.js";
 import { fail } from "./auth.js";
+import { financeData } from "./synthetic-store/finance.js";
+import { asCore } from "./synthetic-store/pg-only.js";
+import type { SyntheticCoreTx } from "./synthetic-store/types.js";
 
 type Entry = {
   stage: 1 | 2;
@@ -17,14 +20,17 @@ const key = (
 ) => entry.stage + ":" + entry.event;
 
 export async function reconcileSyntheticLedger(
-  tx: Prisma.TransactionClient,
+  transaction: SyntheticCoreTx | Prisma.TransactionClient,
   submissionId: string,
   caseId: string,
   unitIds: readonly string[],
   scopes: { unitId: string; floorId: string }[],
   apply: boolean,
 ) {
+  const tx = asCore(transaction);
+  const journal = financeData(tx).entries;
   const first = await legacyFirstPayment(tx, submissionId);
+  // The stage-2 replay belongs to the completion journal (not yet ported).
   const second = await replayCompletion(tx, submissionId, scopes);
   const expected: Entry[] = [];
   const ids = new Set(unitIds);
@@ -87,17 +93,9 @@ export async function reconcileSyntheticLedger(
   )
     fail(409, "Amaun jurnal asal di luar had integer sen.");
 
-  const entries = await tx.syntheticFinancialEntry.findMany({
-    where: { submissionId },
-    orderBy: [{ stage: "asc" }, { event: "asc" }],
-    select: {
-      stage: true,
-      event: true,
-      invoiceId: true,
-      amountSen: true,
-      createdAt: true,
-    },
-  });
+  const entries = (await journal.list(submissionId)).map(
+    ({ stage, event, invoiceId, amountSen, createdAt }) => ({ stage, event, invoiceId, amountSen, createdAt }),
+  );
   const actualSlots = new Map(entries.map((entry) => [key(entry), entry]));
   const expectedSlots = new Set(expected.map(key));
   const conflicts: { stage: number; event: string; reason: string }[] = [];
@@ -124,13 +122,10 @@ export async function reconcileSyntheticLedger(
       });
   }
   if (missing.length) {
-    const elsewhere = await tx.syntheticFinancialEntry.findMany({
-      where: {
-        submissionId: { not: submissionId },
-        OR: missing.map(({ invoiceId, event }) => ({ invoiceId, event })),
-      },
-      select: { invoiceId: true, event: true },
-    });
+    const elsewhere = await journal.referencedElsewhere(
+      submissionId,
+      missing.map(({ invoiceId, event }) => ({ invoiceId, event })),
+    );
     for (const entry of missing) {
       if (
         elsewhere.some(
@@ -148,9 +143,7 @@ export async function reconcileSyntheticLedger(
   if (apply && conflicts.length)
     fail(409, "Padanan bercanggah. Tiada catatan ditambah.");
   if (apply && missing.length)
-    await tx.syntheticFinancialEntry.createMany({
-      data: missing.map((entry) => ({ ...entry, submissionId })),
-    });
+    await journal.appendMany(missing.map((entry) => ({ ...entry, submissionId })));
   const totals = (source: { event: string; amountSen: number }[]) => {
     const invoices = source
       .filter((item) => item.event === "INVOICE")

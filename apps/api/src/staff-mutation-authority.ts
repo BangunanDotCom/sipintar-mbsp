@@ -2,17 +2,22 @@ import { Prisma } from "@prisma/client";
 import { fail } from "./auth.js";
 
 type Tx = Prisma.TransactionClient;
-type StaffSession = {
+export type StaffOperator = {
   id: string;
   userId: string;
   activeRole: string | null;
   csrfHash: string;
 };
 type Scope = { district: string; allowGlobal: boolean } | { globalOnly: true };
+// `district` is the Oracle-line shorthand (district or global assignment);
+// `scope` is the stricter K15 form. When both are given, `scope` wins.
+export type StaffMutationOptions = { targets?: string[]; scope?: Scope; district?: string };
+export const staffAuthorityChanged =
+  "Kuasa atau sesi pegawai sudah berubah. Muat semula halaman.";
 
 export async function assertStaffAuthority(
   tx: Tx,
-  operator: StaffSession,
+  operator: StaffOperator,
   permission: string,
   scope?: Scope,
 ) {
@@ -41,24 +46,26 @@ export async function assertStaffAuthority(
         ${districtFilter}
     ) AS allowed`;
   if (!result?.allowed)
-    fail(403, "Kuasa atau sesi pegawai sudah berubah. Muat semula halaman.");
+    fail(403, staffAuthorityChanged);
 }
 
 export async function withStaffAuthority<T>(
   tx: Tx,
-  operator: StaffSession,
+  operator: StaffOperator,
   permission: string,
   mutate: () => Promise<T>,
-  options: { targets?: string[]; scope?: Scope } = {},
+  options: StaffMutationOptions = {},
 ) {
+  const scope: Scope | undefined =
+    options.scope ?? (options.district ? { district: options.district, allowGlobal: true } : undefined);
   // Lock actors and affected users in the same order across protected writes.
   const ids = [...new Set([operator.userId, ...(options.targets ?? [])])];
   await tx.$queryRaw`SELECT id FROM users WHERE id IN (${Prisma.join(ids)}) ORDER BY id FOR NO KEY UPDATE`;
   await tx.$queryRaw`SELECT id FROM user_role_assignments
     WHERE "userId"=${operator.userId} AND "roleId"=${operator.activeRole} ORDER BY id FOR SHARE`;
   await tx.$queryRaw`SELECT id FROM sessions WHERE id=${operator.id} FOR SHARE`;
-  await assertStaffAuthority(tx, operator, permission, options.scope);
+  await assertStaffAuthority(tx, operator, permission, scope);
   const result = await mutate();
-  await assertStaffAuthority(tx, operator, permission, options.scope);
+  await assertStaffAuthority(tx, operator, permission, scope);
   return result;
 }

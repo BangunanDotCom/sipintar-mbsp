@@ -1,6 +1,5 @@
-import { Prisma } from "@prisma/client";
+import type { Prisma } from "@prisma/client";
 import {
-  completionEvent as eventName,
   completionEventRole,
   completionStoredMetadata,
 } from "../../../packages/shared/src/synthetic-completion-contract.js";
@@ -12,10 +11,10 @@ import {
   assertCompletionHistoryCount,
 } from "../../../packages/shared/src/synthetic-completion.js";
 import { fail } from "./auth.js";
-type Tx = Prisma.TransactionClient;
-
-const versionSql = Prisma.sql`CASE WHEN metadata->>'version' ~ '^[1-9][0-9]{0,3}$'
-  THEN (metadata->>'version')::integer ELSE NULL END`;
+import { completionData } from "./synthetic-store/completion.js";
+import { asCore } from "./synthetic-store/pg-only.js";
+import type { SyntheticCoreTx } from "./synthetic-store/types.js";
+type Tx = SyntheticCoreTx | Prisma.TransactionClient;
 
 export async function replayCompletion(
   tx: Tx,
@@ -23,21 +22,8 @@ export async function replayCompletion(
   scopes: { unitId: string; floorId: string }[],
   outboxId?: string,
 ) {
-  const journal = outboxId
-    ? Prisma.sql`public.staylink_outbox_claimed_events(${outboxId}::text) WHERE action=${eventName}`
-    : Prisma.sql`audit_logs WHERE target=${id} AND action=${eventName} AND outcome='SUCCESS'`;
-  const [head] = await tx.$queryRaw<
-    {
-      count: number;
-      distinctCount: number;
-      maximum: number;
-      bytes: bigint;
-    }[]
-  >`SELECT count(*)::int AS count,
-    count(DISTINCT ${versionSql})::int AS "distinctCount",
-    COALESCE(max(${versionSql}),0)::int AS maximum,
-    COALESCE(sum(octet_length(metadata::text)),0)::bigint AS bytes
-    FROM ${journal}`;
+  const journal = completionData(asCore(tx)).journal;
+  const head = await journal.head(id, outboxId);
   try {
     assertCompletionHistoryCount(head.count);
   } catch {
@@ -59,15 +45,7 @@ export async function replayCompletion(
     offset += completionHistorySegmentSize
   ) {
     const end = Math.min(head.count, offset + completionHistorySegmentSize);
-    const events = await tx.$queryRaw<
-      {
-        actorId: string | null;
-        activeRole: string | null;
-        metadata: Prisma.JsonValue;
-      }[]
-    >`SELECT "actorId","activeRole",metadata FROM ${journal}
-        AND ${versionSql}>${offset} AND ${versionSql}<=${end}
-      ORDER BY ${versionSql}, id LIMIT ${completionHistorySegmentSize + 1}`;
+    const events = await journal.segment(id, offset, end, completionHistorySegmentSize + 1, outboxId);
     if (events.length !== end - offset)
       fail(409, "Segmen sejarah latihan tidak konsisten.");
     for (const { actorId, activeRole, metadata } of events) {
@@ -110,11 +88,8 @@ export async function assertCompletionAppendBudget(
   id: string,
   metadata: Prisma.InputJsonValue,
 ) {
-  const [result] = await tx.$queryRaw<{ bytes: bigint }[]>`
-    SELECT (COALESCE(sum(octet_length(metadata::text)),0) +
-      octet_length((${JSON.stringify(metadata)}::jsonb)::text))::bigint AS bytes
-    FROM audit_logs WHERE target=${id} AND action=${eventName} AND outcome='SUCCESS'`;
-  if (result.bytes > BigInt(completionHistoryByteLimit))
+  const bytes = await completionData(asCore(tx)).journal.bytesWith(id, metadata);
+  if (bytes > BigInt(completionHistoryByteLimit))
     fail(409, "Peralihan latihan melebihi had data sejarah.");
 }
 

@@ -1,9 +1,13 @@
+import { syntheticCompletionOpen } from "./synthetic-store/gates.js";
+import { syntheticAuth } from "./synthetic-store/registry.js";
 import type { Prisma } from "@prisma/client";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { authorize, fail } from "./auth.js";
-import { completionSandbox } from "./synthetic-completion-gate.js";
-import { lockSyntheticPortalSession } from "./synthetic-portal-session.js";
+import type { ObservedPortalSession } from "./synthetic-portal-session.js";
+import { asCore } from "./synthetic-store/pg-only.js";
+import { reviewData } from "./synthetic-store/review.js";
+import type { SyntheticCoreTx } from "./synthetic-store/types.js";
 import { caseDistrict, lockTrainingCaseDraft } from "./synthetic-review-routing.js";
 import { loadSyntheticReview } from "./synthetic-portal-review.js";
 import { requireSyntheticSnapshotAuthority } from "./synthetic-submissions.js";
@@ -19,7 +23,7 @@ const district = z.enum(["SPU", "SPT", "SPS"]);
 export type FinanceRole = "KEWANGAN" | "PEGAWAI_KEWANGAN_KANAN" | "PENGARAH_BANGUNAN";
 
 export function syntheticFinanceAssignment(env = process.env, role: FinanceRole = "KEWANGAN") {
-  if (!completionSandbox(env) || env.STAYLINK_SYNTHETIC_COMPLETION !== "true")
+  if (!syntheticCompletionOpen(env) || env.STAYLINK_SYNTHETIC_COMPLETION !== "true")
     return null;
   try {
     const raw = JSON.parse(env.STAYLINK_SYNTHETIC_COMPLETION_ASSIGNMENTS ?? "");
@@ -37,7 +41,7 @@ export function syntheticFinanceAssignment(env = process.env, role: FinanceRole 
 export async function syntheticFinanceOfficer(req: FastifyRequest, role: FinanceRole = "KEWANGAN") {
   const assignment = syntheticFinanceAssignment(process.env, role);
   if (!assignment) fail(404, "Tugasan kewangan latihan tidak tersedia.");
-  const operator = await authorize(req, "profile");
+  const operator = await authorize(req, "profile", syntheticAuth());
   if (
     operator.activeRole !== role ||
     operator.user.kind !== "OFFICER" ||
@@ -54,29 +58,37 @@ export async function syntheticFinanceOfficer(req: FastifyRequest, role: Finance
 
 export type FinanceOfficer = Awaited<ReturnType<typeof syntheticFinanceOfficer>>;
 
+/**
+ * K15 database-time gate for a Finance officer (session, MFA, current
+ * appointment, district scope), on either provider.
+ */
+export async function lockFinanceActor(
+  tx: SyntheticCoreTx | Prisma.TransactionClient,
+  officer: { operator: ObservedPortalSession; role: FinanceRole; district: string },
+) {
+  // The session's active role must be the Finance role being exercised
+  // (syntheticFinanceOfficer checks the same before any transaction).
+  if (officer.operator.activeRole !== officer.role)
+    fail(403, "Tugasan atau sesi portal sudah berubah. Muat semula halaman.");
+  await asCore(tx).lockPortalSession(officer.operator, officer.role, officer.district);
+}
+
 /** Locks the officer's session and the case, as lockSyntheticReview does. */
 export async function lockFinanceCase(
-  tx: Prisma.TransactionClient,
+  transaction: SyntheticCoreTx | Prisma.TransactionClient,
   id: string,
   officer: FinanceOfficer,
   options: { forWrite: boolean } = { forWrite: true },
 ) {
-  await lockSyntheticPortalSession(
-    tx,
-    officer.operator,
-    officer.role,
-    officer.district,
-  );
+  const core = asCore(transaction);
+  await lockFinanceActor(core, officer);
+  const tx = core;
   if (options.forWrite) {
     await lockTrainingCaseDraft(tx, id);
-    await tx.$queryRaw`SELECT id FROM synthetic_submissions WHERE id = ${id} FOR UPDATE`;
+    await core.submissions.lock(id);
   }
-  const row = await tx.syntheticSubmission.findFirst({
-    where: {
-      id,
-      correction: null,
-    },
-  });
+  // The live (uncorrected) submission, as the review port reads it.
+  const row = await reviewData(tx).review.current(id);
   if (
     !row ||
     row.actorId === officer.operator.userId ||

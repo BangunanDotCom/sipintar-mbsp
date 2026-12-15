@@ -1,0 +1,12 @@
+# Unified RC verification at 0a2f85d (merge of PR #90 2c54985 + Oracle DDL 014 fb461dd) — 2026-12-15
+# Local container, PostgreSQL 16, synthetic data only, SMTP stand-in (fake Mailpit). Not GitHub CI.
+typecheck / lint / build: pass
+unit (vitest --exclude tests/api.test.ts): 426 passed, 82 skipped, 0 failed (oracle-contract incl. 014 inventory passes)
+PG API (tests/api.test.ts, fresh DB): 106 passed, 1 skipped
+completion journey (16-account kit): PREFLIGHT_OK, 1 passed
+browser, plain harness (single loopback source): 21 passed, 15 skipped, 6 failed
+  cause: the Oracle-line portal.spec.ts performs more logins than the 10 / 15 min auth limiter allows from one source
+  (page shows "Rate limit exceeded, retry in 14 minutes"); each failing test passes alone. Limiter NOT changed.
+browser, Oracle-line parity proxy (separate loopback source per test, limiter active; run-browser-parity.sh): 27 passed, 15 skipped, 0 failed
+HTTPS completion (TLS stand-in): 2 passed
+Not run on RC: HTTPS demo/personal, kit scope, Oracle (no database), real Nginx/Mailpit.

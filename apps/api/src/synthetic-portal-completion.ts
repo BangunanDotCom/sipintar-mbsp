@@ -1,3 +1,8 @@
+import { syntheticCompletionOpen } from "./synthetic-store/gates.js";
+import { syntheticTransaction, syntheticAuth } from "./synthetic-store/registry.js";
+import {
+  syntheticAuthorizedDraft,
+} from "./synthetic-store/delegation.js";
 import { bindBktPaperAttachments, bktAttachmentsEnabled, registerBktAttachments } from "./synthetic-bkt-attachments.js";
 import { enqueueCompletionReminders } from "./training-case-reminders.js";
 import { syntheticRecordOverlay, recordAction, reopenDecision, exceptionalReopenRequest, exceptionalReopenReview, exceptionalReopenDecision, exceptionalReopenRole } from "./synthetic-record-overlay.js";
@@ -15,12 +20,14 @@ import {
   completionProvider as provider,
   unicodeLetterTemplate,
 } from "../../../packages/shared/src/synthetic-completion-contract.js";
-import { completionSandbox } from "./synthetic-completion-gate.js";
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { Prisma } from "@prisma/client";
+import type { Prisma } from "@prisma/client";
 import { z } from "zod";
-import { caseDistrict, effectiveCaseDistrict, reviewAssignmentJoin, reviewAssignmentScope } from "./synthetic-review-routing.js";
+import { caseDistrict } from "./synthetic-review-routing.js";
+import { completionData } from "./synthetic-store/completion.js";
+import { asCore } from "./synthetic-store/pg-only.js";
+import type { SyntheticCoreTx } from "./synthetic-store/types.js";
 import {
   applyCompletion,
   expiredDecisionScopes,
@@ -32,8 +39,6 @@ import {
 } from "../../../packages/shared/src/synthetic-completion.js";
 import { applicant } from "./application-drafts.js";
 import { authorize, fail, session } from "./auth.js";
-import { db } from "./core.js";
-import { authorizedDraft } from "./premise-floors.js";
 import { firstPaymentSettled } from "./synthetic-portal-billing.js";
 import { syntheticPaymentStanding } from "./synthetic-financial-adjustments.js";
 import {
@@ -41,10 +46,7 @@ import {
   loadSyntheticReview,
   syntheticReviewOfficer,
 } from "./synthetic-portal-review.js";
-import {
-  lockSyntheticApplicantSession,
-  lockSyntheticPortalSession,
-} from "./synthetic-portal-session.js";
+import { lockSyntheticApplicantSession } from "./synthetic-portal-session.js";
 import { requireSyntheticSnapshotAuthority } from "./synthetic-submissions.js";
 import { verifyMockCallback } from "./synthetic-billing.js";
 import { syntheticFinanceOfficer } from "./synthetic-finance-officer.js";
@@ -71,7 +73,9 @@ const letterParam = z.strictObject({
   id: uuid,
   number: z.coerce.number().int().positive().max(completionHistoryLimit),
 });
-type Tx = Prisma.TransactionClient;
+type Tx = SyntheticCoreTx;
+// Calls into modules owned by other groups that still take a Prisma
+// transaction. Each is an Oracle parity gap and fails closed (501) on Oracle.
 type Scope = { unitId: string; floorId: string };
 type Case = {
   scopes: Scope[];
@@ -139,7 +143,7 @@ type State = Awaited<ReturnType<typeof stateFor>>;
 
 export async function syntheticCompletionRoutes(portal: FastifyInstance) {
   // Registered only by the PostgreSQL synthetic portal gate.
-  if (!completionSandbox()) return;
+  if (!syntheticCompletionOpen()) return;
   const config = completionConfig();
   if (!config) return;
   await portal.register(async (api) => registerCompletion(api, config));
@@ -151,7 +155,7 @@ function registerCompletion(api: FastifyInstance, config: Config) {
   const recordsEnabled = process.env.STAYLINK_SYNTHETIC_RECORDS === "true";
   const reopenEnabled = recordsEnabled && process.env.STAYLINK_SYNTHETIC_REOPEN === "true";
   async function assigned(req: FastifyRequest) {
-    const officer = await authorize(req, "profile");
+    const officer = await authorize(req, "profile", syntheticAuth());
     const role = z.enum(completionRoles).safeParse(officer.activeRole);
     if (
       !role.success ||
@@ -163,18 +167,9 @@ function registerCompletion(api: FastifyInstance, config: Config) {
   }
 
   async function lockedRow(tx: Tx, id: string, area?: string, forWrite = true) {
-    if (forWrite && area) {
-      await tx.$queryRaw`SELECT id FROM synthetic_submissions
-        WHERE id = ${id} FOR UPDATE`;
-    } else if (forWrite) {
-      await tx.$queryRaw`SELECT id FROM synthetic_submissions WHERE id = ${id} FOR UPDATE`;
-    }
-    const row = await tx.syntheticSubmission.findFirst({
-      where: {
-        id,
-        correction: null,
-      },
-    });
+    const data = completionData(tx);
+    if (forWrite) await data.submissions.lock(id);
+    const row = await data.submissions.active(id);
     if (!row || (area && (await caseDistrict(tx, id)) !== area))
       fail(404, "Serahan latihan tidak ditemui.");
     await requireSyntheticSnapshotAuthority(tx, row);
@@ -186,15 +181,16 @@ function registerCompletion(api: FastifyInstance, config: Config) {
 
   async function assignedCase(tx: Tx, req: FastifyRequest, id: string) {
     const { officer, role } = await assigned(req);
-    await lockSyntheticPortalSession(tx, officer, role, district);
+    await tx.lockPortalSession(officer, role, district);
     const record = await lockedRow(tx, id, district);
     if (record.row.actorId === officer.userId)
       fail(404, "Serahan latihan tidak ditemui.");
     return { record, operator: officer, actor: { userId: officer.userId, role } };
   }
 
-  if (bktAttachmentsEnabled()) registerBktAttachments(api, async (tx, req, id, write) => {
-    const initial = await session(req);
+  if (bktAttachmentsEnabled()) registerBktAttachments(api, async (raw, req, id, write) => {
+    const tx = asCore(raw);
+    const initial = await session(req, true, syntheticAuth());
     const manager = initial.activeRole === "PIC_KAWASAN" || initial.activeRole === "PPSK"
       ? await syntheticReviewOfficer(req)
       : null;
@@ -205,14 +201,14 @@ function registerCompletion(api: FastifyInstance, config: Config) {
       if (!state.bkt || review.status !== "REGISTERED")
         fail(404,"Lampiran BKT latihan tidak ditemui.");
       return { state,actor:{role:manager.role,userId:manager.operator.userId},
-        recheck:()=>lockSyntheticPortalSession(tx,manager.operator,manager.role,district) };
+        recheck:()=>tx.lockPortalSession(manager.operator,manager.role,district) };
     }
     const {record, operator, actor} = await assignedCase(tx,req,id);
     const state = await stateFor(tx,id,record.scopes);
     if (!state.bkt || (["PERANCANG_BANDAR","KEJURUTERAAN"].includes(actor.role)
       && !state.referral?.departments.some((department)=>department===actor.role)))
       fail(404,"Lampiran BKT latihan tidak ditemui.");
-    return {state,actor,recheck:()=>lockSyntheticPortalSession(tx,operator,actor.role,district)};
+    return {state,actor,recheck:()=>tx.lockPortalSession(operator,actor.role,district)};
   });
 
   async function mutate(
@@ -290,12 +286,10 @@ function registerCompletion(api: FastifyInstance, config: Config) {
         command,
       };
       await assertCompletionAppendBudget(tx,id,metadata);
-      await tx.auditLog.create({
-        data: {
-          target:id, action:eventName, actorId:actor.userId,
-          activeRole:actor.userId === provider ? null : actor.role,
-          metadata,
-        },
+      await tx.audit.append({
+        target:id, action:eventName, actorId:actor.userId,
+        activeRole:actor.userId === provider ? null : actor.role,
+        metadata,
       });
       if (trainingRemindersEnabled())
         await enqueueCompletionReminders(tx, id, command.action, result.state, timestamp);
@@ -377,7 +371,7 @@ function registerCompletion(api: FastifyInstance, config: Config) {
       format: z.enum(["json", "csv"]).default("json"),
       view: z.enum(["all", "open", "overdue", "closed"]).default("all"),
     }).parse(req.query);
-    const initial = await session(req);
+    const initial = await session(req, true, syntheticAuth());
     const manager = ["PIC_KAWASAN", "PPSK"].includes(initial.activeRole ?? "")
       ? await syntheticReviewOfficer(req)
       : null;
@@ -387,24 +381,17 @@ function registerCompletion(api: FastifyInstance, config: Config) {
       ? { officer: manager.operator, role: manager.role }
       : await assigned(req);
     if (format === "csv" && !manager) fail(403, "Eksport latihan memerlukan PIC atau PPSK.");
-    const result = await db.$transaction(
-      async (tx) => {
-        await lockSyntheticPortalSession(tx, officer, role, district);
-        const rows = await tx.$queryRaw<
-          { id: string }[]
-        >`SELECT s.id FROM synthetic_submissions s
-        ${reviewAssignmentJoin}
-        WHERE ${manager ? reviewAssignmentScope(manager) : Prisma.sql`${effectiveCaseDistrict} = ${district}`}
-          AND s."actorId" <> ${officer.userId}
-          AND NOT EXISTS (SELECT 1 FROM synthetic_submissions child WHERE child."previousId" = s.id)
-          AND (
-            EXISTS (SELECT 1 FROM audit_logs a WHERE a.target = s.id AND a.action = ${eventName} AND a.outcome = 'SUCCESS')
-            OR (${bktEnabled && role === "URUS_SETIA_JK"} AND EXISTS (
-              SELECT 1 FROM audit_logs a WHERE a.target = s.id AND a.outcome = 'SUCCESS'
-                AND a.action = 'SYNTHETIC_PORTAL_INVOICE_SETTLED'
-            ))
-          )
-        ORDER BY s."createdAt" DESC, s.id LIMIT ${summaryCap + 1}`;
+    const result = await syntheticTransaction(
+      async (raw) => {
+        const tx = asCore(raw);
+        await tx.lockPortalSession(officer, role, district);
+        const rows = await completionData(tx).submissions.queue({
+          district,
+          manager,
+          excludedActorId: officer.userId,
+          includeSettledFirstPayment: bktEnabled && role === "URUS_SETIA_JK",
+          limit: summaryCap + 1,
+        });
         // F-07: totals cover every eligible case, not only the listed page.
         const cases = [];
         const summary = {
@@ -471,8 +458,9 @@ function registerCompletion(api: FastifyInstance, config: Config) {
     const officer = await syntheticReviewOfficer(req);
     if (officer.district !== district)
       fail(404, "Tiada pelantikan latihan dalam skop ini.");
-    return db.$transaction(
-      async (tx) => {
+    return syntheticTransaction(
+      async (raw) => {
+        const tx = asCore(raw);
         const { snapshot } = await lockSyntheticReview(tx, id, officer, {
           forWrite: false,
         });
@@ -493,12 +481,10 @@ function registerCompletion(api: FastifyInstance, config: Config) {
     const officer = await syntheticReviewOfficer(req);
     if (officer.role !== "PPSK" || officer.district !== district)
       fail(404, "Lejar latihan tidak tersedia.");
-    const entries = await db.$transaction(async (tx) => {
+    const entries = await syntheticTransaction(async (raw) => {
+      const tx = asCore(raw);
       await lockSyntheticReview(tx, id, officer, { forWrite:false });
-      return tx.syntheticFinancialEntry.findMany({
-        where:{submissionId:id},orderBy:[{stage:"asc"},{createdAt:"asc"},{id:"asc"}],
-        select:{stage:true,event:true,invoiceId:true,amountSen:true,createdAt:true},
-      });
+      return completionData(tx).ledger.entries(id);
     }, {isolationLevel:"RepeatableRead"});
     if (format === "json") return {entries};
     return reply.header("Content-Disposition", 'attachment; filename="staylink-lejar-latihan.csv"')
@@ -516,31 +502,31 @@ function registerCompletion(api: FastifyInstance, config: Config) {
       (apply && process.env.STAYLINK_SYNTHETIC_LEDGER_BACKFILL !== "true")
     ) fail(404, "Padanan lejar latihan tidak tersedia.");
     const { id } = idParam.parse(req.params);
-    return db.$transaction(async (tx) => {
+    return syntheticTransaction(async (raw) => {
+      const tx = asCore(raw);
       const { state, snapshot } = await lockSyntheticReview(tx, id, officer, { forWrite: apply });
-      const report = await reconcileSyntheticLedger(
-        tx, id, state.caseId, snapshot.units.map(({ id }) => id), inventory(snapshot).scopes, apply,
+      const report = await reconcileSyntheticLedger(tx, id, state.caseId, snapshot.units.map(({ id }) => id), inventory(snapshot).scopes, apply,
       );
       // K11: idempotent invoice-version backfill and reconciliation.
       const versions = await reconcileInvoiceVersions(tx, id, apply);
       if (versions.added > 0 || versions.voided > 0)
-        await tx.auditLog.create({ data: {
+        await tx.audit.append({
           actorId: officer.operator.userId,
           activeRole: officer.role,
           target: id,
           action: "SYNTHETIC_INVOICE_VERSIONS_BACKFILLED",
           metadata: { missing: versions.missing, voidsMissing: versions.voidsMissing },
-        } });
+        });
       if (report.added > 0) {
-        await tx.auditLog.create({ data: {
+        await tx.audit.append({
           actorId: officer.operator.userId,
           activeRole: officer.role,
           target: id,
           action: "SYNTHETIC_LEDGER_BACKFILLED",
           metadata: { slots: report.missing },
-        } });
+        });
       }
-      if (apply) await lockSyntheticPortalSession(tx,officer.operator,officer.role,officer.district);
+      if (apply) await tx.lockPortalSession(officer.operator,officer.role,officer.district);
       return { ...report, versions };
     }, apply ? undefined : { isolationLevel: "RepeatableRead" });
   }
@@ -558,7 +544,7 @@ function registerCompletion(api: FastifyInstance, config: Config) {
   const exceptionRole = exceptionalReopenRole();
   async function recordsOfficer(req:FastifyRequest) {
     if (!recordsEnabled) fail(404, "Daftar rekod latihan tidak tersedia.");
-    const initial = await session(req);
+    const initial = await session(req, true, syntheticAuth());
     if (initial.activeRole === "REKOD") {
       const { officer, role } = await assigned(req);
       if (role !== "REKOD") fail(404, "Daftar rekod latihan tidak tersedia.");
@@ -568,7 +554,7 @@ function registerCompletion(api: FastifyInstance, config: Config) {
       // K22: the configured higher-level officer must hold the synthetic
       // appointment for this district with a verified MFA session; database-
       // time authority is re-checked when the register is locked.
-      const officer = await authorize(req, "profile");
+      const officer = await authorize(req, "profile", syntheticAuth());
       const appointed = (assignments as Record<string, string | undefined>)[exceptionRole];
       if (officer.activeRole !== exceptionRole || officer.user.kind !== "OFFICER" || !officer.mfaVerified ||
           !appointed || officer.userId !== appointed ||
@@ -585,7 +571,7 @@ function registerCompletion(api: FastifyInstance, config: Config) {
   async function archivedCase(tx: Tx, id: string, officer: RecordsOfficer, forWrite: boolean) {
     if (!officer.manager) {
       // Database-time authority before reading; the case must be in the district.
-      await lockSyntheticPortalSession(tx, officer.operator, officer.role, district);
+      await tx.lockPortalSession(officer.operator, officer.role, district);
       const record = await lockedRow(tx, id, district, forWrite);
       const state = await stateFor(tx, id, record.scopes);
       if (!state.closed)
@@ -632,7 +618,7 @@ function registerCompletion(api: FastifyInstance, config: Config) {
   // reviewed waivers) in this district. Read-only; decisions use the
   // existing records and waiver routes.
   api.get("/completion/authority/queue", async (req) => {
-    const active = (await session(req)).activeRole;
+    const active = (await session(req, true, syntheticAuth())).activeRole;
     const financeApprover = waiverApproverRole();
     const reopenOfficer = reopenEnabled && active === exceptionRole ? await recordsOfficer(req) : null;
     const financeOfficer = active === financeApprover &&
@@ -640,15 +626,14 @@ function registerCompletion(api: FastifyInstance, config: Config) {
       ? await syntheticFinanceOfficer(req, financeApprover) : null;
     if (!reopenOfficer && !financeOfficer) fail(404, "Tiada tugasan pegawai berkuasa latihan.");
     const operator = (reopenOfficer?.operator ?? financeOfficer!.operator);
-    return db.$transaction(async (tx) => {
-      await lockSyntheticPortalSession(tx, operator, active as CompletionRole, district);
+    return syntheticTransaction(async (raw) => {
+      const tx = asCore(raw);
+      await tx.lockPortalSession(operator, active as CompletionRole, district);
       const items: { id: string; kind: "EXCEPTIONAL_REOPEN" | "WAIVER" }[] = [];
       if (reopenOfficer) {
-        const rows = await tx.$queryRaw<{ target: string }[]>`
-          SELECT target FROM audit_logs WHERE action = 'SYNTHETIC_ARCHIVE_CONTROL' AND outcome = 'SUCCESS'
-            AND metadata->>'action' = 'REVIEW_EXCEPTIONAL_REOPEN'
-          GROUP BY target ORDER BY max("createdAt") DESC LIMIT 100`;
-        for (const { target } of rows) {
+        const targets = await completionData(tx).records.recentTargets(
+          { action: "SYNTHETIC_ARCHIVE_CONTROL", key: "action", value: "REVIEW_EXCEPTIONAL_REOPEN" }, 100);
+        for (const target of targets) {
           if ((await caseDistrict(tx, target)) !== district) continue;
           const overlay = await syntheticRecordOverlay(tx, target);
           if (overlay.reopenStatus === "PENDING" && overlay.reopenKind === "EXCEPTIONAL" && overlay.reviewedBy &&
@@ -657,11 +642,9 @@ function registerCompletion(api: FastifyInstance, config: Config) {
         }
       }
       if (financeOfficer) {
-        const rows = await tx.$queryRaw<{ target: string }[]>`
-          SELECT target FROM audit_logs WHERE action = 'SYNTHETIC_FINANCIAL_WAIVER' AND outcome = 'SUCCESS'
-            AND metadata->>'event' = 'REVIEWED'
-          GROUP BY target ORDER BY max("createdAt") DESC LIMIT 100`;
-        for (const { target } of rows) {
+        const targets = await completionData(tx).records.recentTargets(
+          { action: "SYNTHETIC_FINANCIAL_WAIVER", key: "event", value: "REVIEWED" }, 100);
+        for (const target of targets) {
           if ((await caseDistrict(tx, target)) !== district) continue;
           if (await syntheticWaiversAwaitingDecision(tx, target)) items.push({ id: target, kind: "WAIVER" });
         }
@@ -672,12 +655,13 @@ function registerCompletion(api: FastifyInstance, config: Config) {
   api.get("/completion/:id/records", async (req) => {
     const officer = await recordsOfficer(req);
     const {id} = idParam.parse(req.params);
-    return db.$transaction(async (tx) => {
+    return syntheticTransaction(async (raw) => {
+      const tx = asCore(raw);
       const overlay = await closedRecord(tx,id,officer,false);
-      await tx.auditLog.create({data:{
+      await tx.audit.append({
         actorId:officer.operator.userId,activeRole:officer.role,
         action:"SYNTHETIC_ARCHIVE_ACCESSED",target:id,
-      }});
+      });
       return recordView(overlay, officer);
     },{isolationLevel:"RepeatableRead"});
   });
@@ -686,7 +670,8 @@ function registerCompletion(api: FastifyInstance, config: Config) {
     const {id} = idParam.parse(req.params);
     const input = z.union([recordAction, reopenDecision, exceptionalReopenRequest, exceptionalReopenReview, exceptionalReopenDecision]).parse(req.body);
     const approving = input.action === "APPROVE_REOPEN" || input.action === "APPROVE_EXCEPTIONAL_REOPEN";
-    return db.$transaction(async (tx) => {
+    return syntheticTransaction(async (raw) => {
+      const tx = asCore(raw);
       const current = await closedRecord(tx,id,officer,true);
       if (input.version !== current.version || current.version >= 100)
         fail(409, "Versi daftar rekod latihan tidak tersedia.");
@@ -705,18 +690,18 @@ function registerCompletion(api: FastifyInstance, config: Config) {
         fail(409, "Tindakan rekod telah direkodkan atau tidak sah.");
       }
       const successor = approving ? await createReopenedDraft(tx, id) : null;
-      if (successor) await tx.auditLog.create({ data: {
+      if (successor) await tx.audit.append({
         actorId: officer.operator.userId, activeRole: officer.role, target: successor.id,
         action: "SYNTHETIC_REOPEN_SUCCESSOR_CREATED", metadata: { originalSubmissionId: id },
-      } });
-      await tx.auditLog.create({data:{
+      });
+      await tx.audit.append({
         actorId:officer.operator.userId,activeRole:officer.role,target:id,
         action:"SYNTHETIC_ARCHIVE_CONTROL",metadata:{...input,version:current.version+1,
           ...(successor && {successorDraftId:successor.id}),
         },
-      }});
+      });
       const overlay = await syntheticRecordOverlay(tx,id);
-      await lockSyntheticPortalSession(tx,officer.operator,officer.role,officer.district);
+      await tx.lockPortalSession(officer.operator,officer.role,officer.district);
       return recordView(overlay, officer);
     });
   });
@@ -733,11 +718,11 @@ function registerCompletion(api: FastifyInstance, config: Config) {
       fail(404, "Aliran BKT latihan tidak diaktifkan.");
     if (manager && manager.district !== district)
       fail(404, "Tiada pelantikan latihan dalam skop ini.");
-    return db.$transaction(async (tx) => {
+    return syntheticTransaction(async (raw) => {
+      const tx = asCore(raw);
       const { record, operator, actor } = manager
         ? await (async () => {
-            const { snapshot, state } = await lockSyntheticReview(
-              tx,
+            const { snapshot, state } = await lockSyntheticReview(tx,
               id,
               manager,
             );
@@ -770,38 +755,33 @@ function registerCompletion(api: FastifyInstance, config: Config) {
           await enqueueTechnicalReminders(tx,id,district,next.referral,assignments,process.env.STAYLINK_SYNTHETIC_SUPERVISOR_ID);
         }
 
-        await tx.notification.createMany({
-          data: referred.map((department) => ({
+        await completionData(tx).notifications.create(
+          referred.map((department) => ({
             userId: assignments[department],
             type: "SYNTHETIC_REVIEW",
             title: "Rujukan teknikal LATIHAN STAYLink",
             message:
               "Tugasan latihan baharu tersedia dalam dashboard. Tempoh ulasan tujuh hari kalendar.",
           })),
-        });
+        );
       }
       if (
         input.command.action === "SIGN" ||
         input.command.action === "CLOSE" ||
         (input.command.action === "COMMENT" && state.referral?.paperSubmitted)
       ) {
-        const row = await tx.syntheticSubmission.findUniqueOrThrow({
-          where: { id },
-          select: { actorId: true },
-        });
+        const applicantId = await completionData(tx).submissions.actorOf(id);
         const late = input.command.action === "COMMENT";
-        await tx.notification.create({
-          data: {
-            userId: late ? assignments.URUS_SETIA_JK : row.actorId,
-            type: "SYNTHETIC_REVIEW",
-            title: "Makluman LATIHAN STAYLink",
-            message: late
-              ? "Ulasan teknikal susulan telah diterima selepas KP diserah."
-              : input.command.action === "SIGN"
-                ? "Surat keputusan latihan tersedia dalam portal."
-                : "Permohonan latihan ditutup.",
-          },
-        });
+        await completionData(tx).notifications.create([{
+          userId: late ? assignments.URUS_SETIA_JK : applicantId,
+          type: "SYNTHETIC_REVIEW",
+          title: "Makluman LATIHAN STAYLink",
+          message: late
+            ? "Ulasan teknikal susulan telah diterima selepas KP diserah."
+            : input.command.action === "SIGN"
+              ? "Surat keputusan latihan tersedia dalam portal."
+              : "Permohonan latihan ditutup.",
+        }]);
       }
       // K03/K04 hand-offs: tell the next responsible officer, never the applicant,
       // until a corrected decision is signed.
@@ -827,30 +807,28 @@ function registerCompletion(api: FastifyInstance, config: Config) {
       };
       const notice = handoff[input.command.action];
       if (notice?.to)
-        await tx.notification.create({
-          data: { userId: notice.to, type: "SYNTHETIC_REVIEW", title: "Makluman LATIHAN STAYLink", message: notice.message },
-        });
+        await completionData(tx).notifications.create([
+          { userId: notice.to, type: "SYNTHETIC_REVIEW", title: "Makluman LATIHAN STAYLink", message: notice.message },
+        ]);
       if (input.command.action === "SUBMIT_PAPER" && state.bkt)
         await bindBktPaperAttachments(tx,id,next.version);
-      await lockSyntheticPortalSession(tx, operator, actor.role, district);
+      await tx.lockPortalSession(operator, actor.role, district);
       return scopedView(next, record, actor.role);
     });
   });
 
   async function applicantRecord(tx: Tx, draftId: string, actorId: string) {
-    await authorizedDraft(tx, actorId, draftId);
-    const latest = await tx.syntheticSubmission.findFirst({
-      where: { draftId, correction: null },
-      select: { id: true },
-    });
+    await syntheticAuthorizedDraft(tx, actorId, draftId);
+    const latest = await completionData(tx).submissions.activeForDraft(draftId);
     if (!latest) fail(404, "Tiada rujukan latihan.");
     return lockedRow(tx, latest.id);
   }
 
   api.get("/drafts/:id/completion", async (req) => {
     const { id } = idParam.parse(req.params);
-    const operator = await applicant(req);
-    return db.$transaction(async (tx) => {
+    const operator = await applicant(req, syntheticAuth());
+    return syntheticTransaction(async (raw) => {
+      const tx = asCore(raw);
       const record = await applicantRecord(tx, id, operator.userId);
       const state = await stateFor(tx, record.row.id, record.scopes);
       const successor = reopenEnabled && state.closed
@@ -858,7 +836,7 @@ function registerCompletion(api: FastifyInstance, config: Config) {
       if (successor) {
         if (await getReopenSuccessor(tx, record.row.id) !== successor)
           fail(409, "Pautan draf susulan latihan tidak konsisten.");
-        await authorizedDraft(tx, operator.userId, successor);
+        await syntheticAuthorizedDraft(tx, operator.userId, successor);
       }
       return { ...scopedView(state, record, "PEMOHON"), ...(successor && { successorDraftId: successor }) };
     });
@@ -868,8 +846,9 @@ function registerCompletion(api: FastifyInstance, config: Config) {
     const input = edit.parse(req.body);
     if (input.command.action !== "RESPOND")
       fail(403, "Tindakan pemohon tidak sah.");
-    const operator = await applicant(req);
-    return db.$transaction(async (tx) => {
+    const operator = await applicant(req, syntheticAuth());
+    return syntheticTransaction(async (raw) => {
+      const tx = asCore(raw);
       const role = await lockSyntheticApplicantSession(tx, operator);
       const record = await applicantRecord(tx, id, operator.userId);
       const state = await stateFor(tx, record.row.id, record.scopes);
@@ -895,19 +874,20 @@ function registerCompletion(api: FastifyInstance, config: Config) {
   async function downloadCaseLetter(req: FastifyRequest, reply: FastifyReply, archive: boolean) {
     const { id, number } = letterParam.parse(req.params);
     const officer = archive ? await recordsOfficer(req) : null;
-    const operator = officer?.operator ?? await applicant(req);
+    const operator = officer?.operator ?? await applicant(req, syntheticAuth());
     const { format } = z.strictObject({ format: z.enum(["txt", "pdf"]).default("txt") }).parse(req.query);
-    const { contents, signedAt, templateVersion } = await db.$transaction(async (tx) => {
+    const { contents, signedAt, templateVersion } = await syntheticTransaction(async (raw) => {
+      const tx = asCore(raw);
       const record = officer ? await archivedCase(tx, id, officer, false) : await (async () => {
         const original = await applicantRecord(tx, id, operator.userId);
         return { ...original, draftId: original.row.draftId, state: await stateFor(tx, original.row.id, original.scopes) };
       })();
       const letter = record.state.letters.find((item) => item.number === number);
       if (!letter) fail(404, "Surat latihan tidak ditemui.");
-      if (officer) await tx.auditLog.create({ data: {
+      if (officer) await tx.audit.append({
         actorId: operator.userId, activeRole: officer.role, action: "SYNTHETIC_ARCHIVE_LETTER_ACCESSED",
         target: id, metadata: { number, format },
-      } });
+      });
       const clean = (value: string | undefined) =>
         (value ?? "").replace(/[\r\n\t]/g, " ");
       return { signedAt: letter.signedAt, templateVersion: letter.templateVersion, contents: [
@@ -978,7 +958,8 @@ function registerCompletion(api: FastifyInstance, config: Config) {
       const verified = verifyMockCallback(payload, signature, secret);
       if (verified.status !== "VERIFIED")
         fail(401, "Callback latihan tidak sah.");
-      return db.$transaction(async (tx) => {
+      return syntheticTransaction(async (raw) => {
+      const tx = asCore(raw);
         const record = await lockedRow(tx, id);
         const state = await stateFor(tx, id, record.scopes);
         const event = verified.event;

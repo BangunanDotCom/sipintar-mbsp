@@ -1,49 +1,88 @@
-import type {
-  Prisma,
-  TrainingReminderOutbox,
-  UserRoleAssignment,
-} from "@prisma/client";
+import type { Prisma, TrainingReminderOutbox } from "@prisma/client";
 import { z } from "zod";
 import { syntheticPortalDatabase } from "./synthetic-portal-gate.js";
 import { lockTrainingOutboxAppointment } from "./training-outbox-scope.js";
+import { asCore } from "./synthetic-store/pg-only.js";
+import { portalData } from "./synthetic-store/portal.js";
+import type { SyntheticCoreTx } from "./synthetic-store/types.js";
 
-export function trainingStaffingEnabled() {
-  return Boolean(
-    syntheticPortalDatabase() &&
-    process.env.STAYLINK_SYNTHETIC_STAFFING === "true",
-  );
+export const staffAppointmentKinds = [
+  "STANDARD",
+  "TEMPORARY",
+  "ACTING",
+] as const;
+export const staffAppointmentReminder = "STAFF_APPOINTMENT";
+
+export function trainingStaffingEnabled(
+  provider: "postgres" | "oracle" = "postgres",
+) {
+  if (process.env.STAYLINK_SYNTHETIC_STAFFING !== "true") return false;
+  return provider === "postgres"
+    ? Boolean(syntheticPortalDatabase())
+    : process.env.NODE_ENV === "test" &&
+        process.env.STAYLINK_ORACLE_LAB_SYNTHETIC === "true" &&
+        process.env.STAYLINK_DEMO_HOST !== "true";
 }
 
-const context = z.strictObject({
+export const staffReminderContext = z.strictObject({
   appointmentId: z.uuid(),
   action: z.enum(["START", "REVOKE"]),
 });
-type Action = z.infer<typeof context>["action"];
+export type StaffReminderAction = z.infer<
+  typeof staffReminderContext
+>["action"];
+export type StaffReminderAppointment = {
+  id: string;
+  userId: string;
+  startsAt: Date;
+};
+
+export function staffReminderCopy(action: StaffReminderAction) {
+  return {
+    subject:
+      action === "START"
+        ? "Pelantikan latihan STAYLink bermula"
+        : "Pelantikan latihan STAYLink ditamatkan",
+    text: "Log masuk ke portal latihan untuk menyemak pelantikan dan skop kuasa semasa.",
+  };
+}
 
 export async function queueStaffAppointment(
-  tx: Prisma.TransactionClient,
-  appointment: Pick<UserRoleAssignment, "id" | "userId" | "startsAt">,
-  action: Action,
+  prismaOrCore: Prisma.TransactionClient | SyntheticCoreTx,
+  appointment: StaffReminderAppointment,
+  action: StaffReminderAction,
 ) {
-  await tx.trainingReminderOutbox.createMany({
-    data: {
+  const tx = asCore(prismaOrCore);
+  if (!trainingStaffingEnabled(tx.provider)) return;
+  const now = await tx.now();
+  await portalData(tx).outbox.enqueue([
+    {
+      draftId: null,
+      draftVersion: null,
       recipientId: appointment.userId,
       source: "SCHEDULE",
-      kind: "STAFF_APPOINTMENT",
+      kind: staffAppointmentReminder,
       context: { appointmentId: appointment.id, action },
       dedupeKey: `staff-appointment:${appointment.id}:${action}`,
-      availableAt: action === "START" ? appointment.startsAt : new Date(),
+      availableAt: action === "START" ? appointment.startsAt : now,
     },
-    skipDuplicates: true,
-  });
+  ]);
 }
 
 export async function eligibleStaffAppointment(
   tx: Prisma.TransactionClient,
-  row: TrainingReminderOutbox,
+  row: Pick<
+    TrainingReminderOutbox,
+    "id" | "recipientId" | "context" | "draftId" | "draftVersion"
+  >,
 ) {
-  if (!trainingStaffingEnabled()) return null;
-  const parsed = context.safeParse(row.context);
+  if (
+    !trainingStaffingEnabled() ||
+    row.draftId !== null ||
+    row.draftVersion !== null
+  )
+    return null;
+  const parsed = staffReminderContext.safeParse(row.context);
   if (!parsed.success) return null;
   const { appointmentId, action } = parsed.data;
   if (!(await lockTrainingOutboxAppointment(tx, row.id))) return null;
@@ -57,13 +96,7 @@ export async function eligibleStaffAppointment(
       AND ((${action}='START' AND a.status='ACTIVE' AND a."startsAt"<=now.instant
         AND (a."endsAt" IS NULL OR a."endsAt">now.instant))
         OR (${action}='REVOKE' AND a.status='REVOKED'))`;
-  if (!recipient) return null;
-  return {
-    email: recipient.email,
-    subject:
-      action === "START"
-        ? "Pelantikan latihan STAYLink bermula"
-        : "Pelantikan latihan STAYLink ditamatkan",
-    text: "Log masuk ke portal latihan untuk menyemak pelantikan dan skop kuasa semasa.",
-  };
+  return recipient
+    ? { email: recipient.email, ...staffReminderCopy(action) }
+    : null;
 }

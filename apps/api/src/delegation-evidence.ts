@@ -1,7 +1,5 @@
-import { assertStaffAuthority } from "./staff-mutation-authority.js";
 import { hasCleanPrivatePdfVerdict, matchesPrivatePdfBytes, privatePdfDigest } from "./private-pdf-verdict.js";
 import type { CompanyRepresentative, Prisma } from "@prisma/client";
-import { isCurrent } from "../../../packages/shared/src/index.js";
 import { type session, fail } from "./auth.js";
 
 export const delegationMetadata = {
@@ -56,8 +54,10 @@ export function matchesDelegationBytes(doc: DelegationMetadata, bytes: Uint8Arra
 export async function lockedDelegation(
   tx: Prisma.TransactionClient,
   id: string,
+  lock = true,
 ) {
-  await tx.$queryRaw`SELECT id FROM delegation_documents WHERE id = ${id} FOR SHARE`;
+  if (lock)
+    await tx.$queryRaw`SELECT id FROM delegation_documents WHERE id = ${id} FOR SHARE`;
   return tx.delegationDocument.findUnique({
     where: { id },
     select: delegationMetadata,
@@ -67,8 +67,10 @@ export async function lockedDelegation(
 export async function delegationBytes(
   tx: Prisma.TransactionClient,
   doc: DelegationMetadata,
+  verifiedAt?: Date,
 ) {
-  if (!cleanDelegation(doc, new Date())) fail(404, "Dokumen tidak ditemui.");
+  if (!cleanDelegation(doc, verifiedAt ?? new Date()))
+    fail(404, "Dokumen tidak ditemui.");
   const row = await tx.delegationDocument.findUnique({
     where: { id: doc.id },
     select: { content: true },
@@ -76,7 +78,7 @@ export async function delegationBytes(
   if (
     !row ||
     !matchesDelegationBytes(doc, row.content) ||
-    !cleanDelegation(doc, new Date())
+    !cleanDelegation(doc, verifiedAt ?? new Date())
   )
     fail(404, "Dokumen tidak ditemui.");
   return Buffer.from(row.content);
@@ -86,10 +88,11 @@ export async function delegationBytes(
 export async function lockedVerifiedDelegation(
   tx: Prisma.TransactionClient,
   rep: CompanyRepresentative,
+  lock = true,
 ) {
   if (rep.status !== "VERIFIED" || !rep.verifiedDocumentId)
     fail(409, "Surat kuasa versi semasa belum disahkan.");
-  const doc = await lockedDelegation(tx, rep.verifiedDocumentId);
+  const doc = await lockedDelegation(tx, rep.verifiedDocumentId, lock);
   if (
     !doc ||
     doc.representativeId !== rep.id ||
@@ -109,8 +112,9 @@ export async function lockedVerifiedDelegation(
 export async function verifiedDelegation(
   tx: Prisma.TransactionClient,
   rep: CompanyRepresentative,
+  lock = true,
 ) {
-  const { id, version, sha256 } = await lockedVerifiedDelegation(tx, rep);
+  const { id, version, sha256 } = await lockedVerifiedDelegation(tx, rep, lock);
   return { id, version, sha256 };
 }
 
@@ -128,48 +132,35 @@ export function delegationSummary(doc: DelegationMetadata, now = new Date()) {
 
 export async function principalAtUse(
   tx: Prisma.TransactionClient,
-  observed: Awaited<ReturnType<typeof session>>,
+  observed: Pick<
+    Awaited<ReturnType<typeof session>>,
+    "userId" | "id" | "activeRole" | "csrfHash"
+  >,
   mode: "PIC" | "COMPANY",
 ) {
   await tx.$queryRaw`SELECT id FROM users WHERE id = ${observed.userId} FOR SHARE`;
   await tx.$queryRaw`SELECT id FROM user_role_assignments WHERE "userId" = ${observed.userId} AND "roleId" = ${observed.activeRole} ORDER BY id FOR SHARE`;
   await tx.$queryRaw`SELECT id FROM sessions WHERE id = ${observed.id} FOR SHARE`;
-  if (mode === "PIC") {
-    if (observed.activeRole !== "PIC_KAWASAN") fail(403,"Skop sesi tidak sah untuk surat kuasa.");
-    await assertStaffAuthority(tx,observed,"representation.verify",{globalOnly:true});
-    return;
-  }
-  const current = await tx.session.findFirst({
-    where: {
-      id: observed.id,
-      userId: observed.userId,
-      activeRole: observed.activeRole,
-      csrfHash: observed.csrfHash,
-      expiresAt: { gt: new Date() },
-      user: {
-        kind: "APPLICANT",
-        status: "ACTIVE",
-        emailVerified: true,
-      },
-    },
-    include: {
-      user: {
-        include: {
-          roles: { include: { role: { include: { permissions: true } } } },
-        },
-      },
-    },
-  });
-  if (
-    !current ||
-    !current.user.roles.some(
-      (role) =>
-        role.roleId === current.activeRole &&
-        isCurrent(role) &&
-        role.role.permissions.some((p) => p.action === "companies"),
-    )
-  )
+  const pic = mode === "PIC";
+  if (pic && observed.activeRole !== "PIC_KAWASAN")
     fail(403, "Skop sesi tidak sah untuk surat kuasa.");
+  const [current] = await tx.$queryRaw<{ now: Date }[]>`
+    WITH now AS MATERIALIZED (SELECT clock_timestamp() AT TIME ZONE 'UTC' AS instant)
+    SELECT now.instant AS now FROM sessions s JOIN users u ON u.id=s."userId"
+    CROSS JOIN now
+    WHERE s.id=${observed.id} AND s."userId"=${observed.userId}
+      AND s."csrfHash"=${observed.csrfHash} AND s."activeRole"=${observed.activeRole}
+      AND s."expiresAt">now.instant AND u.kind=${pic ? "OFFICER" : "APPLICANT"}
+      AND u.status='ACTIVE' AND u."emailVerified" AND (NOT ${pic} OR s."mfaVerified")
+      AND EXISTS (
+        SELECT 1 FROM user_role_assignments a JOIN permissions p ON p."roleId"=a."roleId"
+        WHERE a."userId"=s."userId" AND a."roleId"=s."activeRole" AND a.status='ACTIVE'
+          AND a."startsAt"<=now.instant AND (a."endsAt" IS NULL OR a."endsAt">now.instant)
+          AND p.action=${pic ? "representation.verify" : "companies"}
+          AND (NOT ${pic} OR a."districtId" IS NULL)
+      )`;
+  if (!current) fail(403, "Skop sesi tidak sah untuk surat kuasa.");
+  return current.now;
 }
 
 export async function currentDelegationSummaries(

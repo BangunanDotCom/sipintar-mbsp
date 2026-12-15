@@ -15,7 +15,6 @@ import {
   lockedDelegation,
   principalAtUse,
   currentDelegationSummaries,
-  companyDelegationViews,
 } from "./delegation-evidence.js";
 
 type Tx = Prisma.TransactionClient;
@@ -308,18 +307,6 @@ export async function delegationRoutes(app: FastifyInstance) {
     );
   }
 
-  app.get("/api/companies", async (req, reply) => {
-    reply.header("Cache-Control", "private, no-store");
-    const s = await authorize(req, "companies");
-    return db.$transaction(
-      async (tx) => {
-        await principalAtUse(tx, s, "COMPANY");
-        return companyDelegationViews(tx, s.userId, true);
-      },
-      { isolationLevel: "RepeatableRead" },
-    );
-  });
-
   app.get("/api/representations", async (req, reply) => {
     reply.headers(pdfHeaders);
     const s = await authorize(req, "representation.verify");
@@ -333,6 +320,7 @@ export async function delegationRoutes(app: FastifyInstance) {
             startsAt: { lte: new Date() },
             OR: [{ endsAt: null }, { endsAt: { gt: new Date() } }],
           },
+          orderBy: [{ startsAt: "desc" }, { id: "asc" }],
           take: 100,
           include: {
             user: { select: { id: true, name: true } },
@@ -385,12 +373,15 @@ export async function delegationRoutes(app: FastifyInstance) {
           fail(403, "Pengesah bebas diperlukan.");
         if (input.expectedRevision !== rep.verificationRevision)
           fail(409, "Versi pengesahan sudah berubah.");
+        const [{ now }] = await tx.$queryRaw<
+          { now: Date }[]
+        >`SELECT clock_timestamp() AS now`;
         if (
           doc.authorityType !== rep.authorityType ||
-          !cleanDelegation(doc, new Date())
+          !cleanDelegation(doc, now)
         )
           fail(409, "Surat kuasa versi semasa belum layak.");
-        await delegationBytes(tx, doc);
+        await delegationBytes(tx, doc, now);
         const next = await tx.companyRepresentative.update({
           where: { id },
           data: {
@@ -428,9 +419,9 @@ export async function delegationRoutes(app: FastifyInstance) {
             message: input.reason,
           },
         });
-        if (!cleanDelegation(doc, new Date()))
-          fail(409,"Verdict surat kuasa telah luput semasa semakan.");
-        await principalAtUse(tx,s,"PIC");
+        const finalizedAt = await principalAtUse(tx, s, "PIC");
+        if (!cleanDelegation(doc, finalizedAt))
+          fail(409, "Surat kuasa versi semasa belum layak.");
         return {
           ok: true,
           verificationRevision: next.verificationRevision,

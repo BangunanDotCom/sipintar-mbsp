@@ -1,0 +1,134 @@
+[
+  {
+    "type": "TABLE",
+    "name": "STL_SYNTH_CASE_TRANSFERS"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_PK_CASE_TRANSFER"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_CT_PHASE"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_CT_SUBMISSION"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_CT_VERSION"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_CT_SOURCE_DISTRICT"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_CT_TARGET_DISTRICT"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_CT_TARGET_OFFICER"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_CT_REQUESTED_BY"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_CT_STATUS"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_CT_REQUESTED_AT"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_CT_REASON"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_CK_CT_PHASE"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_CK_CT_VERSION"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_CK_CT_SOURCE_DISTRICT"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_CK_CT_TARGET_DISTRICT"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_CK_CT_STATUS"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_CK_CT_REASON"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_CK_CT_DECISION_REASON"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_CK_CT_PARTIES"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_CK_CT_RESOLUTION"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_CK_CT_DECISION"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_UK_CT_VERSION"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_FK_CT_SUBMISSION"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_FK_CT_SOURCE_OFFICER"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_FK_CT_TARGET_OFFICER"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_FK_CT_REQUESTED_BY"
+  },
+  {
+    "type": "INDEX",
+    "name": "STL_PK_CASE_TRANSFER"
+  },
+  {
+    "type": "INDEX",
+    "name": "STL_UK_CT_VERSION"
+  },
+  {
+    "type": "INDEX",
+    "name": "STL_UX_CT_ONE_PENDING"
+  },
+  {
+    "type": "INDEX",
+    "name": "STL_IX_CT_TARGET"
+  },
+  {
+    "type": "INDEX",
+    "name": "STL_IX_CT_SOURCE"
+  },
+  {
+    "type": "TRIGGER",
+    "name": "STL_TR_CT_HISTORY"
+  }
+]

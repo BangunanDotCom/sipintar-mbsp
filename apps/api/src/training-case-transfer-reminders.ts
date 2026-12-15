@@ -1,8 +1,12 @@
+import { syntheticPortalOpen } from "./synthetic-store/registry.js";
 import type { Prisma, TrainingReminderOutbox } from "@prisma/client";
 import { z } from "zod";
 import { loadSyntheticOwnerPolicy } from "./synthetic-owner-policy.js";
-import { syntheticPortalDatabase } from "./synthetic-portal-gate.js";
 import { loadTrainingOutboxCase } from "./training-outbox-scope.js";
+import { requireRecord } from "./oracle/query.js";
+import { asCore } from "./synthetic-store/pg-only.js";
+import { portalData } from "./synthetic-store/portal.js";
+import type { SyntheticCoreTx } from "./synthetic-store/types.js";
 
 const context = z.strictObject({
   transferId: z.uuid(),
@@ -13,7 +17,7 @@ type Tx = Prisma.TransactionClient;
 
 function transferNoticesEnabled() {
   return Boolean(
-    syntheticPortalDatabase() &&
+    syntheticPortalOpen() &&
     process.env.STAYLINK_SYNTHETIC_CASE_TRANSFERS === "true" &&
     process.env.STAYLINK_SYNTHETIC_REMINDERS === "true" &&
     loadSyntheticOwnerPolicy()?.config.review.enabled === true,
@@ -21,7 +25,7 @@ function transferNoticesEnabled() {
 }
 
 export async function queueCaseTransferNotice(
-  tx: Tx,
+  prismaOrCore: Tx | SyntheticCoreTx,
   transfer: {
     id: string;
     submissionId: string;
@@ -30,22 +34,36 @@ export async function queueCaseTransferNotice(
   },
 ) {
   if (!transferNoticesEnabled()) return;
-  const submission = await tx.syntheticSubmission.findUniqueOrThrow({
-    where: { id: transfer.submissionId },
-    select: { draftId: true, draftVersion: true },
-  });
-  await tx.trainingReminderOutbox.createMany({
-    data: {
-      ...submission,
+  const tx = asCore(prismaOrCore);
+  // Oracle accepts and scopes STAFF_CASE_TRANSFER since migration 016.
+  const data = portalData(tx);
+  const { draftId, draftVersion } = requireRecord(
+    await data.submissions.read(transfer.submissionId),
+  );
+  await data.outbox.enqueue([
+    {
+      draftId,
+      draftVersion,
       kind: "STAFF_CASE_TRANSFER",
       source: "SCHEDULE",
       recipientId: transfer.recipientId,
       context: { transferId: transfer.id, event: transfer.event },
       dedupeKey: `staff-case-transfer:${transfer.id}:${transfer.event}:${transfer.recipientId}`,
     },
-    skipDuplicates: true,
-  });
+  ]);
 }
+
+/** Mail copy of a case-transfer notice (both providers' workers). */
+export function caseTransferNoticeCopy(event: TransferNoticeEvent) {
+  return {
+    subject:
+      event === "OFFERED"
+        ? "Permohonan serah tugas latihan STAYLink"
+        : "Serah tugas latihan STAYLink diterima",
+    text: "Log masuk ke portal latihan STAYLink MBSP untuk menyemak status serah tugas.",
+  };
+}
+export const caseTransferNoticeContext = context;
 
 export async function eligibleCaseTransferNotice(
   tx: Tx,
@@ -66,12 +84,5 @@ export async function eligibleCaseTransferNotice(
     select: { email: true },
   });
   if (!recipient) return null;
-  return {
-    email: recipient.email,
-    subject:
-      event === "OFFERED"
-        ? "Permohonan serah tugas latihan STAYLink"
-        : "Serah tugas latihan STAYLink diterima",
-    text: "Log masuk ke portal latihan STAYLink MBSP untuk menyemak status serah tugas.",
-  };
+  return { email: recipient.email, ...caseTransferNoticeCopy(event) };
 }

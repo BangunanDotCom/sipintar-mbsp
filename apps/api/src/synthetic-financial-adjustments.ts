@@ -1,12 +1,14 @@
+import { syntheticCompletionOpen } from "./synthetic-store/gates.js";
+import { syntheticAuthorizedDraft } from "./synthetic-store/delegation.js";
+import { portalData } from "./synthetic-store/portal.js";
+import { reviewData } from "./synthetic-store/review.js";
+import { syntheticTransaction, syntheticAuth } from "./synthetic-store/registry.js";
 import { randomUUID } from "node:crypto";
-import { Prisma } from "@prisma/client";
+import type { Prisma } from "@prisma/client";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { applicant } from "./application-drafts.js";
 import { fail } from "./auth.js";
-import { db } from "./core.js";
-import { authorizedDraft } from "./premise-floors.js";
-import { completionSandbox } from "./synthetic-completion-gate.js";
 import { session } from "./auth.js";
 import {
   type FinanceRole,
@@ -20,8 +22,12 @@ import {
 } from "./synthetic-portal-review.js";
 import { lockSyntheticApplicantSession } from "./synthetic-portal-session.js";
 import { requireSyntheticSnapshotAuthority } from "./synthetic-submissions.js";
+import { type AdjustmentRow, type RecollectionWrite, financeData, financeWriteRejection } from "./synthetic-store/finance.js";
+import { asCore } from "./synthetic-store/pg-only.js";
+import type { SyntheticCoreTx } from "./synthetic-store/types.js";
 
 type Tx = Prisma.TransactionClient;
+type AnyTx = SyntheticCoreTx | Tx;
 const auditAction = "SYNTHETIC_FINANCIAL_ADJUSTMENT";
 const caseParams = z.strictObject({ id: z.uuid() });
 const reason = z.string().trim().min(5).max(500);
@@ -38,29 +44,10 @@ const decision = z.strictObject({
   reason,
 });
 
-const selectEvent = {
-  requestId: true,
-  receiptId: true,
-  actorId: true,
-  step: true,
-  kind: true,
-  event: true,
-  amountSen: true,
-  reason: true,
-  createdAt: true,
-} as const;
+type Event = AdjustmentRow;
 
-type Event = Prisma.SyntheticFinancialAdjustmentGetPayload<{
-  select: typeof selectEvent;
-}>;
-
-async function readHistory(tx: Tx, submissionId: string) {
-  const rows = await tx.syntheticFinancialAdjustment.findMany({
-    where: { submissionId },
-    select: selectEvent,
-    orderBy: [{ createdAt: "asc" }, { requestId: "asc" }, { step: "asc" }],
-    take: 151,
-  });
+async function readHistory(tx: SyntheticCoreTx, submissionId: string) {
+  const rows = await financeData(tx).adjustments.list(submissionId, 151);
   if (rows.length > 150) fail(409, "Sejarah pelarasan latihan melebihi had.");
   const grouped = new Map<string, Event[]>();
   for (const row of rows) {
@@ -115,13 +102,8 @@ export function waiverApproverRole(env = process.env): (typeof waiverApproverRol
   return parsed.data;
 }
 
-async function readWaivers(tx: Tx, submissionId: string) {
-  const rows = await tx.auditLog.findMany({
-    where: { target: submissionId, action: waiverAction, outcome: "SUCCESS" },
-    select: { metadata: true, actorId: true, activeRole: true, createdAt: true },
-    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-    take: 101,
-  });
+async function readWaivers(tx: SyntheticCoreTx, submissionId: string) {
+  const rows = await tx.audit.list(submissionId, [waiverAction], 101);
   if (rows.length > 100) fail(409, "Sejarah pengecualian kewangan latihan melebihi had.");
   const waivers = new Map<string, Waiver[]>();
   for (const row of rows) {
@@ -152,14 +134,33 @@ async function readWaivers(tx: Tx, submissionId: string) {
   return waivers;
 }
 
+const stageInput = z.union([z.literal(1), z.literal(2)]);
+export const waiverInput = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("PROPOSE"), stage: stageInput, reason }),
+  z.strictObject({ action: z.enum(["REVIEW", "APPROVE", "REJECT"]), waiverId: z.uuid(), reason }),
+]);
+export const recollectionInput = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("ISSUE"), recollectionId: z.uuid(), stage: stageInput,
+    amountSen: z.number().int().positive().max(2147483647), reason }),
+  z.strictObject({ action: z.literal("SETTLE"), recollectionId: z.uuid() }),
+  z.strictObject({ action: z.literal("CANCEL"), recollectionId: z.uuid(), reason }),
+]);
+const separation = "Pengecualian kewangan memerlukan cadangan PPSK, semakan Pegawai Kewangan dan kelulusan pegawai kewangan berkuasa yang berasingan.";
+/** K21: the roles that may take each waiver step (three different officers). */
+function waiverRoles(action: z.infer<typeof waiverInput>["action"], approverRole = waiverApproverRole()): readonly string[] {
+  return action === "PROPOSE" ? ["PPSK"]
+    : action === "REVIEW" ? ["KEWANGAN"]
+      : action === "APPROVE" ? [approverRole] : ["KEWANGAN", approverRole];
+}
+/** K21: PPSK issues a recollection; KEWANGAN settles or cancels it. */
+function recollectionRoles(action: z.infer<typeof recollectionInput>["action"]): readonly string[] {
+  return action === "ISSUE" ? ["PPSK"] : ["KEWANGAN"];
+}
+
 // K21: recollection obligations (append-only table, trigger-guarded).
 const recollectionValidity = 14 * 24 * 60 * 60 * 1000;
-async function readRecollections(tx: Tx, submissionId: string) {
-  const rows = await tx.syntheticRecollectionEntry.findMany({
-    where: { submissionId },
-    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-    take: 151,
-  });
+async function readRecollections(tx: SyntheticCoreTx, submissionId: string) {
+  const rows = await financeData(tx).recollections.list(submissionId, 151);
   if (rows.length > 150) fail(409, "Sejarah kutipan semula latihan melebihi had.");
   const grouped = new Map<string, typeof rows>();
   for (const row of rows) {
@@ -177,12 +178,8 @@ async function readRecollections(tx: Tx, submissionId: string) {
   return grouped;
 }
 
-async function statement(tx: Tx, submissionId: string) {
-  const receipts = await tx.syntheticFinancialEntry.findMany({
-    where: { submissionId, event: "RECEIPT" },
-    select: { id: true, stage: true, invoiceId: true, amountSen: true },
-    orderBy: { stage: "asc" },
-  });
+async function statement(tx: SyntheticCoreTx, submissionId: string) {
+  const receipts = await financeData(tx).entries.receipts(submissionId);
   const grouped = await readHistory(tx, submissionId);
   const waivers = await readWaivers(tx, submissionId);
   const recollections = await readRecollections(tx, submissionId);
@@ -246,8 +243,8 @@ async function statement(tx: Tx, submissionId: string) {
  * closure; a full-stage reversal blocks it until waived or recollected; a
  * partial reversal leaves a valid (positive) net settlement and does not.
  */
-export async function syntheticPaymentStanding(tx: Tx, submissionId: string) {
-  const { balances } = await statement(tx, submissionId);
+export async function syntheticPaymentStanding(tx: AnyTx, submissionId: string) {
+  const { balances } = await statement(asCore(tx), submissionId);
   return {
     reversed: (stage: 1 | 2) =>
       balances.some((row) => row.stage === stage && row.reversedSen > 0),
@@ -259,8 +256,8 @@ export async function syntheticPaymentStanding(tx: Tx, submissionId: string) {
 }
 
 /** K21: waivers of the case awaiting the authorised financial officer. */
-export async function syntheticWaiversAwaitingDecision(tx: Tx, submissionId: string) {
-  const waivers = await readWaivers(tx, submissionId);
+export async function syntheticWaiversAwaitingDecision(tx: AnyTx, submissionId: string) {
+  const waivers = await readWaivers(asCore(tx), submissionId);
   return Array.from(waivers.values()).filter((items) => items.at(-1)!.event === "REVIEWED").length;
 }
 
@@ -303,7 +300,7 @@ function display({ balances, grouped, waivers, recollections }: Awaited<ReturnTy
 }
 
 async function record(
-  tx: Tx,
+  tx: SyntheticCoreTx,
   submissionId: string,
   event: Pick<
     Event,
@@ -318,23 +315,243 @@ async function record(
   >,
   activeRole: string,
 ) {
-  await tx.syntheticFinancialAdjustment.create({
-    data: { id: randomUUID(), ...event, submissionId },
-  });
-  await tx.auditLog.create({
-    data: {
-      actorId: event.actorId,
-      activeRole,
-      action: auditAction,
-      target: submissionId,
-      metadata: {
-        requestId: event.requestId,
-        kind: event.kind,
-        event: event.event,
-        amountSen: event.amountSen,
-      },
+  await financeData(tx).adjustments.append({ id: randomUUID(), ...event, submissionId });
+  await tx.audit.append({
+    actorId: event.actorId,
+    activeRole,
+    action: auditAction,
+    target: submissionId,
+    metadata: {
+      requestId: event.requestId,
+      kind: event.kind,
+      event: event.event,
+      amountSen: event.amountSen,
     },
   });
+}
+
+/** The case's financial statement (balances, adjustments, waivers, recollections). */
+export async function syntheticFinancialStatement(tx: AnyTx, submissionId: string) {
+  return display(await statement(asCore(tx), submissionId));
+}
+
+/**
+ * F-10: the applicant requests an adjustment against a stage receipt
+ * (idempotent on requestId). The caller has locked the applicant session,
+ * the draft and the submission and checked the case is REGISTERED.
+ */
+export async function requestFinancialAdjustment(
+  transaction: AnyTx,
+  submissionId: string,
+  operator: { userId: string; activeRole: string },
+  input: z.infer<typeof request>,
+) {
+  const tx = asCore(transaction);
+  const current = await statement(tx, submissionId);
+  const existing = current.grouped.get(input.requestId)?.[0];
+  const receipt = current.balances.find(({ stage }) => stage === input.stage);
+  if (existing) {
+    if (
+      existing.actorId !== operator.userId ||
+      existing.receiptId !== receipt?.id ||
+      existing.kind !== input.kind ||
+      existing.amountSen !== input.amountSen ||
+      existing.reason !== input.reason
+    )
+      fail(409, "Permintaan ulangan bercanggah dengan pelarasan asal.");
+    return display(current);
+  }
+  if (!receipt || input.amountSen > receipt.availableSen)
+    fail(409, "Amaun pelarasan melebihi baki resit yang layak.");
+  if (receipt.reservedSen > 0 || current.grouped.size >= 50)
+    fail(409, "Terdapat permintaan menunggu atau had rekod telah dicapai.");
+  await record(
+    tx,
+    submissionId,
+    {
+      requestId: input.requestId,
+      kind: input.kind,
+      amountSen: input.amountSen,
+      reason: input.reason,
+      receiptId: receipt.id,
+      actorId: operator.userId,
+      step: 1,
+      event: "REQUESTED",
+    },
+    operator.activeRole,
+  );
+  return display(await statement(tx, submissionId));
+}
+
+/**
+ * K06 layered decision on an adjustment: KEWANGAN reviews, PPSK approves
+ * (REVERSAL) or rejects; no officer may act twice on one request. The caller
+ * has locked the officer (K15) and the case.
+ */
+export async function decideFinancialAdjustment(
+  transaction: AnyTx,
+  submissionId: string,
+  officer: { userId: string; role: string },
+  input: z.infer<typeof decision>,
+) {
+  if ((input.action === "REVIEW") !== (officer.role === "KEWANGAN") ||
+      (input.action !== "REVIEW" && officer.role !== "PPSK"))
+    fail(403, "Tindakan memerlukan peranan kewangan latihan yang berasingan.");
+  const tx = asCore(transaction);
+  const current = await statement(tx, submissionId);
+  const history = current.grouped.get(input.requestId);
+  if (!history) fail(404, "Permintaan pelarasan tidak ditemui.");
+  const latest = history.at(-1)!;
+  const nextEvent =
+    input.action === "REVIEW"
+      ? "REVIEWED"
+      : input.action === "APPROVE"
+        ? "REVERSAL"
+        : "REJECTED";
+  if (
+    latest.event === nextEvent &&
+    latest.actorId === officer.userId &&
+    latest.reason === input.reason
+  )
+    return display(current);
+  if (history.some(({ actorId }) => actorId === officer.userId))
+    fail(403, "Pengesahan sendiri tidak dibenarkan.");
+  const step = input.action === "REVIEW" ? 2 : 3;
+  if (latest.step !== step - 1)
+    fail(409, "Peralihan pelarasan latihan tidak sah.");
+  await record(
+    tx,
+    submissionId,
+    {
+      requestId: latest.requestId,
+      receiptId: latest.receiptId,
+      kind: latest.kind,
+      amountSen: latest.amountSen,
+      reason: input.reason,
+      actorId: officer.userId,
+      step,
+      event: nextEvent,
+    },
+    officer.role,
+  );
+  return display(await statement(tx, submissionId));
+}
+
+/**
+ * K14/K21 waiver of a fully reversed stage: PPSK proposes, KEWANGAN reviews
+ * (or rejects), the configured authorised financial officer decides; three
+ * different officers. Synthetic record only. The caller has locked the
+ * officer (K15) and the case.
+ */
+export async function recordFinancialWaiver(
+  transaction: AnyTx,
+  id: string,
+  operator: { userId: string; role: string },
+  input: z.infer<typeof waiverInput>,
+) {
+  const { role } = operator;
+  if (!waiverRoles(input.action).includes(role)) fail(403, separation);
+  const tx = asCore(transaction);
+  const current = await statement(tx, id);
+  let metadata: z.infer<typeof waiverEvent>;
+  if (input.action === "PROPOSE") {
+    const balance = current.balances.find(({ stage }) => stage === input.stage);
+    if (!balance || !balance.fullyReversed || balance.waiverPending || balance.reservedSen > 0 ||
+        balance.recollectionOpen)
+      fail(409, "Pengecualian hanya untuk peringkat yang dibalikkan sepenuhnya tanpa permintaan atau kutipan semula menunggu.");
+    metadata = { waiverId: randomUUID(), stage: input.stage, receiptId: balance.id,
+      amountSen: balance.outstandingSen, event: "PROPOSED", reason: input.reason };
+  } else {
+    const items = current.waivers.get(input.waiverId);
+    if (!items) fail(404, "Cadangan pengecualian tidak ditemui.");
+    const latest = items.at(-1)!;
+    if (items.some(({ actorId }) => actorId === operator.userId))
+      fail(403, "Pengesahan sendiri tidak dibenarkan.");
+    const expected = input.action === "REVIEW" || (input.action === "REJECT" && role === "KEWANGAN")
+      ? "PROPOSED" : "REVIEWED";
+    const proposal = items[0];
+    const balance = current.balances.find(({ id: receiptId }) => receiptId === proposal.receiptId);
+    if (latest.event !== expected || !balance || !balance.fullyReversed ||
+        balance.outstandingSen !== proposal.amountSen || balance.recollectionOpen)
+      fail(409, "Cadangan pengecualian tidak lagi sah.");
+    metadata = { waiverId: proposal.waiverId, stage: proposal.stage, receiptId: proposal.receiptId,
+      amountSen: proposal.amountSen, reason: input.reason,
+      event: input.action === "REVIEW" ? "REVIEWED" : input.action === "APPROVE" ? "APPROVED" : "REJECTED" };
+  }
+  await tx.audit.append({
+    actorId: operator.userId, activeRole: role, action: waiverAction, target: id, metadata,
+  });
+  return display(await statement(tx, id));
+}
+
+/**
+ * K21 recollection: PPSK issues a replacement payment obligation for the
+ * outstanding amount of a fully reversed stage (one open at a time); a
+ * different KEWANGAN officer records the simulated settlement or cancels it.
+ * Idempotent on recollectionId. No real payment is made. The caller has
+ * locked the officer (K15) and the case.
+ */
+export async function recordFinancialRecollection(
+  transaction: AnyTx,
+  id: string,
+  operator: { userId: string; role: string },
+  input: z.infer<typeof recollectionInput>,
+) {
+  const { role } = operator;
+  if (!recollectionRoles(input.action).includes(role)) fail(403, separation);
+  const tx = asCore(transaction);
+  const finance = financeData(tx);
+  const current = await statement(tx, id);
+  const items = current.recollections.get(input.recollectionId);
+  const event = input.action === "ISSUE" ? "ISSUED" : input.action === "SETTLE" ? "SETTLED" : "CANCELLED";
+  const repeat = items?.find((item) => item.event === event);
+  if (repeat) {
+    if (repeat.actorId !== operator.userId ||
+        (input.action === "ISSUE" && (repeat.stage !== input.stage || repeat.amountSen !== input.amountSen ||
+          repeat.reason !== input.reason)))
+      fail(409, "Permintaan ulangan bercanggah dengan kutipan semula asal.");
+    return display(current);
+  }
+  let data: RecollectionWrite;
+  if (input.action === "ISSUE") {
+    if (items) fail(409, "Pengenal kutipan semula tidak tersedia.");
+    const balance = current.balances.find(({ stage }) => stage === input.stage);
+    if (!balance || !balance.fullyReversed || balance.recollectionOpen || balance.waiverPending ||
+        balance.reservedSen > 0)
+      fail(409, "Kutipan semula hanya untuk peringkat yang dibalikkan sepenuhnya tanpa tindakan kewangan lain yang menunggu.");
+    if (input.amountSen > balance.outstandingSen)
+      fail(409, "Amaun kutipan semula melebihi baki tertunggak.");
+    const issuingDistrict = await finance.staff.roleDistrict(operator.userId, "PPSK");
+    data = { id: randomUUID(), recollectionId: input.recollectionId, submissionId: id, stage: input.stage,
+      receiptId: balance.id, event, amountSen: input.amountSen, actorId: operator.userId, activeRole: role,
+      reason: input.reason, issuingDistrict,
+      expiresAt: new Date(Date.now() + recollectionValidity) };
+    if (!data.issuingDistrict) fail(409, "Daerah pengeluar kutipan semula tidak sah.");
+  } else {
+    const issued = items?.[0];
+    if (!issued) fail(404, "Kutipan semula tidak ditemui.");
+    if (items!.length > 1) fail(409, "Kutipan semula telah diselesaikan atau dibatalkan.");
+    if (issued.actorId === operator.userId) fail(403, "Pengesahan sendiri tidak dibenarkan.");
+    if (input.action === "SETTLE" && issued.expiresAt && issued.expiresAt.getTime() < Date.now())
+      fail(409, "Kutipan semula telah tamat tempoh. Batalkan dan keluarkan semula.");
+    data = { id: randomUUID(), recollectionId: input.recollectionId, submissionId: id, stage: issued.stage,
+      receiptId: issued.receiptId, event, amountSen: issued.amountSen, actorId: operator.userId,
+      activeRole: role, reason: input.action === "CANCEL" ? input.reason : null };
+  }
+  await finance.recollections.append(data);
+  await tx.audit.append({
+    actorId: operator.userId, activeRole: role, action: "SYNTHETIC_FINANCIAL_RECOLLECTION", target: id,
+    metadata: { recollectionId: input.recollectionId, stage: data.stage, event, amountSen: data.amountSen },
+  });
+  return display(await statement(tx, id));
+}
+
+/** Maps a database rejection of a recollection write to 409 (both providers). */
+export function recollectionRejection(error: unknown): never {
+  const rejection = financeWriteRejection(error);
+  if (rejection === "DUPLICATE") fail(409, "Kutipan semula berganda ditolak.");
+  if (rejection === "GUARD") fail(409, "Kutipan semula ditolak oleh kawalan pangkalan data.");
+  throw error;
 }
 
 function requireRegistered(status: string) {
@@ -346,7 +563,7 @@ export async function syntheticFinancialAdjustmentRoutes(
   portal: FastifyInstance,
 ) {
   if (
-    !completionSandbox() ||
+    !syntheticCompletionOpen() ||
     process.env.STAYLINK_SYNTHETIC_FINANCIAL_ADJUSTMENTS !== "true"
   )
     return;
@@ -357,75 +574,31 @@ export async function syntheticFinancialAdjustmentRoutes(
     input?: z.infer<typeof request>,
   ) {
     const { id } = caseParams.parse(req.params);
-    const operator = await applicant(req);
-    return db
-      .$transaction(
+    const operator = await applicant(req, syntheticAuth());
+    return syntheticTransaction(
         async (tx) => {
           await lockSyntheticApplicantSession(tx, operator);
-          await authorizedDraft(tx, operator.userId, id);
-          if (input)
-            await tx.$queryRaw`
-        SELECT id FROM synthetic_submissions WHERE "draftId" = ${id}
-          AND "actorId" = ${operator.userId}
-        ORDER BY "draftVersion" DESC LIMIT 1 FOR UPDATE
-      `;
-          const row = await tx.syntheticSubmission.findFirst({
-            where: { draftId: id, actorId: operator.userId, correction: null },
-          });
+          await syntheticAuthorizedDraft(tx, operator.userId, id);
+          // The applicant's newest submission of the draft, locked for a request.
+          const latest = await portalData(tx).submissions.latest(id);
+          const own = latest && latest.actorId === operator.userId ? latest : null;
+          if (input && own) await tx.submissions.lock(own.id);
+          const row = own && (await reviewData(tx).review.current(own.id));
           if (!row) fail(404, "Penyata kewangan latihan tidak tersedia.");
           await requireSyntheticSnapshotAuthority(tx, row);
           requireRegistered((await loadSyntheticReview(tx, row)).state.status);
-          const current = await statement(tx, row.id);
-          if (!input) return display(current);
-          const existing = current.grouped.get(input.requestId)?.[0];
-          const receipt = current.balances.find(
-            ({ stage }) => stage === input.stage,
-          );
-          if (existing) {
-            if (
-              existing.actorId !== operator.userId ||
-              existing.receiptId !== receipt?.id ||
-              existing.kind !== input.kind ||
-              existing.amountSen !== input.amountSen ||
-              existing.reason !== input.reason
-            )
-              fail(409, "Permintaan ulangan bercanggah dengan pelarasan asal.");
-            return display(current);
-          }
-          if (!receipt || input.amountSen > receipt.availableSen)
-            fail(409, "Amaun pelarasan melebihi baki resit yang layak.");
-          if (receipt.reservedSen > 0 || current.grouped.size >= 50)
-            fail(
-              409,
-              "Terdapat permintaan menunggu atau had rekod telah dicapai.",
-            );
-          await record(
-            tx,
-            row.id,
-            {
-              requestId: input.requestId,
-              kind: input.kind,
-              amountSen: input.amountSen,
-              reason: input.reason,
-              receiptId: receipt.id,
-              actorId: operator.userId,
-              step: 1,
-              event: "REQUESTED",
-            },
-            operator.activeRole!,
-          );
-          const updated = display(await statement(tx, row.id));
+          if (!input) return syntheticFinancialStatement(tx, row.id);
+          const updated = await requestFinancialAdjustment(tx, row.id, {
+            userId: operator.userId,
+            activeRole: operator.activeRole!,
+          }, input);
           await lockSyntheticApplicantSession(tx, operator);
           await requireSyntheticSnapshotAuthority(tx, row);
           return updated;
         },
         { isolationLevel: input ? "ReadCommitted" : "RepeatableRead" },
-      )
-      .catch((error: unknown) => {
-        if (
-          error instanceof Prisma.PrismaClientKnownRequestError &&
-          error.code === "P2002"
-        )
+      ).catch((error: unknown) => {
+        if (financeWriteRejection(error) === "DUPLICATE")
           fail(409, "Pengenal permintaan tidak tersedia.");
         throw error;
       });
@@ -441,7 +614,7 @@ export async function syntheticFinancialAdjustmentRoutes(
     const query = z
       .strictObject({ format: z.literal("csv").optional() })
       .parse(req.query);
-    const readerRole = (await session(req)).activeRole;
+    const readerRole = (await session(req, true, syntheticAuth())).activeRole;
     const finance =
       readerRole === "KEWANGAN" || readerRole === waiverApproverRole()
         ? await syntheticFinanceOfficer(req, readerRole as FinanceRole)
@@ -449,7 +622,7 @@ export async function syntheticFinancialAdjustmentRoutes(
     const officer = finance ? null : await syntheticReviewOfficer(req);
     if (query.format && officer?.role !== "PPSK" && !finance)
       fail(403, "Eksport terhad kepada PPSK atau Pegawai Kewangan.");
-    const summary = await db.$transaction(
+    const summary = await syntheticTransaction(
       async (tx) => {
         requireRegistered(
           (finance
@@ -457,7 +630,7 @@ export async function syntheticFinancialAdjustmentRoutes(
             : await lockSyntheticReview(tx, id, officer!, { forWrite: false })
           ).state.status,
         );
-        return display(await statement(tx, id));
+        return syntheticFinancialStatement(tx, id);
       },
       { isolationLevel: "RepeatableRead" },
     );
@@ -507,7 +680,7 @@ export async function syntheticFinancialAdjustmentRoutes(
     const { id } = caseParams.parse(req.params);
     const input = decision.parse(req.body);
     // K06 layered authorization: Finance verifies, PPSK approves or rejects.
-    const activeRole = (await session(req)).activeRole;
+    const activeRole = (await session(req, true, syntheticAuth())).activeRole;
     if (
       (input.action === "REVIEW" && activeRole !== "KEWANGAN") ||
       (input.action !== "REVIEW" && activeRole !== "PPSK")
@@ -524,49 +697,16 @@ export async function syntheticFinancialAdjustmentRoutes(
     const officer = finance
       ? { operator: finance.operator, role: finance.role }
       : { operator: reviewer!.operator, role: reviewer!.role };
-    const relock = (tx: Tx, forWrite: boolean) =>
+    const relock = (tx: AnyTx, forWrite: boolean) =>
       finance
         ? lockFinanceCase(tx, id, finance, { forWrite })
         : lockSyntheticReview(tx, id, reviewer!, { forWrite });
-    return db.$transaction(async (tx) => {
+    return syntheticTransaction(async (tx) => {
       requireRegistered((await relock(tx, true)).state.status);
-      const current = await statement(tx, id);
-      const history = current.grouped.get(input.requestId);
-      if (!history) fail(404, "Permintaan pelarasan tidak ditemui.");
-      const latest = history.at(-1)!;
-      const nextEvent =
-        input.action === "REVIEW"
-          ? "REVIEWED"
-          : input.action === "APPROVE"
-            ? "REVERSAL"
-            : "REJECTED";
-      if (
-        latest.event === nextEvent &&
-        latest.actorId === officer.operator.userId &&
-        latest.reason === input.reason
-      )
-        return display(current);
-      if (history.some(({ actorId }) => actorId === officer.operator.userId))
-        fail(403, "Pengesahan sendiri tidak dibenarkan.");
-      const step = input.action === "REVIEW" ? 2 : 3;
-      if (latest.step !== step - 1)
-        fail(409, "Peralihan pelarasan latihan tidak sah.");
-      await record(
-        tx,
-        id,
-        {
-          requestId: latest.requestId,
-          receiptId: latest.receiptId,
-          kind: latest.kind,
-          amountSen: latest.amountSen,
-          reason: input.reason,
-          actorId: officer.operator.userId,
-          step,
-          event: nextEvent,
-        },
-        officer.role,
-      );
-      const updated = display(await statement(tx, id));
+      const updated = await decideFinancialAdjustment(tx, id, {
+        userId: officer.operator.userId,
+        role: officer.role,
+      }, input);
       await relock(tx, false);
       return updated;
     });
@@ -577,65 +717,27 @@ export async function syntheticFinancialAdjustmentRoutes(
   // statutory waiver authority is assumed: synthetic record only, pending a
   // formal MBSP delegation.
   const approverRole = waiverApproverRole();
-  const stageInput = z.union([z.literal(1), z.literal(2)]);
-  const waiverInput = z.discriminatedUnion("action", [
-    z.strictObject({ action: z.literal("PROPOSE"), stage: stageInput, reason }),
-    z.strictObject({ action: z.enum(["REVIEW", "APPROVE", "REJECT"]), waiverId: z.uuid(), reason }),
-  ]);
-  const separation = "Pengecualian kewangan memerlukan cadangan PPSK, semakan Pegawai Kewangan dan kelulusan pegawai kewangan berkuasa yang berasingan.";
   async function caseOfficer(req: Parameters<typeof session>[0], roles: readonly string[]) {
-    const activeRole = (await session(req)).activeRole ?? "";
+    const activeRole = (await session(req, true, syntheticAuth())).activeRole ?? "";
     if (!roles.includes(activeRole)) fail(403, separation);
     if (activeRole === "PPSK") {
       const reviewer = await syntheticReviewOfficer(req);
       if (reviewer.role !== "PPSK") fail(403, separation);
       return { operator: reviewer.operator, role: reviewer.role as string,
-        relock: (tx: Tx, id: string, forWrite: boolean) => lockSyntheticReview(tx, id, reviewer, { forWrite }) };
+        relock: (tx: AnyTx, id: string, forWrite: boolean) => lockSyntheticReview(tx, id, reviewer, { forWrite }) };
     }
     const finance = await syntheticFinanceOfficer(req, activeRole as FinanceRole);
     return { operator: finance.operator, role: finance.role as string,
-      relock: (tx: Tx, id: string, forWrite: boolean) => lockFinanceCase(tx, id, finance, { forWrite }) };
+      relock: (tx: AnyTx, id: string, forWrite: boolean) => lockFinanceCase(tx, id, finance, { forWrite }) };
   }
   portal.post("/reviews/:id/financial-waivers", { bodyLimit: 2048 }, async (req) => {
     const { id } = caseParams.parse(req.params);
     const input = waiverInput.parse(req.body);
-    const officer = await caseOfficer(req,
-      input.action === "PROPOSE" ? ["PPSK"]
-        : input.action === "REVIEW" ? ["KEWANGAN"]
-          : input.action === "APPROVE" ? [approverRole] : ["KEWANGAN", approverRole]);
+    const officer = await caseOfficer(req, waiverRoles(input.action, approverRole));
     const { operator, role } = officer;
-    return db.$transaction(async (tx) => {
+    return syntheticTransaction(async (tx) => {
       requireRegistered((await officer.relock(tx, id, true)).state.status);
-      const current = await statement(tx, id);
-      let metadata: z.infer<typeof waiverEvent>;
-      if (input.action === "PROPOSE") {
-        const balance = current.balances.find(({ stage }) => stage === input.stage);
-        if (!balance || !balance.fullyReversed || balance.waiverPending || balance.reservedSen > 0 ||
-            balance.recollectionOpen)
-          fail(409, "Pengecualian hanya untuk peringkat yang dibalikkan sepenuhnya tanpa permintaan atau kutipan semula menunggu.");
-        metadata = { waiverId: randomUUID(), stage: input.stage, receiptId: balance.id,
-          amountSen: balance.outstandingSen, event: "PROPOSED", reason: input.reason };
-      } else {
-        const items = current.waivers.get(input.waiverId);
-        if (!items) fail(404, "Cadangan pengecualian tidak ditemui.");
-        const latest = items.at(-1)!;
-        if (items.some(({ actorId }) => actorId === operator.userId))
-          fail(403, "Pengesahan sendiri tidak dibenarkan.");
-        const expected = input.action === "REVIEW" || (input.action === "REJECT" && role === "KEWANGAN")
-          ? "PROPOSED" : "REVIEWED";
-        const proposal = items[0];
-        const balance = current.balances.find(({ id: receiptId }) => receiptId === proposal.receiptId);
-        if (latest.event !== expected || !balance || !balance.fullyReversed ||
-            balance.outstandingSen !== proposal.amountSen || balance.recollectionOpen)
-          fail(409, "Cadangan pengecualian tidak lagi sah.");
-        metadata = { waiverId: proposal.waiverId, stage: proposal.stage, receiptId: proposal.receiptId,
-          amountSen: proposal.amountSen, reason: input.reason,
-          event: input.action === "REVIEW" ? "REVIEWED" : input.action === "APPROVE" ? "APPROVED" : "REJECTED" };
-      }
-      await tx.auditLog.create({ data: {
-        actorId: operator.userId, activeRole: role, action: waiverAction, target: id, metadata,
-      } });
-      const updated = display(await statement(tx, id));
+      const updated = await recordFinancialWaiver(tx, id, { userId: operator.userId, role }, input);
       // Database-time authority again before commit (rollback if revoked).
       await officer.relock(tx, id, false);
       return updated;
@@ -646,73 +748,16 @@ export async function syntheticFinancialAdjustmentRoutes(
   // outstanding amount of a fully reversed stage (full or partial, one open
   // at a time); a different KEWANGAN officer records the simulated settlement
   // or cancels an unpaid obligation. Idempotent on recollectionId.
-  const recollectionInput = z.discriminatedUnion("action", [
-    z.strictObject({ action: z.literal("ISSUE"), recollectionId: z.uuid(), stage: stageInput,
-      amountSen: z.number().int().positive().max(2147483647), reason }),
-    z.strictObject({ action: z.literal("SETTLE"), recollectionId: z.uuid() }),
-    z.strictObject({ action: z.literal("CANCEL"), recollectionId: z.uuid(), reason }),
-  ]);
   portal.post("/reviews/:id/financial-recollections", { bodyLimit: 2048 }, async (req) => {
     const { id } = caseParams.parse(req.params);
     const input = recollectionInput.parse(req.body);
-    const officer = await caseOfficer(req, input.action === "ISSUE" ? ["PPSK"] : ["KEWANGAN"]);
+    const officer = await caseOfficer(req, recollectionRoles(input.action));
     const { operator, role } = officer;
-    return db.$transaction(async (tx) => {
+    return syntheticTransaction(async (tx) => {
       requireRegistered((await officer.relock(tx, id, true)).state.status);
-      const current = await statement(tx, id);
-      const items = current.recollections.get(input.recollectionId);
-      const event = input.action === "ISSUE" ? "ISSUED" : input.action === "SETTLE" ? "SETTLED" : "CANCELLED";
-      const repeat = items?.find((item) => item.event === event);
-      if (repeat) {
-        if (repeat.actorId !== operator.userId ||
-            (input.action === "ISSUE" && (repeat.stage !== input.stage || repeat.amountSen !== input.amountSen ||
-              repeat.reason !== input.reason)))
-          fail(409, "Permintaan ulangan bercanggah dengan kutipan semula asal.");
-        return display(current);
-      }
-      let data: Prisma.SyntheticRecollectionEntryUncheckedCreateInput;
-      if (input.action === "ISSUE") {
-        if (items) fail(409, "Pengenal kutipan semula tidak tersedia.");
-        const balance = current.balances.find(({ stage }) => stage === input.stage);
-        if (!balance || !balance.fullyReversed || balance.recollectionOpen || balance.waiverPending ||
-            balance.reservedSen > 0)
-          fail(409, "Kutipan semula hanya untuk peringkat yang dibalikkan sepenuhnya tanpa tindakan kewangan lain yang menunggu.");
-        if (input.amountSen > balance.outstandingSen)
-          fail(409, "Amaun kutipan semula melebihi baki tertunggak.");
-        const issuer = await tx.userRoleAssignment.findFirst({
-          where: { userId: operator.userId, roleId: "PPSK" }, select: { districtId: true },
-        });
-        data = { id: randomUUID(), recollectionId: input.recollectionId, submissionId: id, stage: input.stage,
-          receiptId: balance.id, event, amountSen: input.amountSen, actorId: operator.userId, activeRole: role,
-          reason: input.reason, issuingDistrict: issuer?.districtId ?? null,
-          expiresAt: new Date(Date.now() + recollectionValidity) };
-        if (!data.issuingDistrict) fail(409, "Daerah pengeluar kutipan semula tidak sah.");
-      } else {
-        const issued = items?.[0];
-        if (!issued) fail(404, "Kutipan semula tidak ditemui.");
-        if (items!.length > 1) fail(409, "Kutipan semula telah diselesaikan atau dibatalkan.");
-        if (issued.actorId === operator.userId) fail(403, "Pengesahan sendiri tidak dibenarkan.");
-        if (input.action === "SETTLE" && issued.expiresAt && issued.expiresAt.getTime() < Date.now())
-          fail(409, "Kutipan semula telah tamat tempoh. Batalkan dan keluarkan semula.");
-        data = { id: randomUUID(), recollectionId: input.recollectionId, submissionId: id, stage: issued.stage,
-          receiptId: issued.receiptId, event, amountSen: issued.amountSen, actorId: operator.userId,
-          activeRole: role, reason: input.action === "CANCEL" ? input.reason : null };
-      }
-      await tx.syntheticRecollectionEntry.create({ data });
-      await tx.auditLog.create({ data: {
-        actorId: operator.userId, activeRole: role, action: "SYNTHETIC_FINANCIAL_RECOLLECTION", target: id,
-        metadata: { recollectionId: input.recollectionId, stage: data.stage, event, amountSen: data.amountSen },
-      } });
-      const updated = display(await statement(tx, id));
+      const updated = await recordFinancialRecollection(tx, id, { userId: operator.userId, role }, input);
       await officer.relock(tx, id, false);
       return updated;
-    }).catch((error: unknown) => {
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002")
-        fail(409, "Kutipan semula berganda ditolak.");
-      if (error instanceof Prisma.PrismaClientUnknownRequestError || error instanceof Prisma.PrismaClientKnownRequestError) {
-        if (/recollection|append-only/.test(error.message)) fail(409, "Kutipan semula ditolak oleh kawalan pangkalan data.");
-      }
-      throw error;
-    });
+    }).catch(recollectionRejection);
   });
 }

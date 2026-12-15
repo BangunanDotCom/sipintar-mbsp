@@ -34,7 +34,11 @@ export const completionCommand = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("REFER") }),
   z.strictObject({ action: z.literal("RECEIVE_BKT"), note: notes }),
   z.strictObject({ action: z.literal("ACK_REFERRAL") }),
-  z.strictObject({ action: z.literal("RETURN_COMMENT"), department: z.enum(departments), reason: notes }),
+  z.strictObject({
+    action: z.literal("RETURN_COMMENT"),
+    department: z.enum(departments),
+    reason: notes,
+  }),
 
   z.strictObject({
     action: z.literal("REREFER"),
@@ -114,7 +118,10 @@ export const completionEvent = "SYNTHETIC_PORTAL_COMPLETION";
 export const completionProvider = "SYNTHETIC_PROVIDER";
 export const trainingLetterTemplate = "SYNTHETIC-DECISION-LETTER-v1";
 export const unicodeLetterTemplate = "SYNTHETIC-DECISION-LETTER-v2";
-export const trainingLetterVersion = z.enum([trainingLetterTemplate, unicodeLetterTemplate]);
+export const trainingLetterVersion = z.enum([
+  trainingLetterTemplate,
+  unicodeLetterTemplate,
+]);
 export type TrainingLetterVersion = z.infer<typeof trainingLetterVersion>;
 export const completionStoredMetadata = z.strictObject({
   version: z.number().int().positive(),

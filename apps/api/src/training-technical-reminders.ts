@@ -1,10 +1,14 @@
+import { syntheticCompletionOpen } from "./synthetic-store/gates.js";
 import type { Prisma, TrainingReminderOutbox } from "@prisma/client";
 import { z } from "zod";
 import type { CompletionState } from "../../../packages/shared/src/synthetic-completion.js";
 import { isCurrent } from "../../../packages/shared/src/index.js";
-import { completionSandbox } from "./synthetic-completion-gate.js";
 import { stateFor } from "./synthetic-completion-journal.js";
 import { loadTrainingOutboxCase } from "./training-outbox-scope.js";
+import { requireRecord } from "./oracle/query.js";
+import { asCore } from "./synthetic-store/pg-only.js";
+import { portalData } from "./synthetic-store/portal.js";
+import type { SyntheticCoreTx } from "./synthetic-store/types.js";
 
 const departments = z.enum(["PERANCANG_BANDAR", "KEJURUTERAAN"]);
 const contextShape = z.strictObject({
@@ -45,7 +49,7 @@ export function technicalReminderPlan(deadline: number, env = process.env) {
 }
 
 export async function enqueueTechnicalReminders(
-  tx: Tx,
+  prismaOrCore: Tx | SyntheticCoreTx,
   submissionId: string,
   district: z.infer<typeof contextShape>["district"],
   referral: NonNullable<CompletionState["referral"]>,
@@ -53,10 +57,11 @@ export async function enqueueTechnicalReminders(
   supervisorId: string | undefined,
 ) {
   const supervisor = z.uuid().parse(supervisorId);
-  const submission = await tx.syntheticSubmission.findUniqueOrThrow({
-    where: { id: submissionId },
-    select: { draftId: true, draftVersion: true },
-  });
+  const data = portalData(asCore(prismaOrCore));
+  const { draftId, draftVersion } = requireRecord(
+    await data.submissions.read(submissionId),
+  );
+  const submission = { draftId, draftVersion };
   const times = technicalReminderPlan(referral.deadline);
   const entries = [
     ...referral.departments.flatMap((role) =>
@@ -68,12 +73,12 @@ export async function enqueueTechnicalReminders(
     ),
     { kind: "TECH_ESCALATE" as const, role: "PPSK", recipientId: supervisor },
   ];
-  await tx.trainingReminderOutbox.createMany({
-    data: entries.map(({ kind, role, recipientId }) => ({
+  await data.outbox.enqueue(
+    entries.map(({ kind, role, recipientId }) => ({
       ...submission,
       kind,
       recipientId,
-      source: "SCHEDULE",
+      source: "SCHEDULE" as const,
       dedupeKey: `${kind}:${submissionId}:${referral.version}:${role}`,
       context: {
         submissionId,
@@ -83,8 +88,7 @@ export async function enqueueTechnicalReminders(
       },
       availableAt: times[kind],
     })),
-    skipDuplicates: true,
-  });
+  );
 }
 
 export async function eligibleTechnicalRecipient(
@@ -92,7 +96,7 @@ export async function eligibleTechnicalRecipient(
   row: TrainingReminderOutbox,
 ) {
   if (!row.draftId || row.draftVersion === null) return null;
-  if (!completionSandbox()) return null;
+  if (!syntheticCompletionOpen()) return null;
   const parsed = contextShape.safeParse(row.context);
   if (!parsed.success) return null;
   const { submissionId, referralVersion, district, role } = parsed.data;
