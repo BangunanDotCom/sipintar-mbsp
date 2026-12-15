@@ -8,100 +8,152 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { authorize, fail } from "./auth.js";
 import { db } from "./core.js";
-import { withStaffAuthority } from "./staff-mutation-authority.js";
+import { withStaffAuthority, type StaffOperator } from "./staff-mutation-authority.js";
+import { asCore, requirePg } from "./synthetic-store/pg-only.js";
+import { eligibleDraft, portalData, type StaleDraft, type StaleDraftFilter } from "./synthetic-store/portal.js";
+import type { StaffScope, SyntheticCoreTx } from "./synthetic-store/types.js";
 import { loadSyntheticOwnerPolicy } from "./synthetic-owner-policy.js";
 import { syntheticPortalDatabase } from "./synthetic-portal-gate.js";
 import {
-  lockSyntheticOfficer,
   syntheticReviewOfficer,
+  type ReviewOfficer,
 } from "./synthetic-portal-review.js";
-import { draftInactivityDays } from "../../../packages/shared/src/draft-inactivity.js";
 
 const title = "Peringatan draf latihan STAYLink";
 const message =
   "Draf latihan tiada aktiviti selama 60 hari. Log masuk untuk menyambung draf jika masih diperlukan.";
 type Tx = Prisma.TransactionClient;
-type StaleDraft = {
-  id: string;
-  version: number;
-  initiatedByUserId: string;
-  updatedAt: Date;
-};
-
-const eligibleDraft = Prisma.sql`
-  d.status = 'DRAFT'
-  AND d."updatedAt" <= CURRENT_TIMESTAMP - (${draftInactivityDays} * interval '1 day')
-  AND p."districtId" IN ('SPU', 'SPT', 'SPS')
-  AND u.kind = 'APPLICANT' AND u.status = 'ACTIVE' AND u."emailVerified"
-  AND lower(u.email) LIKE '%@example.test'
-  AND NOT EXISTS (SELECT 1 FROM synthetic_submissions s WHERE s."draftId" = d.id)
-  AND (
-    d.capacity = 'INDIVIDUAL' OR
-    (d.capacity = 'COMPANY' AND EXISTS (
-      SELECT 1 FROM company_representatives r JOIN companies c ON c.id = r."companyId"
-      WHERE r."userId" = d."initiatedByUserId" AND c.id = d."companyId"
-        AND c.status = 'ACTIVE' AND r.status <> 'REVOKED'
-        AND r."startsAt" <= CURRENT_TIMESTAMP AND (r."endsAt" IS NULL OR r."endsAt" > CURRENT_TIMESTAMP)
-    ))
-  )
-`;
-
-function readEligible(tx: Tx, scope: Prisma.Sql, limit: number) {
-  return tx.$queryRaw<StaleDraft[]>`
-    SELECT d.id, d.version, d."initiatedByUserId", d."updatedAt"
-    FROM application_drafts d
-    JOIN application_premises p ON p."draftId" = d.id
-    JOIN users u ON u.id = d."initiatedByUserId"
-    WHERE ${eligibleDraft} AND ${scope}
-    ORDER BY d."updatedAt", d.id LIMIT ${limit}
-  `;
+function readEligible(
+  tx: Tx | SyntheticCoreTx,
+  filter: StaleDraftFilter,
+  limit: number,
+) {
+  return portalData(asCore(tx)).drafts.stale(filter, limit);
 }
 
 async function enqueue(
-  tx: Tx,
+  tx: SyntheticCoreTx,
   draft: StaleDraft,
   source: "SUPERVISOR" | "SCHEDULE",
   actorId?: string,
 ) {
   const id = randomUUID();
+  const data = portalData(tx);
+  // The scheduled path runs in the definer-rights SQL function (Oracle:
+  // STL_OUTBOX_SCOPE.QUEUE_DRAFT, held by the worker account only).
   const queued = source === "SCHEDULE"
-    ? (await tx.$queryRaw<{ queued: boolean }[]>`
+    ? (await requirePg(tx, "penjadual peringatan draf").$queryRaw<{ queued: boolean }[]>`
       SELECT public.staylink_outbox_append_draft(${id}::text, ${draft.id}::text, ${draft.version}::integer) AS queued
     `)[0]?.queued === true
-    : (await tx.trainingReminderOutbox.createMany({
-    data: {
-      id,
-      draftId: draft.id,
-      draftVersion: draft.version,
-      recipientId: draft.initiatedByUserId,
-      dedupeKey: `draft:${draft.id}:${draft.version}`,
-      source,
-    },
-    skipDuplicates: true,
-  })).count === 1;
+    : (await data.outbox.enqueue([
+        {
+          id,
+          draftId: draft.id,
+          draftVersion: draft.version,
+          recipientId: draft.initiatedByUserId,
+          dedupeKey: `draft:${draft.id}:${draft.version}`,
+          source,
+        },
+      ])) === 1;
   if (!queued) return false;
   // K16: since 202612150030 the scheduled path's SQL function writes the
   // portal notification itself (Oracle-line definition); only the
   // supervisor path inserts it here.
   if (source === "SCHEDULE") return true;
-  await tx.notification.createMany({
-    data: {
+  await data.notifications.create([
+    {
       userId: draft.initiatedByUserId,
       type: "TRAINING_DRAFT_REMINDER",
       title,
       message,
     },
-  });
-  await tx.auditLog.create({
-    data: {
-      actorId,
-      activeRole: actorId ? "PPSK" : null,
-      target: draft.id,
-      action: "SYNTHETIC_DRAFT_REMINDER_QUEUED",
-      metadata: { version: draft.version, source },
-    },
+  ]);
+  await tx.audit.append({
+    actorId,
+    activeRole: actorId ? "PPSK" : null,
+    target: draft.id,
+    action: "SYNTHETIC_DRAFT_REMINDER_QUEUED",
+    metadata: { version: draft.version, source },
   });
   return true;
+}
+
+/** Drafts in the supervisor's district that are due a reminder, with their reminders. */
+export async function listInactiveDrafts(tx: SyntheticCoreTx, officer: ReviewOfficer) {
+  assertSupervisor(officer);
+  await tx.lockPortalSession(officer.operator, officer.role, officer.district);
+  const data = portalData(tx);
+  const rows = await data.drafts.stale({ district: officer.district }, 50);
+  const reminders = await data.outbox.forDrafts(
+    "DRAFT_INACTIVE",
+    rows.map(({ id }) => id),
+    200,
+  );
+  return {
+    district: officer.district,
+    drafts: rows.map(({ id, version, updatedAt }) => ({
+      id,
+      version,
+      updatedAt,
+      reminders: reminders.filter((entry) => entry.draftId === id),
+    })),
+  };
+}
+
+function assertSupervisor(officer: ReviewOfficer) {
+  if (officer.role !== "PPSK") fail(403, "Pemantauan memerlukan PPSK.");
+  if (!officer.baselineAssignment) fail(404, "Pemantauan latihan tidak tersedia.");
+}
+
+// K15 staff gate around a mutation. PostgreSQL keeps withStaffAuthority (it
+// also locks the officer, appointment and session rows); Oracle runs the same
+// database-time authority check before and after the write.
+async function staffMutation<T>(
+  tx: SyntheticCoreTx,
+  operator: StaffOperator,
+  permission: string,
+  scope: StaffScope,
+  mutate: () => Promise<T>,
+) {
+  if (tx.provider === "postgres")
+    return withStaffAuthority(requirePg(tx, "postgres"), operator, permission, mutate, {
+      scope: "globalOnly" in scope ? undefined : scope,
+    });
+  await tx.assertStaffAuthority(operator, permission, scope);
+  const result = await mutate();
+  await tx.assertStaffAuthority(operator, permission, scope);
+  return result;
+}
+
+/** Supervisor (PPSK) reminder for one inactive draft in their district. */
+export async function remindInactiveDraft(
+  tx: SyntheticCoreTx,
+  officer: ReviewOfficer,
+  id: string,
+  version: number,
+) {
+  assertSupervisor(officer);
+  // FA-02 (K15, reconciled with the Oracle line ef02e87/038e61c): the
+  // strongest of both controls. The staff gate checks permission and
+  // district at database time before and after; the portal session lock
+  // keeps the PPSK role/district gate before and after the reminder write.
+  return staffMutation(
+    tx,
+    officer.operator,
+    "areas.read",
+    { district: officer.district, allowGlobal: false },
+    async () => {
+      const data = portalData(tx);
+      await tx.lockPortalSession(officer.operator, officer.role, officer.district);
+      await data.drafts.lockVersion(id);
+      const [draft] = await data.drafts.stale({ id, district: officer.district }, 1);
+      if (!draft) fail(404, "Draf latihan tidak tersedia.");
+      if (draft.version !== version) fail(409, "Versi draf telah berubah.");
+      const queued = await enqueue(tx, draft, "SUPERVISOR", officer.operator.userId);
+      await tx.lockPortalSession(officer.operator, officer.role, officer.district);
+      return { queued };
+    },
+  );
 }
 
 export function trainingRemindersEnabled() {
@@ -131,13 +183,9 @@ export async function scheduleTrainingReminders(client = db) {
     `;
     const ids = results.map(({ id }) => id);
     if (!ids.length) return 0;
-    const due = await readEligible(
-      tx,
-      Prisma.sql`d.id IN (${Prisma.join(ids)})`,
-      25,
-    );
+    const due = await readEligible(tx, { ids }, 25);
     let queued = 0;
-    for (const draft of due) if (await enqueue(tx, draft, "SCHEDULE")) queued++;
+    for (const draft of due) if (await enqueue(asCore(tx), draft, "SCHEDULE")) queued++;
     return queued;
   });
 }
@@ -201,9 +249,9 @@ export async function deliverTrainingReminders(send: TrainingMailSender, client 
       if (staffNotice) {
         email = staff?.email ?? null;
       } else if (row.kind === "DRAFT_INACTIVE") {
-        const [draft] = await readEligible(
-          tx, Prisma.sql`d.id = ${row.draftId} AND d.version = ${row.draftVersion}`, 1,
-        );
+        const [draft] = row.draftId !== null && row.draftVersion !== null
+          ? await readEligible(tx, { id: row.draftId, version: row.draftVersion }, 1)
+          : [];
         if (draft?.initiatedByUserId === row.recipientId) {
           const account = await tx.user.findUnique({where:{id:row.recipientId},select:{email:true}});
           email = account?.email ?? null;
@@ -294,36 +342,7 @@ export async function trainingReminderRoutes(portal: FastifyInstance) {
   portal.get("/inactive-drafts", async (req) => {
     const officer = await supervisor(req);
     return db.$transaction(
-      async (tx) => {
-        await lockSyntheticOfficer(tx, officer);
-        const rows = await readEligible(
-          tx,
-          Prisma.sql`p."districtId" = ${officer.district}`,
-          50,
-        );
-        const reminders = await tx.trainingReminderOutbox.findMany({
-          where: { kind: "DRAFT_INACTIVE", draftId: { in: rows.map(({ id }) => id) } },
-          take: 200,
-          orderBy: { createdAt: "desc" },
-          select: {
-            draftId: true,
-            draftVersion: true,
-            source: true,
-            status: true,
-            createdAt: true,
-            attempts: true,
-          },
-        });
-        return {
-          district: officer.district,
-          drafts: rows.map(({ id, version, updatedAt }) => ({
-            id,
-            version,
-            updatedAt,
-            reminders: reminders.filter((entry) => entry.draftId === id),
-          })),
-        };
-      },
+      (tx) => listInactiveDrafts(asCore(tx), officer),
       { isolationLevel: "RepeatableRead" },
     );
   });
@@ -336,32 +355,8 @@ export async function trainingReminderRoutes(portal: FastifyInstance) {
       const { version } = z
         .strictObject({ version: z.number().int().positive() })
         .parse(req.body);
-      // FA-02 (K15, reconciled with the Oracle line ef02e87/038e61c): the
-      // strongest of both controls. withStaffAuthority locks the officer,
-      // appointment and session rows and checks permission and district at
-      // database time before and after; lockSyntheticOfficer keeps the
-      // PPSK role/district gate before and after the reminder write.
       return db.$transaction((tx) =>
-        withStaffAuthority(
-          tx,
-          officer.operator,
-          "areas.read",
-          async () => {
-            await lockSyntheticOfficer(tx, officer);
-            await tx.$queryRaw`SELECT id FROM application_drafts WHERE id = ${id} FOR UPDATE`;
-            const [draft] = await readEligible(
-              tx,
-              Prisma.sql`d.id = ${id} AND p."districtId" = ${officer.district}`,
-              1,
-            );
-            if (!draft) fail(404, "Draf latihan tidak tersedia.");
-            if (draft.version !== version) fail(409, "Versi draf telah berubah.");
-            const queued = await enqueue(tx,draft,"SUPERVISOR",officer.operator.userId);
-            await lockSyntheticOfficer(tx,officer);
-            return {queued};
-          },
-          { scope: { district: officer.district, allowGlobal: false } },
-        ),
+        remindInactiveDraft(asCore(tx), officer, id, version),
       );
     },
   );

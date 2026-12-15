@@ -3,6 +3,7 @@ import type { CompletionRole } from "../../../packages/shared/src/synthetic-comp
 import type { Prisma } from "@prisma/client";
 import { isCurrent } from "../../../packages/shared/src/index.js";
 import { fail } from "./auth.js";
+import type { SyntheticCoreTx } from "./synthetic-store/types.js";
 
 export type ObservedPortalSession = {
   id: string;
@@ -78,12 +79,19 @@ export async function lockSyntheticPortalSession(
 }
 
 export async function lockSyntheticApplicantSession(
-  tx: Prisma.TransactionClient,
+  tx: Prisma.TransactionClient | SyntheticCoreTx,
   operator: ObservedPortalSession,
 ) {
   const role = operator.activeRole;
   if (role !== "PEMOHON" && role !== "WAKIL_SYARIKAT")
     fail(403, "Peranan pemohon atau wakil diperlukan untuk latihan.");
-  await lockSyntheticPortalSession(tx, operator, role);
+  // A provider transaction locks through its own session gate (same checks on
+  // PostgreSQL; the Oracle-line applicant session check on Oracle).
+  if (isCoreTx(tx)) await tx.lockPortalSession(operator, role);
+  else await lockSyntheticPortalSession(tx, operator, role);
   return role;
+}
+
+function isCoreTx(tx: Prisma.TransactionClient | SyntheticCoreTx): tx is SyntheticCoreTx {
+  return "provider" in tx && (tx.provider === "postgres" || tx.provider === "oracle");
 }

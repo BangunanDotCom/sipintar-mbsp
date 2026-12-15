@@ -6,6 +6,10 @@ import { stateFor } from "./synthetic-completion-journal.js";
 import { completionSandbox } from "./synthetic-completion-gate.js";
 import { legacyFirstPayment } from "./synthetic-portal-billing.js";
 import { loadTrainingOutboxCase } from "./training-outbox-scope.js";
+import { requireRecord } from "./oracle/query.js";
+import { asCore } from "./synthetic-store/pg-only.js";
+import { portalData } from "./synthetic-store/portal.js";
+import type { SyntheticCoreTx } from "./synthetic-store/types.js";
 
 const subjects = {
   CASE_CORRECTION: "Pembetulan permohonan latihan diperlukan",
@@ -33,7 +37,7 @@ export function caseReminderCopy(kind: string) {
 }
 
 export async function enqueueCaseReminder(
-  tx: Tx,
+  prismaOrCore: Tx | SyntheticCoreTx,
   submissionId: string,
   kind: Kind,
   options: {
@@ -43,12 +47,12 @@ export async function enqueueCaseReminder(
     portalAlreadyNotified?: boolean;
   } = {},
 ) {
-  const submission = await tx.syntheticSubmission.findUniqueOrThrow({
-    where: { id: submissionId },
-    select: { draftId: true, draftVersion: true, actorId: true },
-  });
-  await tx.trainingReminderOutbox.createMany({
-    data: {
+  const tx = asCore(prismaOrCore);
+  const data = portalData(tx);
+  const submission = requireRecord(await data.submissions.read(submissionId));
+  // Idempotent: the dedupe key makes a repeated enqueue a no-op.
+  await data.outbox.enqueue([
+    {
       draftId: submission.draftId,
       draftVersion: submission.draftVersion,
       recipientId: submission.actorId,
@@ -57,14 +61,13 @@ export async function enqueueCaseReminder(
       context: { submissionId, ...options.context },
       dedupeKey: `${kind}:${submissionId}:${options.key ?? "once"}`,
       availableAt: options.availableAt,
-      notifiedAt: options.portalAlreadyNotified ? new Date() : null,
+      notifiedAt: options.portalAlreadyNotified ? await tx.now() : null,
     },
-    skipDuplicates: true,
-  });
+  ]);
 }
 
 export async function enqueueCompletionReminders(
-  tx: Tx,
+  tx: Tx | SyntheticCoreTx,
   id: string,
   action: string,
   state: CompletionState,
