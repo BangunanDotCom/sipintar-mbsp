@@ -19,6 +19,20 @@ try {
   await client.query(
     "CREATE TABLE IF NOT EXISTS _staylink_migrations (name text PRIMARY KEY, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now(), id uuid NOT NULL)",
   );
+  // K16: additive column recording a migration that was not executed because
+  // its declared equivalent from the other development line was applied.
+  await client.query(
+    "ALTER TABLE _staylink_migrations ADD COLUMN IF NOT EXISTS equivalent_of text",
+  );
+  // K16: PR #90 and the Oracle line created the same outbox functions in two
+  // different migrations. A database from either line has exactly one of
+  // them. The other is recorded (checksum kept, equivalent_of set) and never
+  // executed; 202612150030_outbox_function_reconciliation then installs one
+  // unified definition. No migration file is rewritten or removed.
+  const equivalents: Record<string, string> = {
+    "202611300070_training_outbox_scope": "202611300005_training_outbox_security",
+    "202611300005_training_outbox_security": "202611300070_training_outbox_scope",
+  };
   for (const name of (await readdir("prisma/migrations"))
     .filter((n) => /^\d/.test(n))
     .sort()) {
@@ -36,6 +50,21 @@ try {
       if (applied.rows[0].checksum !== checksum)
         throw Error(`Migration changed after application: ${name}`);
       continue;
+    }
+    const twin = equivalents[name];
+    if (twin) {
+      const other = await client.query(
+        "SELECT 1 FROM _staylink_migrations WHERE name=$1 AND equivalent_of IS NULL",
+        [twin],
+      );
+      if (other.rowCount) {
+        await client.query(
+          "INSERT INTO _staylink_migrations(name,checksum,id,equivalent_of) VALUES ($1,$2,$3,$4)",
+          [name, checksum, randomUUID(), twin],
+        );
+        console.log(`Recorded ${name} as equivalent of ${twin} (not executed)`);
+        continue;
+      }
     }
     await client.query("BEGIN");
     try {

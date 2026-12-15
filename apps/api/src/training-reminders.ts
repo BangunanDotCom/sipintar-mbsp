@@ -80,6 +80,10 @@ async function enqueue(
     skipDuplicates: true,
   })).count === 1;
   if (!queued) return false;
+  // K16: since 202612150030 the scheduled path's SQL function writes the
+  // portal notification itself (Oracle-line definition); only the
+  // supervisor path inserts it here.
+  if (source === "SCHEDULE") return true;
   await tx.notification.createMany({
     data: {
       userId: draft.initiatedByUserId,
@@ -88,7 +92,6 @@ async function enqueue(
       message,
     },
   });
-  if (source === "SCHEDULE") return true;
   await tx.auditLog.create({
     data: {
       actorId,
