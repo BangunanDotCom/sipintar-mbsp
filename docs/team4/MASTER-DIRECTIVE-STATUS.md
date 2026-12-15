@@ -192,3 +192,19 @@ Team 4 has not merged anything into `main` or `staylink-mbsp-phase1`, has not mo
   - Oracle 19c SE2 acceptance environment;
   - real Nginx/Mailpit host;
   - network access for Oracle Free images in CI, if approved.
+
+## Oracle Parity Completion Directive (PR #91 at `1322e82`)
+
+Full record: `docs/team4/ORACLE-PARITY-COMPLETION.md` on PR #91.
+
+| Item | Status |
+|---|---|
+| §2 K05–K22 on Oracle (SLA, correction/re-endorsement, SKB/Tangguh, K10 transfers, BKT, invoice versions, waivers, recollection, Records register, ordinary/exceptional reopen, Finance/Records separation, Director/senior-finance queues, dashboard/reports, outbox/notifications) | Implemented once in provider-neutral modules; Oracle lab app serves the RC routes; Oracle migrations 015/016 (additive) |
+| §3 Security on Oracle mutations | DB-time K15 authority, MFA, district, session, SoD, atomic rollback, append-only history (privileges + triggers), least privilege; FA-02 and P0 suites pass on both providers |
+| §4 Oracle Free | Executed: 23.26.4 `latest-lite`, two registry hosts, loopback only, no cost |
+| §5 Verification | PG unchanged green (unit 426/0, API 106/1, journey 1, browser 27/15/0); PG+Oracle contracts and Oracle HTTP journey 93/0; audit 0; 82 skips classified; flaky test root-caused and fixed (limiter unchanged); performance measured (lab only) |
+| §6 CI | Staged workflow and protection payloads unchanged and not activated |
+| §7 Personal Demo | 16-account package maintained; scenarios rehearsed as automated journeys on both providers; human UI rehearsal not performed |
+| Findings for review | F-P1 PG outbox `notifiedAt` grant vs test; F-P2 old completion-parity fixture; F-P3 Oracle READ COMMITTED for reports |
+
+Personal Demo: DEFERRED. Complete Release: NO-GO. Go Live: NO-GO. Independent verification remains mandatory.
