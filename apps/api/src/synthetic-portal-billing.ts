@@ -4,6 +4,8 @@ import { recordSyntheticFinancialEntry } from "./synthetic-financial-journal.js"
 import { recordInvoiceVersion, voidInvoiceVersion } from "./synthetic-invoice-versions.js";
 import { createHmac, randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
+import { asCore, requirePg } from "./synthetic-store/pg-only.js";
+import type { SyntheticCoreTx } from "./synthetic-store/types.js";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { applicant } from "./application-drafts.js";
@@ -60,26 +62,22 @@ const maxEvents = 2 * (maxMockReissues + 1) + 1;
  * there the chain is only checked for receipt placement.
  */
 export async function legacyFirstPayment(
-  tx: Prisma.TransactionClient,
+  transaction: SyntheticCoreTx | Prisma.TransactionClient,
   id: string,
   outboxId?: string,
 ) {
+  const tx = asCore(transaction);
+  // The reminder worker's scoped view is a PostgreSQL function (outbox scope);
+  // its Oracle counterpart belongs to the reminders port.
   const events = outboxId
-    ? await tx.$queryRaw<{ action: string; metadata: Prisma.JsonValue; createdAt: Date }[]>`
+    ? await requirePg(tx, "lejar peringatan latihan").$queryRaw<
+        { action: string; metadata: Prisma.JsonValue; createdAt: Date }[]
+      >`
         SELECT action, metadata, "createdAt"
         FROM public.staylink_outbox_claimed_events(${outboxId}::text)
         WHERE action IN (${issued}, ${settled})
         ORDER BY "createdAt", id LIMIT ${maxEvents + 1}`
-    : await tx.auditLog.findMany({
-        where: {
-          target: id,
-          outcome: "SUCCESS",
-          action: { in: [issued, settled, voided] },
-        },
-        select: { action: true, metadata: true, createdAt: true },
-        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-        take: maxEvents + 1,
-      });
+    : await tx.audit.list(id, [issued, settled, voided], maxEvents + 1);
   const invoices = events
     .filter((row) => row.action === issued)
     .map((row) => mockInvoiceSchema.safeParse(row.metadata));
@@ -142,7 +140,7 @@ export async function legacyFirstPayment(
 }
 
 export async function firstPaymentSettled(
-  tx: Prisma.TransactionClient,
+  tx: SyntheticCoreTx | Prisma.TransactionClient,
   id: string,
 ) {
   return (await legacyFirstPayment(tx, id)).settlements.length === 1;
@@ -189,8 +187,12 @@ function invoiceView(ledger: MockLedger) {
   };
 }
 
-async function storeReconciliation(
-  tx: Prisma.TransactionClient,
+/**
+ * Verifies and records a simulated (training) settlement callback. No real
+ * MBSPPay transaction is made: the payload is an HMAC-signed synthetic event.
+ */
+export async function storeReconciliation(
+  transaction: SyntheticCoreTx | Prisma.TransactionClient,
   id: string,
   ledger: MockLedger,
   payload: string,
@@ -199,6 +201,7 @@ async function storeReconciliation(
   actorId: string | null,
   activeRole: string | null = actorId ? "PPSK" : null,
 ) {
+  const tx = asCore(transaction);
   const verified = verifyMockCallback(payload, signature, secret);
   if (verified.status !== "VERIFIED") fail(401, "Callback sintetik tidak sah.");
   const invoice = ledger.invoices.find(
@@ -238,14 +241,12 @@ async function storeReconciliation(
       },
       receipt.invoiceId === original ? undefined : original,
     );
-    await tx.auditLog.create({
-      data: {
-        actorId,
-        activeRole,
-        action: settled,
-        target: id,
-        metadata: receipt,
-      },
+    await tx.audit.append({
+      actorId,
+      activeRole,
+      action: settled,
+      target: id,
+      metadata: receipt,
     });
   }
   return { ...invoiceView(result.ledger), result: result.status };
@@ -281,14 +282,12 @@ export async function syntheticBillingRoutes(
         voidedBy: actor.userId,
         voidReason: output.void.reason,
       });
-      await tx.auditLog.create({
-        data: {
-          actorId: actor.userId,
-          activeRole: actor.role,
-          action: voided,
-          target: id,
-          metadata: output.void,
-        },
+      await asCore(tx).audit.append({
+        actorId: actor.userId,
+        activeRole: actor.role,
+        action: voided,
+        target: id,
+        metadata: output.void,
       });
       return { ...invoiceView(output.ledger), result: output.status };
     }
@@ -440,17 +439,15 @@ export async function syntheticBillingRoutes(
             issuedBy: officer.operator.userId,
             issuingDistrict: officer.district,
           });
-          await tx.auditLog.create({
-            data: {
-              actorId: officer.operator.userId,
-              activeRole: officer.role,
-              action: issued,
-              target: id,
-              metadata: {
-                ...output.invoice,
-                policyVersion: options.policyVersion,
-                unitIds: [...output.invoice.unitIds],
-              },
+          await asCore(tx).audit.append({
+            actorId: officer.operator.userId,
+            activeRole: officer.role,
+            action: issued,
+            target: id,
+            metadata: {
+              ...output.invoice,
+              policyVersion: options.policyVersion,
+              unitIds: [...output.invoice.unitIds],
             },
           });
         }
@@ -483,7 +480,7 @@ export async function syntheticBillingRoutes(
     )
       fail(401, "Callback sintetik tidak sah.");
     return db.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT id FROM synthetic_submissions WHERE id = ${id} FOR UPDATE`;
+      await asCore(tx).submissions.lock(id);
       const row = await tx.syntheticSubmission.findFirst({
         where: { id, correction: null },
       });
