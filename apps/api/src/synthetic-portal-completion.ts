@@ -1,3 +1,6 @@
+import {
+  syntheticAuthorizedDraft,
+} from "./synthetic-store/delegation.js";
 import { bindBktPaperAttachments, bktAttachmentsEnabled, registerBktAttachments } from "./synthetic-bkt-attachments.js";
 import { enqueueCompletionReminders } from "./training-case-reminders.js";
 import { syntheticRecordOverlay, recordAction, reopenDecision, exceptionalReopenRequest, exceptionalReopenReview, exceptionalReopenDecision, exceptionalReopenRole } from "./synthetic-record-overlay.js";
@@ -22,7 +25,7 @@ import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { caseDistrict } from "./synthetic-review-routing.js";
 import { completionData } from "./synthetic-store/completion.js";
-import { asCore, requirePg } from "./synthetic-store/pg-only.js";
+import { asCore } from "./synthetic-store/pg-only.js";
 import type { SyntheticCoreTx } from "./synthetic-store/types.js";
 import {
   applyCompletion,
@@ -36,7 +39,6 @@ import {
 import { applicant } from "./application-drafts.js";
 import { authorize, fail, session } from "./auth.js";
 import { db } from "./core.js";
-import { authorizedDraft } from "./premise-floors.js";
 import { firstPaymentSettled } from "./synthetic-portal-billing.js";
 import { syntheticPaymentStanding } from "./synthetic-financial-adjustments.js";
 import {
@@ -74,7 +76,6 @@ const letterParam = z.strictObject({
 type Tx = SyntheticCoreTx;
 // Calls into modules owned by other groups that still take a Prisma
 // transaction. Each is an Oracle parity gap and fails closed (501) on Oracle.
-const pg = (tx: Tx) => requirePg(tx, "completion dependencies");
 type Scope = { unitId: string; floorId: string };
 type Case = {
   scopes: Scope[];
@@ -169,10 +170,10 @@ function registerCompletion(api: FastifyInstance, config: Config) {
     const data = completionData(tx);
     if (forWrite) await data.submissions.lock(id);
     const row = await data.submissions.active(id);
-    if (!row || (area && (await caseDistrict(pg(tx), id)) !== area))
+    if (!row || (area && (await caseDistrict(tx, id)) !== area))
       fail(404, "Serahan latihan tidak ditemui.");
-    await requireSyntheticSnapshotAuthority(pg(tx), row);
-    const { snapshot, state } = await loadSyntheticReview(pg(tx), row);
+    await requireSyntheticSnapshotAuthority(tx, row);
+    const { snapshot, state } = await loadSyntheticReview(tx, row);
     if (state.status !== "REGISTERED")
       fail(404, "Serahan latihan belum tersedia.");
     return { ...inventory(snapshot), row };
@@ -195,7 +196,7 @@ function registerCompletion(api: FastifyInstance, config: Config) {
       : null;
     if (manager && manager.district !== district) fail(404, "Lampiran BKT latihan tidak ditemui.");
     if (manager) {
-      const {snapshot,state:review} = await lockSyntheticReview(pg(tx),id,manager,{forWrite:write});
+      const {snapshot,state:review} = await lockSyntheticReview(tx,id,manager,{forWrite:write});
       const state = await stateFor(tx,id,inventory(snapshot).scopes);
       if (!state.bkt || review.status !== "REGISTERED")
         fail(404,"Lampiran BKT latihan tidak ditemui.");
@@ -228,14 +229,14 @@ function registerCompletion(api: FastifyInstance, config: Config) {
       fail(403, "Peranan tidak dibenarkan untuk tindakan ini.");
     const timestamp = Date.now();
     const firstPaid =
-      ["REFER", "RECEIVE_BKT"].includes(command.action) && (await firstPaymentSettled(pg(tx), id));
+      ["REFER", "RECEIVE_BKT"].includes(command.action) && (await firstPaymentSettled(tx, id));
     // F-10 / K14 closure eligibility: pending adjustments or waivers block
     // closure; a fully reversed stage needs recollection or an approved
     // waiver; a partial reversal leaves a valid net settlement. The standing
     // is kept in the closure metadata.
     let financialStanding: Awaited<ReturnType<typeof syntheticPaymentStanding>>["closureRecord"] | undefined;
     if (command.action === "CLOSE") {
-      const standing = await syntheticPaymentStanding(pg(tx), id);
+      const standing = await syntheticPaymentStanding(tx, id);
       if (standing.pending)
         fail(409, "Pelarasan kewangan belum selesai. Pegawai Kewangan dan PPSK perlu menyelesaikannya sebelum penutupan.");
       if (standing.unresolvedFullReversal.length)
@@ -265,12 +266,12 @@ function registerCompletion(api: FastifyInstance, config: Config) {
       if ((command.action === "ISSUE_SECOND" || command.action === "SETTLE_SECOND") && result.state.invoice) {
         const invoice = result.state.invoice;
         if (command.action === "ISSUE_SECOND")
-          await recordInvoiceVersion(pg(tx), {
+          await recordInvoiceVersion(tx, {
             submissionId: id, invoiceId: invoice.id, stage: 2,
             amountSen: invoice.amountSen, expiresAt: null, issuedBy: actor.userId,
             issuingDistrict: district,
           });
-        await recordSyntheticFinancialEntry(pg(tx), {
+        await recordSyntheticFinancialEntry(tx, {
           submissionId:id, invoiceId:invoice.id, stage:2,
           event:command.action === "ISSUE_SECOND" ? "INVOICE" : "RECEIPT",
           amountSen:invoice.amountSen,
@@ -291,7 +292,7 @@ function registerCompletion(api: FastifyInstance, config: Config) {
         metadata,
       });
       if (trainingRemindersEnabled())
-        await enqueueCompletionReminders(pg(tx), id, command.action, result.state, timestamp);
+        await enqueueCompletionReminders(tx, id, command.action, result.state, timestamp);
     }
     return result.state;
   }
@@ -460,7 +461,7 @@ function registerCompletion(api: FastifyInstance, config: Config) {
     return db.$transaction(
       async (raw) => {
         const tx = asCore(raw);
-        const { snapshot } = await lockSyntheticReview(pg(tx), id, officer, {
+        const { snapshot } = await lockSyntheticReview(tx, id, officer, {
           forWrite: false,
         });
         const record = inventory(snapshot);
@@ -482,7 +483,7 @@ function registerCompletion(api: FastifyInstance, config: Config) {
       fail(404, "Lejar latihan tidak tersedia.");
     const entries = await db.$transaction(async (raw) => {
       const tx = asCore(raw);
-      await lockSyntheticReview(pg(tx), id, officer, { forWrite:false });
+      await lockSyntheticReview(tx, id, officer, { forWrite:false });
       return completionData(tx).ledger.entries(id);
     }, {isolationLevel:"RepeatableRead"});
     if (format === "json") return {entries};
@@ -503,11 +504,11 @@ function registerCompletion(api: FastifyInstance, config: Config) {
     const { id } = idParam.parse(req.params);
     return db.$transaction(async (raw) => {
       const tx = asCore(raw);
-      const { state, snapshot } = await lockSyntheticReview(pg(tx), id, officer, { forWrite: apply });
-      const report = await reconcileSyntheticLedger(pg(tx), id, state.caseId, snapshot.units.map(({ id }) => id), inventory(snapshot).scopes, apply,
+      const { state, snapshot } = await lockSyntheticReview(tx, id, officer, { forWrite: apply });
+      const report = await reconcileSyntheticLedger(tx, id, state.caseId, snapshot.units.map(({ id }) => id), inventory(snapshot).scopes, apply,
       );
       // K11: idempotent invoice-version backfill and reconciliation.
-      const versions = await reconcileInvoiceVersions(pg(tx), id, apply);
+      const versions = await reconcileInvoiceVersions(tx, id, apply);
       if (versions.added > 0 || versions.voided > 0)
         await tx.audit.append({
           actorId: officer.operator.userId,
@@ -577,7 +578,7 @@ function registerCompletion(api: FastifyInstance, config: Config) {
         fail(409, "Daftar rekod hanya tersedia selepas penutupan latihan.");
       return { ...record, state, draftId: record.row.draftId };
     }
-    const { snapshot, state: review } = await lockSyntheticReview(pg(tx), id, officer.manager, { forWrite });
+    const { snapshot, state: review } = await lockSyntheticReview(tx, id, officer.manager, { forWrite });
     const caseInventory = inventory(snapshot);
     const state = await stateFor(tx, id, caseInventory.scopes);
     if (!state.closed)
@@ -633,7 +634,7 @@ function registerCompletion(api: FastifyInstance, config: Config) {
         const targets = await completionData(tx).records.recentTargets(
           { action: "SYNTHETIC_ARCHIVE_CONTROL", key: "action", value: "REVIEW_EXCEPTIONAL_REOPEN" }, 100);
         for (const target of targets) {
-          if ((await caseDistrict(pg(tx), target)) !== district) continue;
+          if ((await caseDistrict(tx, target)) !== district) continue;
           const overlay = await syntheticRecordOverlay(tx, target);
           if (overlay.reopenStatus === "PENDING" && overlay.reopenKind === "EXCEPTIONAL" && overlay.reviewedBy &&
               overlay.reviewedBy !== operator.userId && overlay.requestedBy !== operator.userId)
@@ -644,8 +645,8 @@ function registerCompletion(api: FastifyInstance, config: Config) {
         const targets = await completionData(tx).records.recentTargets(
           { action: "SYNTHETIC_FINANCIAL_WAIVER", key: "event", value: "REVIEWED" }, 100);
         for (const target of targets) {
-          if ((await caseDistrict(pg(tx), target)) !== district) continue;
-          if (await syntheticWaiversAwaitingDecision(pg(tx), target)) items.push({ id: target, kind: "WAIVER" });
+          if ((await caseDistrict(tx, target)) !== district) continue;
+          if (await syntheticWaiversAwaitingDecision(tx, target)) items.push({ id: target, kind: "WAIVER" });
         }
       }
       return { district, role: active, items };
@@ -721,7 +722,7 @@ function registerCompletion(api: FastifyInstance, config: Config) {
       const tx = asCore(raw);
       const { record, operator, actor } = manager
         ? await (async () => {
-            const { snapshot, state } = await lockSyntheticReview(pg(tx),
+            const { snapshot, state } = await lockSyntheticReview(tx,
               id,
               manager,
             );
@@ -751,7 +752,7 @@ function registerCompletion(api: FastifyInstance, config: Config) {
       if (command.action === "REFER" || command.action === "REREFER") {
         const referred = next.referral?.departments ?? [];
         if (next.referral && trainingRemindersEnabled()) {
-          await enqueueTechnicalReminders(pg(tx),id,district,next.referral,assignments,process.env.STAYLINK_SYNTHETIC_SUPERVISOR_ID);
+          await enqueueTechnicalReminders(tx,id,district,next.referral,assignments,process.env.STAYLINK_SYNTHETIC_SUPERVISOR_ID);
         }
 
         await completionData(tx).notifications.create(
@@ -810,14 +811,14 @@ function registerCompletion(api: FastifyInstance, config: Config) {
           { userId: notice.to, type: "SYNTHETIC_REVIEW", title: "Makluman LATIHAN STAYLink", message: notice.message },
         ]);
       if (input.command.action === "SUBMIT_PAPER" && state.bkt)
-        await bindBktPaperAttachments(pg(tx),id,next.version);
+        await bindBktPaperAttachments(tx,id,next.version);
       await tx.lockPortalSession(operator, actor.role, district);
       return scopedView(next, record, actor.role);
     });
   });
 
   async function applicantRecord(tx: Tx, draftId: string, actorId: string) {
-    await authorizedDraft(pg(tx), actorId, draftId);
+    await syntheticAuthorizedDraft(tx, actorId, draftId);
     const latest = await completionData(tx).submissions.activeForDraft(draftId);
     if (!latest) fail(404, "Tiada rujukan latihan.");
     return lockedRow(tx, latest.id);
@@ -835,7 +836,7 @@ function registerCompletion(api: FastifyInstance, config: Config) {
       if (successor) {
         if (await getReopenSuccessor(tx, record.row.id) !== successor)
           fail(409, "Pautan draf susulan latihan tidak konsisten.");
-        await authorizedDraft(pg(tx), operator.userId, successor);
+        await syntheticAuthorizedDraft(tx, operator.userId, successor);
       }
       return { ...scopedView(state, record, "PEMOHON"), ...(successor && { successorDraftId: successor }) };
     });
@@ -848,7 +849,7 @@ function registerCompletion(api: FastifyInstance, config: Config) {
     const operator = await applicant(req);
     return db.$transaction(async (raw) => {
       const tx = asCore(raw);
-      const role = await lockSyntheticApplicantSession(pg(tx), operator);
+      const role = await lockSyntheticApplicantSession(tx, operator);
       const record = await applicantRecord(tx, id, operator.userId);
       const state = await stateFor(tx, record.row.id, record.scopes);
       if (state.version !== input.version)

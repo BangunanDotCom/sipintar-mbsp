@@ -18,7 +18,7 @@ import {
   lockTrainingCaseDraft,
   trainingCaseTransfersEnabled,
 } from "./synthetic-review-routing.js";
-import { asCore, requirePg } from "./synthetic-store/pg-only.js";
+import { asCore } from "./synthetic-store/pg-only.js";
 import {
   reviewActions,
   reviewData,
@@ -263,7 +263,7 @@ export async function lockSyntheticReview(
   if (!row || row.actorId === officer.operator.userId)
     fail(404, "Tugasan sintetik tidak ditemui.");
   // Parity gap: snapshot authority lives in synthetic-submissions (other group).
-  await requireSyntheticSnapshotAuthority(requirePg(tx, "snapshot authority"), row);
+  await requireSyntheticSnapshotAuthority(tx, row);
   const review = await loadSyntheticReview(tx, row);
   return {
     ...review,
@@ -402,7 +402,7 @@ export async function syntheticReviewRoutes(portal: FastifyInstance) {
         const authorized: Submission[] = [];
         for (const row of page) {
           try {
-            await requireSyntheticSnapshotAuthority(requirePg(tx, "snapshot authority"), row);
+            await requireSyntheticSnapshotAuthority(tx, row);
             authorized.push(row);
           } catch (error) {
             if (
@@ -498,7 +498,7 @@ export async function syntheticReviewRoutes(portal: FastifyInstance) {
         if (!previousRow)
           return { current, previous: null, unitChanges: [], newEvidence: [] };
         try {
-          await requireSyntheticSnapshotAuthority(requirePg(tx, "snapshot authority"), previousRow);
+          await requireSyntheticSnapshotAuthority(tx, previousRow);
         } catch (error) {
           if (
             error instanceof Error &&
@@ -654,7 +654,7 @@ export async function syntheticReviewRoutes(portal: FastifyInstance) {
       });
       if (input.action === "REQUEST_CORRECTION" && trainingRemindersEnabled()) {
         // Parity gap: the reminder outbox belongs to training-case-reminders.
-        await enqueueCaseReminder(requirePg(tx, "case reminders"), id, "CASE_CORRECTION", { portalAlreadyNotified: true });
+        await enqueueCaseReminder(tx, id, "CASE_CORRECTION", { portalAlreadyNotified: true });
       }
       await lockSyntheticOfficer(tx, officer);
       return {

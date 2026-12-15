@@ -8,7 +8,7 @@ import { z } from "zod";
 import { fail } from "./auth.js";
 import { db } from "./core.js";
 import { syntheticReviewOfficer } from "./synthetic-portal-review.js";
-import { asCore, requirePg } from "./synthetic-store/pg-only.js";
+import { asCore } from "./synthetic-store/pg-only.js";
 import { portalData, type ReportFilters } from "./synthetic-store/portal.js";
 import type { SyntheticCoreTx } from "./synthetic-store/types.js";
 
@@ -76,17 +76,14 @@ export async function syntheticArchiveReport(
   });
   if (!review) return { items, nextPage, register };
 
-  // Retention review replays the completion journal and record overlay, which
-  // are not ported yet (PostgreSQL only).
-  const pg = requirePg(tx, "semakan retensi arkib");
   const candidates = [];
   for (const item of items) {
-    const { snapshot } = await lockSyntheticReview(pg, item.id, officer, { forWrite: false });
+    const { snapshot } = await lockSyntheticReview(tx, item.id, officer, { forWrite: false });
     const scopes = snapshot.units.flatMap(({ id, floorIds }) =>
       floorIds.map((floorId) => ({ unitId: id, floorId })));
-    if (!(await stateFor(pg, item.id, scopes)).closed)
+    if (!(await stateFor(tx, item.id, scopes)).closed)
       fail(409, "Penutupan arkib latihan tidak konsisten.");
-    const overlay = await syntheticRecordOverlay(pg, item.id);
+    const overlay = await syntheticRecordOverlay(tx, item.id);
     const assessment = syntheticRetentionReview(item.closedAt, review.retention, overlay, review.now);
     if (assessment.status !== "REVIEW_DUE")
       fail(409, "Status retensi latihan tidak konsisten.");

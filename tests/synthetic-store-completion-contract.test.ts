@@ -346,18 +346,11 @@ function contract(name: string, enabled: boolean, setup: () => Promise<{ store: 
       });
     });
 
-    it.runIf(name === "postgres")("creates a reopened successor draft through the Records module", async () => {
+    it("creates a reopened successor draft through the Records module", async () => {
       await rolledBack(store, async (tx) => {
         const { submissionId } = await fixture.seed(tx, fixture.district);
         const successor = await createReopenedDraft(tx, submissionId);
         expect(await getReopenSuccessor(tx, submissionId)).toBe(successor.id);
-      });
-    });
-
-    it.runIf(name === "oracle")("fails closed (501) where Records still depends on an unported module", async () => {
-      await rolledBack(store, async (tx) => {
-        const { submissionId } = await fixture.seed(tx, fixture.district);
-        await expect(createReopenedDraft(tx, submissionId)).rejects.toMatchObject({ statusCode: 501 });
       });
     });
   });

@@ -95,14 +95,14 @@ async function requireMovableCase(
 ): Promise<Phase> {
   // Parity gaps: snapshot authority, completion replay and payment standing
   // belong to other modules and still run on PostgreSQL only.
-  await requireSyntheticSnapshotAuthority(requirePg(tx, "snapshot authority"), row);
+  await requireSyntheticSnapshotAuthority(tx, row);
   const review = await loadSyntheticReview(tx, row);
   if (review.state.status !== "REGISTERED") return "PRE_REGISTRATION";
   if (!registeredTransfersEnabled())
     fail(409, "Serahan berdaftar kekal di bawah proses rasmi latihan.");
   const scopes = review.snapshot.units.flatMap((unit) =>
     unit.floorIds.map((floorId) => ({ unitId: unit.id, floorId })));
-  const { state } = await replayCompletion(requirePg(tx, "completion replay"), row.id, scopes);
+  const { state } = await replayCompletion(tx, row.id, scopes);
   if (state.closed)
     fail(409, "Kes telah ditutup. Gunakan proses buka semula, bukan serah tugas.");
   const referral = state.referral;
@@ -110,7 +110,7 @@ async function requireMovableCase(
     fail(409, "Rujukan teknikal masih menunggu ulasan jabatan.");
   if ((state.decisions.length > 0 && !state.decisionSigned) || state.decisionReturn)
     fail(409, "Keputusan belum ditandatangani atau dipulangkan untuk pembetulan.");
-  if ((await syntheticPaymentStanding(requirePg(tx, "payment standing"), row.id)).pending)
+  if ((await syntheticPaymentStanding(tx, row.id)).pending)
     fail(409, "Pelarasan atau pengecualian kewangan masih menunggu keputusan.");
   return "REGISTERED";
 }
@@ -247,7 +247,7 @@ export async function proposeCaseTransfer(
         metadata: { submissionId: row.id, version: created.version, phase },
       });
       // Parity gap: the transfer notice outbox belongs to training reminders.
-      await queueCaseTransferNotice(requirePg(tx, "transfer notices"), {
+      await queueCaseTransferNotice(tx, {
         id: created.id,
         submissionId: row.id,
         recipientId: input.targetOfficerId,
@@ -339,7 +339,7 @@ export async function decideCaseTransfer(
         },
       });
       if (status === "ACCEPTED" && current.source_officer_id)
-        await queueCaseTransferNotice(requirePg(tx, "transfer notices"), {
+        await queueCaseTransferNotice(tx, {
           id,
           submissionId: row.id,
           recipientId: current.source_officer_id,

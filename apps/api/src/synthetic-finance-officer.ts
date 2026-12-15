@@ -4,7 +4,8 @@ import { z } from "zod";
 import { authorize, fail } from "./auth.js";
 import { completionSandbox } from "./synthetic-completion-gate.js";
 import type { ObservedPortalSession } from "./synthetic-portal-session.js";
-import { asCore, requirePg } from "./synthetic-store/pg-only.js";
+import { asCore } from "./synthetic-store/pg-only.js";
+import { reviewData } from "./synthetic-store/review.js";
 import type { SyntheticCoreTx } from "./synthetic-store/types.js";
 import { caseDistrict, lockTrainingCaseDraft } from "./synthetic-review-routing.js";
 import { loadSyntheticReview } from "./synthetic-portal-review.js";
@@ -80,19 +81,13 @@ export async function lockFinanceCase(
 ) {
   const core = asCore(transaction);
   await lockFinanceActor(core, officer);
-  // Case routing, the submission row, snapshot authority and review replay
-  // belong to the review/submission ports (PostgreSQL until ported).
-  const tx = requirePg(core, "kes kewangan latihan");
+  const tx = core;
   if (options.forWrite) {
     await lockTrainingCaseDraft(tx, id);
     await core.submissions.lock(id);
   }
-  const row = await tx.syntheticSubmission.findFirst({
-    where: {
-      id,
-      correction: null,
-    },
-  });
+  // The live (uncorrected) submission, as the review port reads it.
+  const row = await reviewData(tx).review.current(id);
   if (
     !row ||
     row.actorId === officer.operator.userId ||

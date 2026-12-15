@@ -1,3 +1,7 @@
+import {
+  syntheticCompanyRepresentative,
+  syntheticVerifiedDelegation,
+} from "./synthetic-store/delegation.js";
 import { syntheticDocumentFacts } from "./synthetic-owner-policy.js";
 import {
   lockSyntheticApplicantSession,
@@ -8,13 +12,12 @@ import { syntheticPortalDatabase } from "./synthetic-portal-gate.js";
 import { z } from "zod";
 import { db } from "./core.js";
 import { fail } from "./auth.js";
-import { asCore, requirePg } from "./synthetic-store/pg-only.js";
+import { asCore } from "./synthetic-store/pg-only.js";
 import { portalData } from "./synthetic-store/portal.js";
 import type { SyntheticCoreTx } from "./synthetic-store/types.js";
 import { validDraftApplicantContext } from "./draft-applicant-context.js";
 import { premisesFields } from "./premises.js";
 import { evaluateDraftReadiness } from "../../../packages/shared/src/draft-readiness.js";
-import { verifiedDelegation } from "./delegation-evidence.js";
 import { companyAuthority } from "./application-drafts.js";
 import {
   evaluateDocumentPolicy,
@@ -80,7 +83,7 @@ export async function captureSyntheticSubmission(
 
 /**
  * The applicant's open draft, with the company authority check of
- * authorizedDraft(). Company authority is not ported yet (PostgreSQL only).
+ * authorizedDraft(), on either provider.
  */
 export async function syntheticDraft(
   tx: SyntheticCoreTx,
@@ -90,7 +93,7 @@ export async function syntheticDraft(
   const draft = await portalData(tx).drafts.owned(userId, draftId);
   if (!draft) fail(404, "Draf permohonan tidak ditemui.");
   if (draft.companyId)
-    await companyAuthority(requirePg(tx, "kuasa syarikat"), userId, draft.companyId);
+    await syntheticCompanyRepresentative(tx, userId, draft.companyId);
   return draft;
 }
 
@@ -100,7 +103,7 @@ export async function syntheticCompanyAuthority(
   draft: ApplicationDraft,
 ) {
   return draft.companyId
-    ? await companyAuthority(requirePg(tx, "kuasa syarikat"), userId, draft.companyId)
+    ? await syntheticCompanyRepresentative(tx, userId, draft.companyId)
     : null;
 }
 
@@ -346,7 +349,7 @@ export async function loadSyntheticReadiness(
   const tx = asCore(prismaOrCore);
   assertSyntheticCapacity(draft, authority);
   const authorityProof = authority
-    ? await verifiedDelegation(requirePg(tx, "bukti kuasa syarikat"), authority)
+    ? await syntheticVerifiedDelegation(tx, authority)
     : null;
   const inventory =
     loaded?.inventory ?? (await loadSyntheticInventory(tx, draft.id));
@@ -431,13 +434,13 @@ export async function requireSyntheticSnapshotAuthority(
   )
     fail(409, "Konteks kuasa serahan sintetik tidak sah.");
   if (context.data.companyId) {
-    const tx = requirePg(asCore(prismaOrCore), "kuasa syarikat");
-    const authority = await companyAuthority(
+    const tx = asCore(prismaOrCore);
+    const authority = await syntheticCompanyRepresentative(
       tx,
       row.actorId,
       context.data.companyId,
     );
-    const current = await verifiedDelegation(tx, authority);
+    const current = await syntheticVerifiedDelegation(tx, authority);
     const saved = context.data.authorityProof;
     if (!saved || context.data.representativeId !== authority.id ||
         current.id !== saved.id || current.version !== saved.version || current.sha256 !== saved.sha256)

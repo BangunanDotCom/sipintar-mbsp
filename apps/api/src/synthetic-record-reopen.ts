@@ -3,7 +3,7 @@ import { fail } from "./auth.js";
 import { validDraftApplicantContext } from "./draft-applicant-context.js";
 import { requireSyntheticSnapshotAuthority } from "./synthetic-submissions.js";
 import { completionData } from "./synthetic-store/completion.js";
-import { asCore, requirePg } from "./synthetic-store/pg-only.js";
+import { asCore } from "./synthetic-store/pg-only.js";
 import type { SyntheticCoreTx } from "./synthetic-store/types.js";
 
 export async function createReopenedDraft(
@@ -14,7 +14,7 @@ export async function createReopenedDraft(
   const data = completionData(tx);
   const original = await data.submissions.reopenSource(submissionId);
   // Snapshot authority is owned by the submissions module (not yet provider-neutral).
-  const authority = await requireSyntheticSnapshotAuthority(requirePg(tx, "snapshot authority"), original);
+  const authority = await requireSyntheticSnapshotAuthority(tx, original);
   const draft = await data.drafts.reopenable(original.draftId, original.actorId);
   if (!draft || draft.capacity !== authority.capacity || draft.companyId !== authority.companyId ||
       !validDraftApplicantContext(draft.capacity, draft.companyId, draft.officialApplicantUserId, original.actorId) ||

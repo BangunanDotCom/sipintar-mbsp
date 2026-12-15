@@ -4,7 +4,7 @@ import { legacyFirstPayment } from "./synthetic-portal-billing.js";
 import { replayCompletion } from "./synthetic-completion-journal.js";
 import { fail } from "./auth.js";
 import { financeData } from "./synthetic-store/finance.js";
-import { asCore, requirePg } from "./synthetic-store/pg-only.js";
+import { asCore } from "./synthetic-store/pg-only.js";
 import type { SyntheticCoreTx } from "./synthetic-store/types.js";
 
 type Entry = {
@@ -31,7 +31,7 @@ export async function reconcileSyntheticLedger(
   const journal = financeData(tx).entries;
   const first = await legacyFirstPayment(tx, submissionId);
   // The stage-2 replay belongs to the completion journal (not yet ported).
-  const second = await replayCompletion(requirePg(tx, "replay penyelesaian latihan"), submissionId, scopes);
+  const second = await replayCompletion(tx, submissionId, scopes);
   const expected: Entry[] = [];
   const ids = new Set(unitIds);
   const [invoice] = first.invoices;

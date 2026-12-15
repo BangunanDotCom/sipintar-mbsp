@@ -1,7 +1,9 @@
+import {
+  syntheticVerifiedDelegation,
+} from "./synthetic-store/delegation.js";
 import { syntheticCaseTransferRoutes } from "./synthetic-case-transfers.js";
 import { trainingReminderRoutes } from "./training-reminders.js";
 import { syntheticAnalyticsRoutes } from "./synthetic-analytics.js";
-import { verifiedDelegation } from "./delegation-evidence.js";
 import {
   loadSyntheticOwnerPolicy,
   syntheticDocumentFacts,
@@ -27,7 +29,7 @@ import { fail } from "./auth.js";
 import { db, hash } from "./core.js";
 import { syntheticPortalDatabase } from "./synthetic-portal-gate.js";
 import type { ObservedPortalSession } from "./synthetic-portal-session.js";
-import { asCore, requirePg } from "./synthetic-store/pg-only.js";
+import { asCore } from "./synthetic-store/pg-only.js";
 import { portalData } from "./synthetic-store/portal.js";
 import type { SyntheticCoreTx } from "./synthetic-store/types.js";
 import {
@@ -83,7 +85,7 @@ export async function syntheticDraftStatus(
     ? await requireSyntheticSnapshotAuthority(tx, latest)
     : null;
   const review = latest
-    ? await loadSyntheticReview(requirePg(tx, "semakan latihan"), latest)
+    ? await loadSyntheticReview(tx, latest)
     : null;
   const correction = review?.state.status === "CORRECTION_REQUESTED";
   const inventory = await loadSyntheticInventory(tx, id);
@@ -163,7 +165,7 @@ export async function saveSyntheticEvidence(
     fail(409, "Versi draf telah berubah.");
   if (draft.companyId) {
     const authority = await syntheticCompanyAuthority(tx, userId, draft);
-    await verifiedDelegation(requirePg(tx, "bukti kuasa syarikat"), authority!);
+    await syntheticVerifiedDelegation(tx, authority!);
   }
   if (!(await data.drafts.claimVersion(id, input.version)))
     fail(409, "Versi draf telah berubah.");
