@@ -1332,6 +1332,13 @@ it.runIf(Boolean(kitFile))(
             if (value===undefined) delete process.env[key]; else process.env[key]=value;
         }
       }
+      // Clones get their own draft so the applicant's journey draft keeps
+      // pointing at the closed case (the HTTPS completion suite opens it).
+      const applicantId = kit.accounts.find((a) => a.label === "pemohon")!.id;
+      const ownDraft = async () => (await db.applicationDraft.create({data:{
+        initiatedByUserId:applicantId, capacity:"INDIVIDUAL",
+        officialApplicantUserId:applicantId, initiatorSnapshot:{}, applicantSnapshot:{},
+      }})).id;
       {
         // K13: exceptional reopening on a clone of the closed journey case.
         // Three ordinary requests are used up through the live endpoints, then
@@ -1340,7 +1347,7 @@ it.runIf(Boolean(kitFile))(
         const original = await db.syntheticSubmission.findUniqueOrThrow({where:{id}});
         const cloneId = randomUUID();
         await db.syntheticSubmission.create({data:{
-          ...original, id:cloneId, key:cloneId, previousId:null, draftVersion:original.draftVersion+1000,
+          ...original, id:cloneId, key:cloneId, previousId:null, draftId:await ownDraft(), draftVersion:original.draftVersion+1000,
           snapshot:original.snapshot as Prisma.InputJsonValue,
         }});
         const history = await db.auditLog.findMany({
@@ -1416,7 +1423,7 @@ it.runIf(Boolean(kitFile))(
         const original = await db.syntheticSubmission.findUniqueOrThrow({where:{id}});
         const cloneId = randomUUID();
         await db.syntheticSubmission.create({data:{
-          ...original, id:cloneId, key:cloneId, previousId:null, draftVersion:original.draftVersion+2000,
+          ...original, id:cloneId, key:cloneId, previousId:null, draftId:await ownDraft(), draftVersion:original.draftVersion+2000,
           snapshot:original.snapshot as Prisma.InputJsonValue,
         }});
         const events = await db.auditLog.findMany({
@@ -1494,7 +1501,7 @@ it.runIf(Boolean(kitFile))(
         const original = await db.syntheticSubmission.findUniqueOrThrow({where:{id}});
         const clone = async (offset: number) => {
           const cloneId = randomUUID();
-          await db.syntheticSubmission.create({data:{...original,id:cloneId,key:cloneId,previousId:null,
+          await db.syntheticSubmission.create({data:{...original,id:cloneId,key:cloneId,previousId:null,draftId:await ownDraft(),
             draftVersion:original.draftVersion+offset,snapshot:original.snapshot as Prisma.InputJsonValue}});
           return cloneId;
         };
