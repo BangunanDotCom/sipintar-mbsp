@@ -97,7 +97,7 @@ The parity harness derived one synthetic client address per test title, so repea
 unchanged production login limit (10 / 15 min) answered "Rate limit exceeded" (page snapshot). Reproduced 3/8
 failures with `--repeat-each 8`; after deriving the address per attempt (title path + repeat + retry): 8/8 passed;
 full suite 27/15/0. On the plain harness all tests share one address, which explains the earlier one-off failure.
-Six title pairs still share an address bucket (hash into 192 addresses); none currently exceeds the limit.
+Because addresses are a hash into 192 buckets, some tests can still share an address (six pairs did under the previous title-only hash); a shared pair can only fail if its combined logins exceed 10 within 15 minutes.
 **The rate limiter was not changed.**
 
 ### Performance (synthetic, measured — not an acceptance)
