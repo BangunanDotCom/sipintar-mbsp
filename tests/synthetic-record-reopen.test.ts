@@ -95,3 +95,51 @@ describe("K12 Records ownership and K13 exceptional reopening (replay)", () => {
     await expect(read(...exhausted, exceptional(7, "Terlalu ringkas"))).rejects.toThrow();
   });
 });
+
+describe("K22 exceptional reopening: requester, Records reviewer and Director (replay)", () => {
+  const ask = (v: number) => event(v, "REQUEST_REOPEN", "requester", "PPSK");
+  const rekodReject = (v: number) => event(v, "REJECT_REOPEN", "records", "REKOD");
+  const exhausted = [ask(1), rekodReject(2), ask(3), rekodReject(4), ask(5), rekodReject(6)];
+  const exceptional = {
+    ...event(7, "REQUEST_EXCEPTIONAL_REOPEN", "requester", "PPSK"),
+    metadata: { version: 7, action: "REQUEST_EXCEPTIONAL_REOPEN", reason: "Justifikasi bertulis untuk buka semula luar biasa latihan." },
+  };
+  const review = (actor: string, role: string, recommendation = "SUPPORT") => ({
+    ...event(8, "REVIEW_EXCEPTIONAL_REOPEN", actor, role),
+    metadata: { version: 8, action: "REVIEW_EXCEPTIONAL_REOPEN", recommendation, reason: "Semakan Rekod latihan." },
+  });
+
+  it("records the Records review and lets a third officer decide", async () => {
+    const reviewed = await read(...exhausted, exceptional, review("records", "REKOD", "OPPOSE"));
+    expect(reviewed).toMatchObject({ reopenStatus: "PENDING", reviewedBy: "records", exceptionalRecommendation: "OPPOSE" });
+    const decided = await read(...exhausted, exceptional, review("records", "REKOD"),
+      event(9, "APPROVE_EXCEPTIONAL_REOPEN", "director", "PENGARAH_BANGUNAN", successorDraftId));
+    expect(decided).toMatchObject({ reopenStatus: "APPROVED", exceptionalDecisions: 1, successorDraftId });
+    expect(decided.history.at(-1)).toMatchObject({ role: "PENGARAH_BANGUNAN" });
+  });
+
+  it("refuses a review by the requester, by a non-Records role, or twice", async () => {
+    await expect(read(...exhausted, exceptional, review("requester", "REKOD"))).rejects.toThrow();
+    await expect(read(...exhausted, exceptional, review("other", "PIC_KAWASAN"))).rejects.toThrow();
+    await expect(read(...exhausted, exceptional, review("records", "REKOD"),
+      { ...review("records2", "REKOD"), metadata: { ...review("records2", "REKOD").metadata, version: 9 } })).rejects.toThrow();
+  });
+
+  it("refuses a decision by the reviewer even in an approver role", async () => {
+    await expect(read(...exhausted, exceptional, review("records", "REKOD"),
+      event(9, "REJECT_EXCEPTIONAL_REOPEN", "records", "PENGARAH_BANGUNAN"))).rejects.toThrow();
+  });
+
+  it("still replays K13 decisions made without a review (signing officer or JK secretariat)", async () => {
+    expect(await read(...exhausted, exceptional,
+      event(8, "REJECT_EXCEPTIONAL_REOPEN", "council", "URUS_SETIA_JK"))).toMatchObject({ reopenStatus: "REJECTED" });
+  });
+
+  it("defaults the approver to the Director and refuses an unlisted role", async () => {
+    const { exceptionalReopenRole } = await import("../apps/api/src/synthetic-record-overlay");
+    expect(exceptionalReopenRole({})).toBe("PENGARAH_BANGUNAN");
+    expect(exceptionalReopenRole({ STAYLINK_SYNTHETIC_REOPEN_EXCEPTION_ROLE: "PEGAWAI_PENANDATANGAN" })).toBe("PEGAWAI_PENANDATANGAN");
+    expect(() => exceptionalReopenRole({ STAYLINK_SYNTHETIC_REOPEN_EXCEPTION_ROLE: "URUS_SETIA_JK" })).toThrow();
+    expect(() => exceptionalReopenRole({ STAYLINK_SYNTHETIC_REOPEN_EXCEPTION_ROLE: "REKOD" })).toThrow();
+  });
+});

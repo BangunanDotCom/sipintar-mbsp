@@ -23,7 +23,7 @@ FROM pg_tables
 WHERE schemaname = 'public'
   AND tablename NOT IN ('_prisma_migrations', '_staylink_migrations', 'delegation_documents', 'audit_logs',
                         'synthetic_financial_entries', 'synthetic_submissions',
-                        'synthetic_invoice_versions')
+                        'synthetic_invoice_versions', 'synthetic_recollection_entries')
 \gexec
 GRANT SELECT, INSERT ON public.audit_logs, public.synthetic_financial_entries,
   public.synthetic_submissions TO stl_p0_api;
@@ -35,6 +35,10 @@ DO $$ BEGIN
   IF to_regclass('public.synthetic_invoice_versions') IS NOT NULL THEN
     GRANT SELECT, INSERT, UPDATE ("voidedAt", "voidedBy", "voidReason")
       ON public.synthetic_invoice_versions TO stl_p0_api;
+  END IF;
+  -- K21: recollection entries are append-only.
+  IF to_regclass('public.synthetic_recollection_entries') IS NOT NULL THEN
+    GRANT SELECT, INSERT ON public.synthetic_recollection_entries TO stl_p0_api;
   END IF;
 END $$;
 

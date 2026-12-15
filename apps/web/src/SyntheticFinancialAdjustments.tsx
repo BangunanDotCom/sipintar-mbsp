@@ -22,10 +22,18 @@ const statuses = {
 type Status = keyof typeof statuses;
 const waiverStatuses = {
   PROPOSED: "Pengecualian dicadangkan",
+  REVIEWED: "Disemak Pegawai Kewangan; menunggu kelulusan pegawai kewangan berkuasa",
   APPROVED: "Pengecualian diluluskan",
   REJECTED: "Pengecualian ditolak",
 };
 type WaiverStatus = keyof typeof waiverStatuses;
+const recollectionStatuses = {
+  ISSUED: "Obligasi kutipan semula dikeluarkan; menunggu bayaran",
+  SETTLED: "Kutipan semula dijelaskan (simulasi)",
+  CANCELLED: "Kutipan semula dibatalkan",
+};
+type RecollectionStatus = keyof typeof recollectionStatuses;
+type FinanceRole = "APPLICANT" | "PIC_KAWASAN" | "PPSK" | "KEWANGAN" | "PEGAWAI_KEWANGAN_KANAN" | "PENGARAH_BANGUNAN";
 type CaseStatement = {
   balances: {
     stage: number;
@@ -35,6 +43,19 @@ type CaseStatement = {
     waivedSen?: number;
     waiverPending?: boolean;
     fullyReversed?: boolean;
+    recollectedSen?: number;
+    outstandingSen?: number;
+    recollectionOpen?: { recollectionId: string; amountSen: number } | null;
+  }[];
+  waiverApproverRole?: string;
+  recollections?: {
+    recollectionId: string;
+    stage: number;
+    amountSen: number;
+    issuingDistrict: string | null;
+    expiresAt: string | null;
+    status: RecollectionStatus;
+    history: { event: RecollectionStatus; reason: string | null; createdAt: string }[];
   }[];
   waivers?: {
     waiverId: string;
@@ -60,13 +81,16 @@ export function SyntheticFinancialAdjustments({
 }: {
   path: string;
   identity: string;
-  role: "APPLICANT" | "PIC_KAWASAN" | "PPSK" | "KEWANGAN";
+  role: FinanceRole;
 }) {
   const [stage, setStage] = useState("1");
   const [kind, setKind] = useState<Kind>("REFUND");
   const [amount, setAmount] = useState("");
   const [reason, setReason] = useState("");
   const [waiverNote, setWaiverNote] = useState("");
+  const [recollectionAmount, setRecollectionAmount] = useState<Record<number, string>>({});
+  const [recollectionNote, setRecollectionNote] = useState("");
+  const [recollectionId, setRecollectionId] = useState(() => crypto.randomUUID());
   const [decisionReasons, setDecisionReasons] = useState<
     Record<string, string>
   >({});
@@ -88,6 +112,11 @@ export function SyntheticFinancialAdjustments({
     /financial-adjustments$/,
     "financial-waivers",
   );
+  const recollectionPath = path.replace(
+    /financial-adjustments$/,
+    "financial-recollections",
+  );
+  const approver = role === query.data.waiverApproverRole;
 
   async function mutate(
     payload: object,
@@ -136,11 +165,54 @@ export function SyntheticFinancialAdjustments({
             {balance.availableSen} sen · Baki bersih {balance.netSettledSen} sen
             · Reversal {balance.reversedSen} sen
             {balance.waivedSen ? ` · Dikecualikan ${balance.waivedSen} sen` : ""}
-            {balance.fullyReversed && !balance.waiverPending && (
+            {balance.recollectedSen ? ` · Dikutip semula ${balance.recollectedSen} sen` : ""}
+            {balance.fullyReversed ? ` · Tertunggak ${balance.outstandingSen ?? balance.reversedSen} sen` : ""}
+            {balance.fullyReversed && !balance.waiverPending && !balance.recollectionOpen && (
               <>
                 {" "}
                 · Dibalikkan sepenuhnya: penutupan disekat sehingga kutipan
-                semula atau pengecualian kewangan diluluskan.
+                semula dijelaskan atau pengecualian kewangan diluluskan.
+                {role === "PPSK" && (
+                  <>
+                    {" "}
+                    <label>
+                      Amaun kutipan semula (sen){" "}
+                      <input
+                        type="number"
+                        min={1}
+                        max={balance.outstandingSen}
+                        step={1}
+                        value={recollectionAmount[balance.stage] ?? String(balance.outstandingSen ?? "")}
+                        onChange={(event) => {
+                          const { value } = event.currentTarget;
+                          setRecollectionAmount((previous) => ({ ...previous, [balance.stage]: value }));
+                        }}
+                      />
+                    </label>{" "}
+                    <button
+                      type="button"
+                      disabled={pending || recollectionNote.trim().length < 5}
+                      onClick={() =>
+                        void mutate(
+                          {
+                            action: "ISSUE",
+                            recollectionId,
+                            stage: balance.stage,
+                            amountSen: Number(recollectionAmount[balance.stage] ?? balance.outstandingSen),
+                            reason: recollectionNote,
+                          },
+                          () => {
+                            setRecollectionNote("");
+                            setRecollectionId(crypto.randomUUID());
+                          },
+                          recollectionPath,
+                        )
+                      }
+                    >
+                      Keluarkan kutipan semula peringkat {balance.stage}
+                    </button>
+                  </>
+                )}
                 {role === "PPSK" && (
                   <>
                     {" "}
@@ -170,7 +242,77 @@ export function SyntheticFinancialAdjustments({
       </ul>
       {role === "PPSK" &&
         query.data.balances.some(
-          (balance) => balance.fullyReversed && !balance.waiverPending,
+          (balance) => balance.fullyReversed && !balance.waiverPending && !balance.recollectionOpen,
+        ) && (
+          <label>
+            Sebab kutipan semula{" "}
+            <textarea
+              value={recollectionNote}
+              minLength={5}
+              maxLength={500}
+              onChange={(event) => setRecollectionNote(event.currentTarget.value)}
+            />
+          </label>
+        )}
+      {(query.data.recollections ?? []).map((recollection) => {
+        const note = decisionReasons[recollection.recollectionId] ?? "";
+        const open = role === "KEWANGAN" && recollection.status === "ISSUED";
+        return (
+          <section key={recollection.recollectionId} aria-label={`Kutipan semula ${recollection.recollectionId}`}>
+            <p>
+              Kutipan semula · Peringkat {recollection.stage} · {recollection.amountSen} sen ·{" "}
+              {recollectionStatuses[recollection.status]}
+              {recollection.issuingDistrict ? ` · Daerah pengeluar ${recollection.issuingDistrict}` : ""}
+              {recollection.expiresAt && recollection.status === "ISSUED"
+                ? ` · Tamat ${malaysiaTime(recollection.expiresAt)}` : ""}
+            </p>
+            <ul>
+              {recollection.history.map((entry) => (
+                <li key={entry.event}>
+                  {recollectionStatuses[entry.event]} · {malaysiaTime(entry.createdAt)}
+                  {entry.reason ? ` · ${entry.reason}` : ""}
+                </li>
+              ))}
+            </ul>
+            {open && (
+              <>
+                <button
+                  type="button"
+                  disabled={pending}
+                  onClick={() => void mutate({ action: "SETTLE", recollectionId: recollection.recollectionId },
+                    () => undefined, recollectionPath)}
+                >
+                  Rekod bayaran kutipan semula (simulasi)
+                </button>
+                <label>
+                  Sebab pembatalan{" "}
+                  <textarea
+                    value={note}
+                    minLength={5}
+                    maxLength={500}
+                    onChange={(event) => {
+                      const { value } = event.currentTarget;
+                      setDecisionReasons((previous) => ({ ...previous, [recollection.recollectionId]: value }));
+                    }}
+                  />
+                </label>
+                <button
+                  type="button"
+                  disabled={pending || note.trim().length < 5}
+                  onClick={() => void mutate({ action: "CANCEL", recollectionId: recollection.recollectionId, reason: note },
+                    () => setDecisionReasons((previous) => ({ ...previous, [recollection.recollectionId]: "" })),
+                    recollectionPath)}
+                >
+                  Batalkan kutipan semula
+                </button>
+              </>
+            )}
+          </section>
+        );
+      })}
+      {role === "PPSK" &&
+        query.data.balances.some(
+          (balance) => balance.fullyReversed && !balance.waiverPending && !balance.recollectionOpen,
         ) && (
           <label>
             Justifikasi pengecualian kewangan{" "}
@@ -184,7 +326,10 @@ export function SyntheticFinancialAdjustments({
         )}
       {(query.data.waivers ?? []).map((waiver) => {
         const note = decisionReasons[waiver.waiverId] ?? "";
-        const decide = role === "KEWANGAN" && waiver.status === "PROPOSED";
+        // K21: KEWANGAN reviews (or rejects) a proposal; the configured
+        // authorised financial officer decides a reviewed proposal.
+        const review = role === "KEWANGAN" && waiver.status === "PROPOSED";
+        const decide = review || (approver && waiver.status === "REVIEWED");
         return (
           <section
             key={waiver.waiverId}
@@ -219,7 +364,7 @@ export function SyntheticFinancialAdjustments({
                     }}
                   />
                 </label>
-                {(["APPROVE", "REJECT"] as const).map((action) => (
+                {(review ? (["REVIEW", "REJECT"] as const) : (["APPROVE", "REJECT"] as const)).map((action) => (
                   <button
                     key={action}
                     type="button"
@@ -238,7 +383,9 @@ export function SyntheticFinancialAdjustments({
                   >
                     {action === "APPROVE"
                       ? "Luluskan pengecualian"
-                      : "Tolak pengecualian"}
+                      : action === "REVIEW"
+                        ? "Sahkan semakan pengecualian"
+                        : "Tolak pengecualian"}
                   </button>
                 ))}
               </>
@@ -246,7 +393,7 @@ export function SyntheticFinancialAdjustments({
           </section>
         );
       })}
-      {(role === "PPSK" || role === "KEWANGAN") && (
+      {(role === "PPSK" || role === "KEWANGAN" || approver) && (
         <a href={`/api${path}?format=csv`}>Muat turun penyata CSV pelarasan</a>
       )}
       {role === "APPLICANT" && (

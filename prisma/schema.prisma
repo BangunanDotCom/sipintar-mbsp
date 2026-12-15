@@ -563,3 +563,26 @@ model SyntheticFinancialAdjustment {
  @@index([receiptId], map: "synthetic_fin_adjustments_receipt_idx")
  @@map("synthetic_financial_adjustments")
 }
+
+/// K21: append-only recollection obligations after a full-stage reversal.
+/// Guarded by trigger synthetic_recollection_guard (one open per stage,
+/// bounded by the reversed amount, settled by a different officer).
+model SyntheticRecollectionEntry {
+ id String @id @default(uuid())
+ recollectionId String
+ submissionId String
+ stage Int
+ receiptId String
+ receiptEvent String @default("RECEIPT")
+ event String
+ amountSen Int
+ actorId String
+ activeRole String
+ reason String?
+ issuingDistrict String?
+ expiresAt DateTime?
+ createdAt DateTime @default(now())
+ @@unique([recollectionId, event], map: "synthetic_recollection_event_key")
+ @@index([submissionId, stage, createdAt], map: "synthetic_recollection_case_idx")
+ @@map("synthetic_recollection_entries")
+}

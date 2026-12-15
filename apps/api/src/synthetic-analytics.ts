@@ -289,8 +289,28 @@ export async function syntheticAnalyticsRoutes(portal: FastifyInstance) {
           reopenRejected: count("REJECT_REOPEN"),
           exceptionalRequests: count("REQUEST_EXCEPTIONAL_REOPEN"),
           exceptionalApproved: count("APPROVE_EXCEPTIONAL_REOPEN"),
+          exceptionalReviewed: count("REVIEW_EXCEPTIONAL_REOPEN"),
           exceptionalRejected: count("REJECT_EXCEPTIONAL_REOPEN"),
         };
+        // K21: recollection and waiver activity in this district.
+        const financeCounts = await tx.$queryRaw<{ action: string; event: string; count: number }[]>`
+          SELECT log.action, log.metadata->>'event' AS event, count(*)::int AS count
+          FROM synthetic_submissions s
+          ${reviewAssignmentJoin}
+          JOIN audit_logs log ON log.target = s.id AND log.outcome = 'SUCCESS'
+            AND log.action IN ('SYNTHETIC_FINANCIAL_RECOLLECTION', 'SYNTHETIC_FINANCIAL_WAIVER')
+          WHERE ${reviewAssignmentScope(officer)} AND s."policyVersion" LIKE 'SYNTHETIC-%'
+          GROUP BY 1, 2`;
+        const financeCount = (action: string, event: string) =>
+          financeCounts.find((row) => row.action === action && row.event === event)?.count ?? 0;
+        Object.assign(register, {
+          recollectionsIssued: financeCount("SYNTHETIC_FINANCIAL_RECOLLECTION", "ISSUED"),
+          recollectionsSettled: financeCount("SYNTHETIC_FINANCIAL_RECOLLECTION", "SETTLED"),
+          recollectionsCancelled: financeCount("SYNTHETIC_FINANCIAL_RECOLLECTION", "CANCELLED"),
+          waiversProposed: financeCount("SYNTHETIC_FINANCIAL_WAIVER", "PROPOSED"),
+          waiversApproved: financeCount("SYNTHETIC_FINANCIAL_WAIVER", "APPROVED"),
+          waiversRejected: financeCount("SYNTHETIC_FINANCIAL_WAIVER", "REJECTED"),
+        });
         if (!review || retention === null) return { items, nextPage, register };
 
         const candidates = [];

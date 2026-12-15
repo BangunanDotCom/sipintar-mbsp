@@ -78,7 +78,9 @@ function ApplicationArchive({userId, role}:{userId:string;role:string}) {
   const [page,setPage] = useState(0);
   const [retention, setRetention] = useState(false);
   const query = useQuery<{district:string;items:{id:string;closedAt:string;eligibleAt?:string}[];nextPage:number|null;retentionDays?:number;
-    register?:{reopenRequests:number;reopenApproved:number;reopenRejected:number;exceptionalRequests:number;exceptionalApproved:number;exceptionalRejected:number}}>({
+    register?:{reopenRequests:number;reopenApproved:number;reopenRejected:number;exceptionalRequests:number;exceptionalApproved:number;exceptionalRejected:number;
+      exceptionalReviewed?:number;recollectionsIssued?:number;recollectionsSettled?:number;recollectionsCancelled?:number;
+      waiversProposed?:number;waiversApproved?:number;waiversRejected?:number}}>({
     queryKey:["synthetic-archive",userId,role,page,retention],
     queryFn:()=>api(`/synthetic-portal/reports/archive?page=${page}${retention ? "&review=retention" : ""}`),
     enabled:page>0,
@@ -94,8 +96,12 @@ function ApplicationArchive({userId, role}:{userId:string;role:string}) {
       {query.data && <p>{query.data.district} · Halaman {page}</p>}
       {query.data?.register && <p>Daftar rekod daerah: {query.data.register.reopenRequests} permohonan buka semula biasa
         ({query.data.register.reopenApproved} lulus, {query.data.register.reopenRejected} ditolak) ·{" "}
-        {query.data.register.exceptionalRequests} permohonan luar biasa ({query.data.register.exceptionalApproved} lulus,{" "}
-        {query.data.register.exceptionalRejected} ditolak)</p>}
+        {query.data.register.exceptionalRequests} permohonan luar biasa ({query.data.register.exceptionalReviewed ?? 0} disemak Rekod,{" "}
+        {query.data.register.exceptionalApproved} lulus, {query.data.register.exceptionalRejected} ditolak)</p>}
+      {query.data?.register?.recollectionsIssued !== undefined && <p>Kewangan daerah: {query.data.register.recollectionsIssued} kutipan
+        semula dikeluarkan ({query.data.register.recollectionsSettled ?? 0} dijelaskan, {query.data.register.recollectionsCancelled ?? 0} dibatalkan) ·{" "}
+        {query.data.register.waiversProposed ?? 0} cadangan pengecualian ({query.data.register.waiversApproved ?? 0} lulus,{" "}
+        {query.data.register.waiversRejected ?? 0} ditolak)</p>}
       {(query.data?.retentionDays !== undefined || retention) && <label>
         <input type="checkbox" checked={retention} onChange={(event)=>{
           setRetention(event.currentTarget.checked);

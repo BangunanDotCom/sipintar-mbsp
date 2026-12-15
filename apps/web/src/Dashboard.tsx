@@ -1,5 +1,6 @@
 import { SyntheticCaseTransfers } from "./SyntheticCaseTransfers";
 import { TrainingInactiveDrafts, TrainingReminderMonitor } from "./TrainingReminders";
+import { SyntheticAuthorityQueue } from "./SyntheticAuthorityQueue";
 import { SyntheticCompletionQueue } from "./SyntheticCompletion";
 import { SyntheticOfficerPanel } from "./SyntheticOfficerPanel";
 import React from "react";
@@ -549,6 +550,9 @@ export default function Dashboard() {
                 )}
                 {dash.data?.training?.completion === true && ["PIC_KAWASAN", "PPSK", "PERANCANG_BANDAR", "KEJURUTERAAN", "URUS_SETIA_JK", "PEGAWAI_PENANDATANGAN", "KEWANGAN", "REKOD"].includes(me.activeRole) && (
                   <SyntheticCompletionQueue key={me.user.id + me.activeRole} identity={me.user.id} role={me.activeRole} />
+                )}
+                {dash.data?.training?.completion === true && (me.activeRole === "PENGARAH_BANGUNAN" || me.activeRole === "PEGAWAI_KEWANGAN_KANAN") && (
+                  <SyntheticAuthorityQueue key={me.user.id + me.activeRole} identity={me.user.id} role={me.activeRole} />
                 )}
                 {me.activeRole === "PIC_KAWASAN" && (
                   <section className="panel">
