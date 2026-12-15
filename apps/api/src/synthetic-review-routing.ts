@@ -28,6 +28,19 @@ export const reviewAssignmentJoin = Prisma.sql`
     ORDER BY lineage."draftVersion" DESC, t.version DESC LIMIT 1
   ) assignment ON TRUE`;
 
+// Downstream stages (completion, finance, records) follow the district of the
+// newest accepted transfer, or the submitted district when there is none.
+export const effectiveCaseDistrict = Prisma.sql`COALESCE(
+  assignment.target_district, s.snapshot->>'districtId')`;
+
+export async function caseDistrict(tx: Tx, id: string) {
+  const [row] = await tx.$queryRaw<{ district: string | null }[]>`
+    SELECT ${effectiveCaseDistrict} AS district
+    FROM synthetic_submissions s ${reviewAssignmentJoin}
+    WHERE s.id=${id}`;
+  return row?.district ?? null;
+}
+
 export function reviewAssignmentScope(officer: {
   operator: { userId: string };
   district: string;

@@ -1,6 +1,7 @@
 import { scanDelegationDocument } from "../apps/api/src/delegation-scan-worker";
 import type { Prisma } from "@prisma/client";
 import { syntheticPortalDatabase } from "../apps/api/src/synthetic-portal-gate";
+import { caseDistrict } from "../apps/api/src/synthetic-review-routing";
 import { emptyPremises } from "../packages/shared/src/premises";
 import { protectIdentification } from "../apps/api/src/identity";
 import argon2 from "argon2";
@@ -2920,6 +2921,8 @@ describe("Issue 31 integrated synthetic portal", () => {
         const inbox=(await request(newPic,transferPath+"?area=SPT")).json();
         expect(inbox.rows).toMatchObject([{id:transferId,status:"ACCEPTED",source_district:"SPU",target_district:"SPT"}]);
         expect(await db.auditLog.count({where:{target:transferId,action:"SYNTHETIC_CASE_TRANSFER_ACCEPTED"}})).toBe(1);
+        // Downstream stages (completion, finance) follow the accepted district.
+        expect(await db.$transaction((tx)=>caseDistrict(tx,movable.id))).toBe("SPT");
         expect((await request(pic,movedReview+"/precheck")).statusCode).toBe(404);
         expect((await request(ppsk,movedReview+"/precheck")).statusCode).toBe(404);
         expect((await request(unrelatedPic,movedReview+"/precheck")).statusCode).toBe(404);

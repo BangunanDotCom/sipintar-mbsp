@@ -4,7 +4,7 @@ import { z } from "zod";
 import { authorize, fail } from "./auth.js";
 import { completionSandbox } from "./synthetic-completion-gate.js";
 import { lockSyntheticPortalSession } from "./synthetic-portal-session.js";
-import { lockTrainingCaseDraft } from "./synthetic-review-routing.js";
+import { caseDistrict, lockTrainingCaseDraft } from "./synthetic-review-routing.js";
 import { loadSyntheticReview } from "./synthetic-portal-review.js";
 import { requireSyntheticSnapshotAuthority } from "./synthetic-submissions.js";
 
@@ -69,10 +69,13 @@ export async function lockFinanceCase(
     where: {
       id,
       correction: null,
-      snapshot: { path: ["districtId"], equals: officer.district },
     },
   });
-  if (!row || row.actorId === officer.operator.userId)
+  if (
+    !row ||
+    row.actorId === officer.operator.userId ||
+    (await caseDistrict(tx, id)) !== officer.district
+  )
     fail(404, "Tugasan sintetik tidak ditemui.");
   await requireSyntheticSnapshotAuthority(tx, row);
   return loadSyntheticReview(tx, row);

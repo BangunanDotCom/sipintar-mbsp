@@ -3,6 +3,8 @@ export class ApiError extends Error {
     message: string,
     public status: number,
     public retryAfterSeconds?: number,
+    /** F-12: server correlation id for 5xx support reports. */
+    public requestId?: string,
   ) {
     super(message);
     this.name = "ApiError";
@@ -62,6 +64,9 @@ async function request(path: string, method: string, body?: unknown) {
       r.status,
       retryAfter !== undefined && Number.isSafeInteger(retryAfter)
         ? retryAfter
+        : undefined,
+      typeof data?.requestId === "string" && /^[\w-]{1,100}$/.test(data.requestId)
+        ? data.requestId
         : undefined,
     );
   }

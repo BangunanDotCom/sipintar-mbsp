@@ -30,4 +30,19 @@ describe("Synthetic reopen audit replay", () => {
     await expect(read(request, event(2, "REJECT_REOPEN", "approver", "PIC_KAWASAN"),
       event(3, "APPROVE_REOPEN", "approver", "PIC_KAWASAN", successorDraftId))).rejects.toThrow();
   });
+
+  it("allows a fresh request after a rejection, up to three requests (F-17)", async () => {
+    const reject = (v: number) => event(v, "REJECT_REOPEN", "approver", "PIC_KAWASAN");
+    const ask = (v: number) => event(v, "REQUEST_REOPEN", "requester", "PPSK");
+    const second = await read(request, reject(2), ask(3));
+    expect(second).toMatchObject({ reopenStatus: "PENDING", reopenRequested: true, reopenRequests: 2 });
+    const approved = await read(request, reject(2), ask(3),
+      event(4, "APPROVE_REOPEN", "approver", "PIC_KAWASAN", successorDraftId));
+    expect(approved).toMatchObject({ reopenStatus: "APPROVED", successorDraftId });
+    const third = await read(request, reject(2), ask(3), reject(4), ask(5), reject(6));
+    expect(third).toMatchObject({ reopenStatus: "REJECTED", reopenRequested: false, reopenRequests: 3, reopenRequestsExhausted: true });
+    await expect(read(request, reject(2), ask(3), reject(4), ask(5), reject(6), ask(7))).rejects.toThrow();
+    // A pending or approved request still blocks another.
+    await expect(read(request, ask(2))).rejects.toThrow();
+  });
 });

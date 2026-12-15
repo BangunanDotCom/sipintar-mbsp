@@ -42,6 +42,16 @@ type Field = {
   required?: boolean;
   value?: string;
 };
+// F-11: on a training host these modules work inside each draft or case panel,
+// so the tiles point there instead of announcing a future phase.
+const trainingModuleHints: Record<string, string> = {
+  Pembetulan: "Simulasi: melalui draf yang dikembalikan untuk pembetulan",
+  "Bil dan bayaran": "Simulasi: invois latihan dalam draf atau kes yang didaftarkan",
+  "Dokumen & surat keputusan": "Simulasi: surat LATIHAN dalam panel kes",
+  "AI Pre-Check": "Semakan awal; pengesahan pegawai tetap wajib",
+  "KP-PPTT": "Simulasi: Kertas Pertimbangan dalam tugasan keputusan",
+};
+
 function Form({
   fields,
   onSubmit,
@@ -554,7 +564,8 @@ export default function Dashboard() {
                     )}
                   </section>
                 )}
-                {["PERANCANG_BANDAR", "KEJURUTERAAN"].includes(
+                {dash.data?.training?.completion !== true &&
+                  ["PERANCANG_BANDAR", "KEJURUTERAAN"].includes(
                   me.activeRole,
                 ) && (
                   <Notice>
@@ -566,7 +577,9 @@ export default function Dashboard() {
                 <section className="panel">
                   <div className="panel-heading">
                     <h3>Ruang perkhidmatan</h3>
-                    <span className="phase-tag">FASA SETERUSNYA</span>
+                    <span className="phase-tag">
+                      {dash.data?.training?.review === true ? "SIMULASI LATIHAN" : "FASA SETERUSNYA"}
+                    </span>
                   </div>
                   <div className="module-grid">
                     {[
@@ -593,7 +606,10 @@ export default function Dashboard() {
                           {x === "Permohonan" &&
                           actions.includes("applications.draft")
                             ? "Mulakan dan simpan draf PPTT"
-                            : "Akan Tersedia Dalam Fasa Seterusnya"}
+                            : dash.data?.training?.review === true &&
+                                trainingModuleHints[x]
+                              ? trainingModuleHints[x]
+                              : "Akan Tersedia Dalam Fasa Seterusnya"}
                         </small>
                       </Link>
                     ))}

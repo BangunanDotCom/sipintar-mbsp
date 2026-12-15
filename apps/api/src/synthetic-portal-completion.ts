@@ -19,7 +19,7 @@ import { randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
-import { reviewAssignmentJoin, reviewAssignmentScope } from "./synthetic-review-routing.js";
+import { caseDistrict, effectiveCaseDistrict, reviewAssignmentJoin, reviewAssignmentScope } from "./synthetic-review-routing.js";
 import {
   applyCompletion,
   expiredDecisionScopes,
@@ -159,7 +159,7 @@ function registerCompletion(api: FastifyInstance, config: Config) {
   async function lockedRow(tx: Tx, id: string, area?: string, forWrite = true) {
     if (forWrite && area) {
       await tx.$queryRaw`SELECT id FROM synthetic_submissions
-        WHERE id = ${id} AND snapshot->>'districtId' = ${area} FOR UPDATE`;
+        WHERE id = ${id} FOR UPDATE`;
     } else if (forWrite) {
       await tx.$queryRaw`SELECT id FROM synthetic_submissions WHERE id = ${id} FOR UPDATE`;
     }
@@ -167,10 +167,10 @@ function registerCompletion(api: FastifyInstance, config: Config) {
       where: {
         id,
         correction: null,
-        ...(area && { snapshot: { path: ["districtId"], equals: area } }),
       },
     });
-    if (!row) fail(404, "Serahan latihan tidak ditemui.");
+    if (!row || (area && (await caseDistrict(tx, id)) !== area))
+      fail(404, "Serahan latihan tidak ditemui.");
     await requireSyntheticSnapshotAuthority(tx, row);
     const { snapshot, state } = await loadSyntheticReview(tx, row);
     if (state.status !== "REGISTERED")
@@ -375,8 +375,8 @@ function registerCompletion(api: FastifyInstance, config: Config) {
         const rows = await tx.$queryRaw<
           { id: string }[]
         >`SELECT s.id FROM synthetic_submissions s
-        ${manager ? reviewAssignmentJoin : Prisma.empty}
-        WHERE ${manager ? reviewAssignmentScope(manager) : Prisma.sql`s.snapshot->>'districtId' = ${district}`}
+        ${reviewAssignmentJoin}
+        WHERE ${manager ? reviewAssignmentScope(manager) : Prisma.sql`${effectiveCaseDistrict} = ${district}`}
           AND s."actorId" <> ${officer.userId}
           AND NOT EXISTS (SELECT 1 FROM synthetic_submissions child WHERE child."previousId" = s.id)
           AND (
@@ -550,7 +550,7 @@ function registerCompletion(api: FastifyInstance, config: Config) {
       reopenEnabled,
       allowedActions: officer.role === "PPSK" ? [
         view.legalHold ? "RELEASE_HOLD" : "PLACE_HOLD",
-        ...(view.reopenRequested ? [] : ["REQUEST_REOPEN"]),
+        ...(view.reopenRequested || view.reopenRequestsExhausted ? [] : ["REQUEST_REOPEN"]),
       ] : requestedBy && requestedBy !== officer.operator.userId && view.reopenStatus === "PENDING" ? [
         ...(view.legalHold ? [] : ["APPROVE_REOPEN"]), "REJECT_REOPEN",
       ] : [],
@@ -581,7 +581,7 @@ function registerCompletion(api: FastifyInstance, config: Config) {
         fail(409, "Versi daftar rekod latihan tidak tersedia.");
       if ((input.action === "PLACE_HOLD" && current.legalHold) ||
           (input.action === "RELEASE_HOLD" && !current.legalHold) ||
-          (input.action === "REQUEST_REOPEN" && current.reopenRequested))
+          (input.action === "REQUEST_REOPEN" && (current.reopenRequested || current.reopenRequestsExhausted)))
         fail(409, "Tindakan rekod telah direkodkan atau tidak sah.");
       if (deciding) {
         if (!current.requestedBy || current.requestedBy === officer.operator.userId)

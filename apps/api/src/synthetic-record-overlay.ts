@@ -23,6 +23,8 @@ const archiveEvent = z.union([
   reopenDecision.extend({ version: z.number().int().positive(), action: z.literal("REJECT_REOPEN") }),
 ]);
 
+export const maxReopenRequests = 3;
+
 export async function syntheticRecordOverlay(
   tx: Prisma.TransactionClient,
   id: string,
@@ -49,13 +51,22 @@ export async function syntheticRecordOverlay(
   let reopenStatus: "NONE" | "PENDING" | "APPROVED" | "REJECTED" = "NONE";
   let requestedBy: string | null = null;
   let successorDraftId: string | null = null;
+  let reopenRequests = 0;
   for (const [index, event] of history.entries()) {
     if (event.version !== index + 1)
       fail(409, "Sejarah daftar rekod tidak konsisten.");
     if (event.action === "PLACE_HOLD") legalHold = true;
     if (event.action === "RELEASE_HOLD") legalHold = false;
     if (event.action === "REQUEST_REOPEN") {
-      if (reopenStatus !== "NONE") fail(409, "Permohonan buka semula berganda.");
+      // F-17: a rejected request may be followed by a new one, up to a cap;
+      // a pending or approved request still blocks another.
+      if (
+        reopenStatus === "PENDING" ||
+        reopenStatus === "APPROVED" ||
+        reopenRequests >= maxReopenRequests
+      )
+        fail(409, "Permohonan buka semula berganda.");
+      reopenRequests++;
       requestedBy = event.actorId;
       reopenStatus = "PENDING";
     }
@@ -71,7 +82,9 @@ export async function syntheticRecordOverlay(
   return {
     version: history.length,
     legalHold,
-    reopenRequested: reopenStatus !== "NONE",
+    reopenRequested: reopenStatus === "PENDING" || reopenStatus === "APPROVED",
+    reopenRequests,
+    reopenRequestsExhausted: reopenRequests >= maxReopenRequests,
     reopenStatus,
     requestedBy,
     successorDraftId,
