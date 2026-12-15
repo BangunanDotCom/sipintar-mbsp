@@ -30,6 +30,7 @@ export function oracleCore(pool: OraclePool) {
   };
   return (connection: Connection): SyntheticCoreTx => {
     const tx: SyntheticCoreTx = {
+      oracle: connection,
     provider: "oracle",
     async now() {
       const [row] = await queryRows<{ NOW: Date }>(

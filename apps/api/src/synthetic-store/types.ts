@@ -5,6 +5,7 @@
 // current appointment/session, segregation of duties, atomic rollback,
 // append-only history and least-privilege access (see docs/team4 K15).
 import type { Prisma } from "@prisma/client";
+import type { Connection } from "oracledb";
 import type { CompletionRole } from "../../../../packages/shared/src/synthetic-completion-contract.js";
 import type { ObservedPortalSession } from "../synthetic-portal-session.js";
 import type { StaffOperator } from "../staff-mutation-authority.js";
@@ -41,6 +42,8 @@ export interface SyntheticCoreTx {
    * such call is an Oracle parity gap and fails closed (501) on Oracle.
    */
   readonly pg?: Prisma.TransactionClient;
+  /** The open Oracle connection (one transaction); undefined on PostgreSQL. */
+  readonly oracle?: Connection;
   /** Database clock (PG clock_timestamp(), Oracle SYSTIMESTAMP). Never process time. */
   now(): Promise<Date>;
   /** Lock and verify a staff or applicant portal session for `role` (and district). */
