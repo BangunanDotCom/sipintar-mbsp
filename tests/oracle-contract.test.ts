@@ -75,6 +75,7 @@ it("inventories all Prisma tables and all user-defined DDL names as STL", async 
       "013",
       "014",
       "015",
+      "016",
     ].map(
       async (number) =>
         JSON.parse(

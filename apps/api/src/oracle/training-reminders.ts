@@ -1,3 +1,4 @@
+import { caseTransferNoticeContext, caseTransferNoticeCopy } from "../training-case-transfer-reminders.js";
 import {
   caseReminderCopy,
   eligibleScopedCaseRecipient,
@@ -371,11 +372,20 @@ export function createOracleTrainingReminders(pool: OraclePool) {
             ? staffReminderContext.safeParse(JSON.parse(entry.context ?? "null"))
             : null;
           const staffCopy = staff?.success ? staffReminderCopy(staff.data.action) : null;
+          // K10 notices: the definer-rights package (016) re-checks the newest
+          // transfer, its state, the recipient's appointment and closure.
+          const transfer =
+            entry.kind === "STAFF_CASE_TRANSFER" &&
+            process.env.STAYLINK_SYNTHETIC_CASE_TRANSFERS === "true"
+              ? caseTransferNoticeContext.safeParse(JSON.parse(entry.context ?? "null"))
+              : null;
+          const transferCopy = transfer?.success ? caseTransferNoticeCopy(transfer.data.event) : null;
           let email: string | null = null;
           try {
             if (
               entry.kind === "DRAFT_INACTIVE" ||
               entry.kind === staffAppointmentReminder ||
+              entry.kind === "STAFF_CASE_TRANSFER" ||
               caseCopy
             ) {
               const claim = await workerScope.claim(connection, id);
@@ -392,6 +402,7 @@ export function createOracleTrainingReminders(pool: OraclePool) {
                 );
               else if (claim && (entry.kind === "DRAFT_INACTIVE" || staffCopy))
                 email = claim.email;
+              else if (claim?.case && transferCopy) email = claim.email;
             } else {
               email = await technicalRecipient(connection, entry);
             }
@@ -406,7 +417,7 @@ export function createOracleTrainingReminders(pool: OraclePool) {
             );
             return null;
           }
-          const copy = staffCopy ?? caseCopy ?? reminderCopy(entry.kind);
+          const copy = staffCopy ?? transferCopy ?? caseCopy ?? reminderCopy(entry.kind);
           if (entry.kind !== "DRAFT_INACTIVE" && !entry.notifiedAt)
             await workerScope.notify(connection, id, copy.subject, copy.text);
           return {

@@ -30,3 +30,12 @@ export function syntheticPortalDatabase(env = process.env) {
     return null;
   }
 }
+
+/** The Oracle lab training portal (in-process test app only, never the demo host). */
+export function oracleLabSyntheticPortal(env = process.env) {
+  return (
+    env.NODE_ENV === "test" &&
+    env.STAYLINK_ORACLE_LAB_SYNTHETIC === "true" &&
+    env.STAYLINK_DEMO_HOST !== "true"
+  );
+}

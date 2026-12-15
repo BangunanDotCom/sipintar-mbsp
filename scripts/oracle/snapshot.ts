@@ -28,6 +28,8 @@ export async function snapshotTables(connection: Connection) {
         new URL("../../database/oracle/014-inventory.json", import.meta.url),
         // 015 transfers reference submissions and users: restored after them.
         new URL("../../database/oracle/015-inventory.json", import.meta.url),
+        // 016 adds constraints and a package body only (no tables to restore).
+        new URL("../../database/oracle/016-inventory.json", import.meta.url),
       ].map(async (url) => JSON.parse(await readFile(url, "utf8"))),
     )
   ).flat() as {

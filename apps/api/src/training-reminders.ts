@@ -1,3 +1,4 @@
+import { syntheticPortalOpen } from "./synthetic-store/registry.js";
 import { eligibleCaseTransferNotice } from "./training-case-transfer-reminders.js";
 import { eligibleStaffAppointment } from "./training-staffing.js";
 import { caseReminderCopy, eligibleCaseRecipient } from "./training-case-reminders.js";
@@ -13,7 +14,6 @@ import { asCore, requirePg } from "./synthetic-store/pg-only.js";
 import { eligibleDraft, portalData, type StaleDraft, type StaleDraftFilter } from "./synthetic-store/portal.js";
 import type { StaffScope, SyntheticCoreTx } from "./synthetic-store/types.js";
 import { loadSyntheticOwnerPolicy } from "./synthetic-owner-policy.js";
-import { syntheticPortalDatabase } from "./synthetic-portal-gate.js";
 import {
   syntheticReviewOfficer,
   type ReviewOfficer,
@@ -158,7 +158,7 @@ export async function remindInactiveDraft(
 
 export function trainingRemindersEnabled() {
   return Boolean(
-    syntheticPortalDatabase() &&
+    syntheticPortalOpen() &&
     process.env.STAYLINK_SYNTHETIC_REMINDERS === "true" &&
     loadSyntheticOwnerPolicy()?.config.review.enabled === true,
   );

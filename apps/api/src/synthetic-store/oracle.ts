@@ -140,6 +140,8 @@ export function oracleSyntheticStore(pool: OraclePool): SyntheticStore {
     transaction(operation, options) {
       return pool.transaction(async (connection) => {
         if (options?.readOnly) await connection.execute("SET TRANSACTION READ ONLY");
+        else if (options?.isolation === "RepeatableRead")
+          await connection.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE");
         return operation(core(connection));
       });
     },

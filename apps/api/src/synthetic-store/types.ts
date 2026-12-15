@@ -75,11 +75,21 @@ export interface SyntheticCoreTx {
   };
 }
 
+/**
+ * readOnly: a consistent read-only snapshot. isolation "RepeatableRead": one
+ * snapshot for the whole transaction (PostgreSQL REPEATABLE READ, Oracle
+ * SERIALIZABLE — both snapshot isolation); writes are still allowed.
+ */
+export type SyntheticTransactionOptions = {
+  readOnly?: boolean;
+  isolation?: "ReadCommitted" | "RepeatableRead";
+};
+
 /** Provider stores grow by composition: feature groups add their own sub-interfaces. */
 export interface SyntheticStore<Tx extends SyntheticCoreTx = SyntheticCoreTx> {
   readonly provider: "postgres" | "oracle";
   transaction<T>(
     operation: (tx: Tx) => Promise<T>,
-    options?: { readOnly?: boolean },
+    options?: SyntheticTransactionOptions,
   ): Promise<T>;
 }

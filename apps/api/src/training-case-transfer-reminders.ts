@@ -1,10 +1,10 @@
+import { syntheticPortalOpen } from "./synthetic-store/registry.js";
 import type { Prisma, TrainingReminderOutbox } from "@prisma/client";
 import { z } from "zod";
 import { loadSyntheticOwnerPolicy } from "./synthetic-owner-policy.js";
-import { syntheticPortalDatabase } from "./synthetic-portal-gate.js";
 import { loadTrainingOutboxCase } from "./training-outbox-scope.js";
 import { requireRecord } from "./oracle/query.js";
-import { asCore, requirePg } from "./synthetic-store/pg-only.js";
+import { asCore } from "./synthetic-store/pg-only.js";
 import { portalData } from "./synthetic-store/portal.js";
 import type { SyntheticCoreTx } from "./synthetic-store/types.js";
 
@@ -17,7 +17,7 @@ type Tx = Prisma.TransactionClient;
 
 function transferNoticesEnabled() {
   return Boolean(
-    syntheticPortalDatabase() &&
+    syntheticPortalOpen() &&
     process.env.STAYLINK_SYNTHETIC_CASE_TRANSFERS === "true" &&
     process.env.STAYLINK_SYNTHETIC_REMINDERS === "true" &&
     loadSyntheticOwnerPolicy()?.config.review.enabled === true,
@@ -35,8 +35,7 @@ export async function queueCaseTransferNotice(
 ) {
   if (!transferNoticesEnabled()) return;
   const tx = asCore(prismaOrCore);
-  // The Oracle outbox kind constraint (009) has no STAFF_CASE_TRANSFER yet.
-  requirePg(tx, "notis serah tugas kes");
+  // Oracle accepts and scopes STAFF_CASE_TRANSFER since migration 016.
   const data = portalData(tx);
   const { draftId, draftVersion } = requireRecord(
     await data.submissions.read(transfer.submissionId),
@@ -53,6 +52,18 @@ export async function queueCaseTransferNotice(
     },
   ]);
 }
+
+/** Mail copy of a case-transfer notice (both providers' workers). */
+export function caseTransferNoticeCopy(event: TransferNoticeEvent) {
+  return {
+    subject:
+      event === "OFFERED"
+        ? "Permohonan serah tugas latihan STAYLink"
+        : "Serah tugas latihan STAYLink diterima",
+    text: "Log masuk ke portal latihan STAYLink MBSP untuk menyemak status serah tugas.",
+  };
+}
+export const caseTransferNoticeContext = context;
 
 export async function eligibleCaseTransferNotice(
   tx: Tx,
@@ -73,12 +84,5 @@ export async function eligibleCaseTransferNotice(
     select: { email: true },
   });
   if (!recipient) return null;
-  return {
-    email: recipient.email,
-    subject:
-      event === "OFFERED"
-        ? "Permohonan serah tugas latihan STAYLink"
-        : "Serah tugas latihan STAYLink diterima",
-    text: "Log masuk ke portal latihan STAYLink MBSP untuk menyemak status serah tugas.",
-  };
+  return { email: recipient.email, ...caseTransferNoticeCopy(event) };
 }

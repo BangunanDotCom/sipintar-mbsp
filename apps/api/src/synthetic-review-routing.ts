@@ -1,5 +1,5 @@
+import { syntheticPortalOpen } from "./synthetic-store/registry.js";
 import type { Prisma } from "@prisma/client";
-import { syntheticPortalDatabase } from "./synthetic-portal-gate.js";
 import { asCore } from "./synthetic-store/pg-only.js";
 import {
   pgAssignmentJoin,
@@ -12,7 +12,7 @@ import type { SyntheticCoreTx } from "./synthetic-store/types.js";
 type Tx = SyntheticCoreTx | Prisma.TransactionClient;
 
 export function trainingCaseTransfersEnabled() {
-  return Boolean(syntheticPortalDatabase() &&
+  return Boolean(syntheticPortalOpen() &&
     process.env.STAYLINK_SYNTHETIC_CASE_TRANSFERS === "true");
 }
 

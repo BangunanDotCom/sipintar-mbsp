@@ -76,7 +76,7 @@ async function loadMigration(
   if (
     statements.some(
       (step) =>
-        !/^(?:(?:CREATE (?:UNIQUE )?(?:TABLE|INDEX|VIEW|TRIGGER|PACKAGE(?: BODY)?))|ALTER TABLE) STL_[A-Z0-9_]+\b/.test(
+        !/^(?:(?:CREATE (?:UNIQUE )?(?:TABLE|INDEX|VIEW|TRIGGER|PACKAGE(?: BODY)?))|CREATE OR REPLACE PACKAGE BODY|ALTER TABLE) STL_[A-Z0-9_]+\b/.test(
           step,
         ),
     )
@@ -210,6 +210,7 @@ export async function migrateOracle(connection: Connection, apply: boolean) {
     "014-billing-evidence-recollections",
   );
   const caseTransfers = await loadMigration("015-case-transfers");
+  const transferNotices = await loadMigration("016-case-transfer-notices");
   const migrations = [
     baseline,
     completion,
@@ -226,6 +227,7 @@ export async function migrateOracle(connection: Connection, apply: boolean) {
     reopenLinks,
     billingEvidence,
     caseTransfers,
+    transferNotices,
   ];
   const inventoryThrough = (count: number) => {
     const expected = new Set(
@@ -239,6 +241,7 @@ export async function migrateOracle(connection: Connection, apply: boolean) {
         "STL_CK_TR_CASE_KIND",
       ])
         expected.delete(`CONSTRAINT:${constraint}`);
+    if (count >= 16) expected.delete("CONSTRAINT:STL_CK_TR_STAFF_KIND");
     return expected;
   };
   const existing = await namespace(connection);

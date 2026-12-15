@@ -56,7 +56,11 @@ export const postgresCoreStore: SyntheticStore = {
   transaction(operation, options) {
     return db.$transaction(
       (tx) => operation(postgresCore(tx)),
-      options?.readOnly ? { isolationLevel: "RepeatableRead" } : undefined,
+      options?.isolation
+        ? { isolationLevel: options.isolation }
+        : options?.readOnly
+          ? { isolationLevel: "RepeatableRead" }
+          : undefined,
     );
   },
 };
