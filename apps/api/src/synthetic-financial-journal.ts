@@ -9,6 +9,12 @@ export async function recordSyntheticFinancialEntry(
     event: "INVOICE" | "RECEIPT";
     amountSen: number;
   },
+  /**
+   * K05: the stage keeps one immutable INVOICE row (the original). A receipt
+   * for a reissued invoice names the original here after the caller has
+   * verified the void/reissue chain in the audit log.
+   */
+  reissueOf?: string,
 ) {
   if (!Number.isSafeInteger(data.amountSen) || data.amountSen <= 0)
     throw Error("Nilai transaksi latihan dalam sen tidak sah.");
@@ -27,7 +33,8 @@ export async function recordSyntheticFinancialEntry(
     if (
       invoice &&
       (invoice.amountSen !== data.amountSen ||
-        invoice.invoiceId !== data.invoiceId)
+        (invoice.invoiceId !== data.invoiceId &&
+          invoice.invoiceId !== reissueOf))
     )
       throw Error("Padanan lejar latihan tidak sepadan.");
   }
