@@ -31,10 +31,26 @@ after=$(q "SELECT encode(sha256(convert_to(string_agg(name||checksum, ',' ORDER 
 echo "post-K21 migrations=$(q 'SELECT count(*) FROM _staylink_migrations') rows(fin/audit) before=$rows_before after=$(q "SELECT count(*) FROM synthetic_financial_entries")/$(q "SELECT count(*) FROM audit_logs")"
 echo "constraints: $(q "SELECT string_agg(conname, ',' ORDER BY conname) FROM pg_constraint WHERE conrelid='synthetic_recollection_entries'::regclass")"
 echo "triggers: $(q "SELECT string_agg(tgname||':'||tgenabled::text, ',' ORDER BY tgname) FROM pg_trigger WHERE tgrelid='synthetic_recollection_entries'::regclass AND NOT tgisinternal")"
-# Append-only proof on the upgraded schema (inside a rolled-back transaction).
-echo "update blocked: $(psql -X -h 127.0.0.1 -U postgres -d $DB -Atc "BEGIN; UPDATE synthetic_recollection_entries SET reason='x'; ROLLBACK;" 2>&1 | tail -1)"
+# The 16-account kit can only be generated on an empty database (by design), so the
+# current HTTP suite runs on fresh databases elsewhere. Here: replay the current
+# readers over every pre-K21 case, then exercise the new guards on real rows.
+node --env-file="$kit/portal.env" node_modules/.bin/tsx docs/team4/local-rehearsal/k21-replay.ts
+rec=$(q "SELECT e.id||'|'||e.\"submissionId\"||'|'||e.stage||'|'||a.\"amountSen\" FROM synthetic_financial_entries e JOIN synthetic_financial_adjustments a ON a.\"receiptId\"=e.id AND a.event='REVERSAL' WHERE e.event='RECEIPT' LIMIT 1")
+if [[ -n "$rec" ]]; then
+  IFS='|' read -r rid sid stage amt <<<"$rec"
+  u1=$(q "SELECT id FROM users ORDER BY id LIMIT 1"); u2=$(q "SELECT id FROM users ORDER BY id OFFSET 1 LIMIT 1")
+  ins() { echo "INSERT INTO synthetic_recollection_entries (id,\"recollectionId\",\"submissionId\",stage,\"receiptId\",\"receiptEvent\",event,\"amountSen\",\"actorId\",\"activeRole\",reason,\"issuingDistrict\",\"expiresAt\") VALUES (gen_random_uuid(),'$1','$sid',$stage,'$rid','RECEIPT','$2',$3,'$4','X','rehearsal',$5,$6);"; }
+  echo "guard exercise on reversed receipt (stage $stage, reversed $amt sen), rolled back:"
+  run() { psql -X -h 127.0.0.1 -U postgres -d $DB -Atc "BEGIN; $1 ROLLBACK;" 2>&1 | grep -E 'ERROR|ROLLBACK' | sed 's/^/    /' | tail -1 || true; }
+  echo "  over-collect:";  run "$(ins rh-1 ISSUED $((amt+1)) $u1 "'SPU'" "now()+interval '14 days'")"
+  echo "  issue+second open:"; run "$(ins rh-1 ISSUED 1 $u1 "'SPU'" "now()+interval '14 days'") $(ins rh-2 ISSUED 1 $u1 "'SPU'" "now()+interval '14 days'")"
+  echo "  settle by issuer:"; run "$(ins rh-1 ISSUED 1 $u1 "'SPU'" "now()+interval '14 days'") $(ins rh-1 SETTLED 1 $u1 NULL NULL)"
+  echo "  settle by other (expect ROLLBACK only):"; run "$(ins rh-1 ISSUED 1 $u1 "'SPU'" "now()+interval '14 days'") $(ins rh-1 SETTLED 1 $u2 NULL NULL)"
+  echo "  update after insert:"; run "$(ins rh-1 ISSUED 1 $u1 "'SPU'" "now()+interval '14 days'") UPDATE synthetic_recollection_entries SET reason='x';"
+  echo "  delete after insert:"; run "$(ins rh-1 ISSUED 1 $u1 "'SPU'" "now()+interval '14 days'") DELETE FROM synthetic_recollection_entries;"
+fi
+echo "rows unchanged after exercise: $(q "SELECT count(*) FROM synthetic_recollection_entries")"
+# TRUNCATE guard (statement-level, fires on an empty table too).
 echo "truncate blocked: $(psql -X -h 127.0.0.1 -U postgres -d $DB -Atc "BEGIN; TRUNCATE synthetic_recollection_entries; ROLLBACK;" 2>&1 | grep -c ERROR)"
-echo "post-K21 suite: $(node --env-file="$kit/portal.env" node_modules/vitest/vitest.mjs run tests/synthetic-completion-api.test.ts 2>&1 | grep -E 'Tests ')"
-echo "recollection rows after suite: $(q "SELECT string_agg(event||':'||n, ' ' ORDER BY event) FROM (SELECT event, count(*) n FROM synthetic_recollection_entries GROUP BY event) x")"
 psql -q -h 127.0.0.1 -U postgres -c "DROP DATABASE IF EXISTS staylink_issue62_restorek21_test WITH (FORCE)" -c "CREATE DATABASE staylink_issue62_restorek21_test OWNER staylink_fixture"
 PATH="$S/tools/docker-shim:$PATH" bash scripts/rehearse-synthetic-restore.sh local-pg staylink_fixture $DB staylink_issue62_restorek21_test
