@@ -1,0 +1,37 @@
+# K21 upgrade rehearsal from populated da092e8 database to eedd796 — 2026-12-15T09:41:21Z
+# Local PostgreSQL 16, synthetic data only. Not CI. update/delete-blocked lines on the empty table were removed from the script afterwards (they could not fire); the guard exercise covers them.
+pre-K21 suite:       Tests  1 passed (1)
+pre-K21: migrations=27 table= receipts=11 audit=252
+Applied 202612160010_synthetic_recollections
+Existing migration checksums unchanged.
+post-K21 migrations=28 rows(fin/audit) before=11/252 after=11/252
+constraints: synthetic_recollection_actor_fk,synthetic_recollection_cancel_reason,synthetic_recollection_entries_amountSen_check,synthetic_recollection_entries_event_check,synthetic_recollection_entries_issuingDistrict_check,synthetic_recollection_entries_pkey,synthetic_recollection_entries_reason_check,synthetic_recollection_entries_receiptEvent_check,synthetic_recollection_entries_stage_check,synthetic_recollection_event_key,synthetic_recollection_issue_fields,synthetic_recollection_receipt_fk,synthetic_recollection_submission_fk
+triggers: synthetic_recollection_guard:O,synthetic_recollection_no_truncate:O
+replay: cases=10 ok=10 failures=0 stageRows=6 withWaiver=1 withExceptionalReopen=1
+guard exercise on reversed receipt (stage 2, reversed 100 sen), rolled back:
+  over-collect:
+    ERROR:  recollection exceeds the reversed amount
+  issue+second open:
+    ERROR:  an open recollection already exists for this stage
+  settle by issuer:
+    ERROR:  recollection must be settled by a different officer
+  settle by other (expect ROLLBACK only):
+    ROLLBACK
+  update after insert:
+    ERROR:  synthetic recollection entries are append-only
+  delete after insert:
+    ERROR:  synthetic recollection entries are append-only
+rows unchanged after exercise: 0
+update blocked: 0
+delete blocked: 0
+truncate blocked: 1
+Match (submissions|evidence links|completion|invoices|settlement|review notifications|immutable trigger): 10|3|8|3|1|12|1
+Training reminder rows and delivery states match.
+Synthetic financial journal and archive control events match.
+Restored delegation PDFs: 1; application document metadata: 3; encrypted MFA factors: 12.
+BKT document bytes, verdicts and paper-version bindings match.
+Rows and trigger states match for synthetic_case_transfers.
+Rows and trigger states match for synthetic_financial_adjustments.
+Rows and trigger states match for synthetic_reopen_links.
+Rows and trigger states match for synthetic_invoice_versions.
+Rows and trigger states match for synthetic_recollection_entries.
