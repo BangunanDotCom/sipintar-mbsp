@@ -218,7 +218,8 @@ describe.skipIf(!ownerFile || !runtimeFile)(
 
     it("reports Oracle-generated LOB indexes through their STL segment and table", async () => {
       const indexes = await owner.use(oracleGeneratedLobIndexes);
-      expect(indexes).toHaveLength(15);
+      // 014 adds the BKT attachment BLOB (STL_LOB_BA_CONTENT): 15 -> 16.
+      expect(indexes).toHaveLength(16);
       expect(indexes).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
@@ -231,6 +232,12 @@ describe.skipIf(!ownerFile || !runtimeFile)(
             TABLE_NAME: "STL_USERS",
             COLUMN_NAME: "IDENTIFICATION_ENCRYPTED",
             SEGMENT_NAME: "STL_LOB_01_13",
+            INDEX_NAME: expect.stringMatching(/^SYS_IL/),
+          }),
+          expect.objectContaining({
+            TABLE_NAME: "STL_BKT_ATTACHMENTS",
+            COLUMN_NAME: "CONTENT",
+            SEGMENT_NAME: "STL_LOB_BA_CONTENT",
             INDEX_NAME: expect.stringMatching(/^SYS_IL/),
           }),
         ]),
