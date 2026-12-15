@@ -46,6 +46,23 @@ export function completionBindings(
   };
 }
 
+// K09 / Phase D: feature flags a Completion demo needs to reach decision,
+// letters, stage-2 billing, closure, records and refunds without operator-only
+// configuration. Written to demo.env, separate from the verified portal.env.
+// BKT attachments (needs the scan worker) and e-mail reminders (needs SMTP and
+// the outbox worker) stay off; enable them only where those services run.
+export const completionDemoFlags = {
+  STAYLINK_SYNTHETIC_BKT: "true",
+  STAYLINK_SYNTHETIC_BKT_ATTACHMENTS: "false",
+  STAYLINK_SYNTHETIC_RECORDS: "true",
+  STAYLINK_SYNTHETIC_REOPEN: "true",
+  STAYLINK_SYNTHETIC_FINANCIAL_ADJUSTMENTS: "true",
+  STAYLINK_SYNTHETIC_CASE_TRANSFERS: "true",
+  STAYLINK_SYNTHETIC_REMINDERS: "false",
+  // Simulated stage-2 fee in sen. Not an MBSP tariff and never a real charge.
+  STAYLINK_SYNTHETIC_SECOND_UNIT_FEE_SEN: "5000",
+} as const;
+
 export function kitBindingLine(key: string, value: string | undefined) {
   return `export ${key}=${key === "STAYLINK_SYNTHETIC_COMPLETION_ASSIGNMENTS" ? "'" + value + "'" : value}
 `;

@@ -11,6 +11,7 @@ import { protectIdentification } from "../apps/api/src/identity.js";
 import { fixtureEnvironment, PreflightError } from "./uat-preflight-config.js";
 import {
   completionBindings,
+  completionDemoFlags,
   isCompletionFixture,
   kitBindingLine,
   isTrainingApplicant,
@@ -399,6 +400,14 @@ async function prepareDemo() {
     ].join("\n"),
     { mode: 0o600, flag: "wx" },
   );
+  if (isCompletionFixture(expected))
+    await writeFile(
+      join(directory, "demo.env"),
+      Object.entries(completionDemoFlags)
+        .map(([key, value]) => kitBindingLine(key, value))
+        .join(""),
+      { mode: 0o600, flag: "wx" },
+    );
   if (manifest)
     await writeFile(
       join(directory, "preflight.json"),
