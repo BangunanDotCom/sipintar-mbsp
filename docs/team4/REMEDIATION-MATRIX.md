@@ -125,3 +125,14 @@ No CI ran on this branch. The workflow push triggers list only named branches.
 K10–K17 status, the updated F-01–F-18 statuses (F-03 done on the release candidate, F-02 partial), PG/Oracle parity,
 migration and browser evidence are consolidated in [`MASTER-DIRECTIVE-STATUS.md`](MASTER-DIRECTIVE-STATUS.md).
 The table above is kept as recorded at the continuation report.
+
+## Addendum — Final Development and Consolidation Directive (2026-12-15)
+
+| F | Update |
+| --- | --- |
+| F-02 | RC application code integrated (108 hunks) and verified on PostgreSQL. Oracle runtime pending (`MASTER-DIRECTIVE-STATUS.md` §2 K16) |
+| F-10 | K21 recollection added: closure is blocked until a recollection is settled or a waiver approved |
+| F-14 | Stacked-PR workflow staged under `ci/` (no Oracle job; K23 cost approval needed) |
+| F-15 | Branch protection payloads staged under `ci/` (owner applies) |
+| F-17 | K22 adds independent REKOD review and a Director (configurable) approver for exceptional reopens |
+| F-18 | Step 1 done after integration: `AdminUsersAreas.tsx` and `DashboardCommon.tsx` extracted (1,746 → 1,250 lines), no behaviour change; merged into the RC without conflicts. Further splitting (tabs, `any`) remains |
