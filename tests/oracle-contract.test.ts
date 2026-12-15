@@ -74,6 +74,7 @@ it("inventories all Prisma tables and all user-defined DDL names as STL", async 
       "012",
       "013",
       "014",
+      "015",
     ].map(
       async (number) =>
         JSON.parse(
@@ -89,6 +90,7 @@ it("inventories all Prisma tables and all user-defined DDL names as STL", async 
     synthetic_financial_adjustments: "STL_SYNTH_FIN_ADJUSTMENTS",
     synthetic_reopen_links: "STL_SYNTH_REOPEN_LINKS",
     synthetic_recollection_entries: "STL_SYNTH_RECOLLECTIONS",
+    synthetic_case_transfers: "STL_SYNTH_CASE_TRANSFERS",
   };
   const tables = [...prisma.matchAll(/@@map\("([^"]+)"\)/g)].map(
     ([, name]) => oracleTableNames[name] ?? "STL_" + name.toUpperCase(),
@@ -102,6 +104,15 @@ it("inventories all Prisma tables and all user-defined DDL names as STL", async 
   );
   expect(reopenTable).not.toBeNull();
   tables.push(oracleTableNames[reopenTable![1]]);
+  const transferMigration = await readFile(
+    "prisma/migrations/202611300010_case_transfers/migration.sql",
+    "utf8",
+  );
+  const transferTable = /^CREATE TABLE (synthetic_case_transfers)\b/m.exec(
+    transferMigration,
+  );
+  expect(transferTable).not.toBeNull();
+  tables.push(oracleTableNames[transferTable![1]]);
   expect(
     inventory
       .filter(({ type }) => type === "TABLE")
