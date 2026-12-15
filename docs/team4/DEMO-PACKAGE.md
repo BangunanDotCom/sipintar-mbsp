@@ -1,4 +1,4 @@
-# STAYLink MBSP: Team 4 synthetic demo package (Phase D, K09)
+# STAYLink MBSP: Team 4 synthetic demo package (K09, extended for K10–K14)
 
 **STAYLink MBSP · Digital Services, Practical Solutions**
 
@@ -11,7 +11,7 @@ This package is for an **isolated demo host** only. The official host requires J
 
 All accounts, companies, premises and payments are synthetic. No real MBSP data, real payment or MBSPPay call is involved. Every letter is marked LATIHAN.
 
-## 1. Accounts (13; K09 requires at least 11)
+## 1. Accounts (14; K09 requires at least 11)
 
 The kit command creates the accounts. It is run against a Personal Completion fixture database whose name matches `staylink_issue62_personal_completion*_test`.
 
@@ -19,16 +19,17 @@ The kit command creates the accounts. It is run against a Personal Completion fi
 | --- | --- | --- | --- |
 | `pemohon` | PEMOHON | — | Individual applicant: draft, premises, units and floors, submission, invoice, response to the decision, refund request |
 | `wakil` | WAKIL_SYARIKAT | — | Company representative: company drafts (`company-active`, `company-expired`) |
-| `pic-spu` | PIC_KAWASAN | SPU | Precheck, registration, referral, KP, response check, expiry referral, reopen decision |
-| `pic-spt` | PIC_KAWASAN | SPT | Second district: transfer target, isolation checks |
+| `pic-spu` | PIC_KAWASAN | SPU | Precheck, registration, referral, KP, response check, expiry referral (no longer decides reopen: K12) |
+| `pic-spt` | PIC_KAWASAN | SPT | Second district: pre-registration transfer target, serves a registered case after K10 transfer, isolation checks |
 | `pic-sps` | PIC_KAWASAN | SPS | Third district: isolation checks |
-| `ppsk` | PPSK | SPU | Supervision: invoice issue, stage-2 invoice issue, reconsideration, adjustment approval, records register |
+| `ppsk` | PPSK | SPU | Supervision: invoice issue, stage-2 invoice issue, reconsideration, adjustment approval, **requests** holds/reopen (K12), proposes a financial waiver (K14), requests a registered-case transfer (K10) |
+| `ppsk-spt` | PPSK | SPT | Destination PPSK: accepts or rejects a registered-case transfer (K10); then holds the case |
 | `perancang` | PERANCANG_BANDAR | SPU | Technical comment (Planning) |
 | `kejuruteraan` | KEJURUTERAAN | SPU | Technical comment (Engineering) |
 | `urus-setia` | URUS_SETIA_JK | SPU | BKT intake, KP return, decision, amendment, re-endorsement |
-| `penandatangan` | PEGAWAI_PENANDATANGAN | SPU | Signing, or returning an unsigned decision |
-| `kewangan` | KEWANGAN | SPU | Finance (K06): settles and voids stage 1, settles stage 2, reviews adjustments |
-| `rekod` | REKOD | SPU | Records (K06): case closure |
+| `penandatangan` | PEGAWAI_PENANDATANGAN | SPU | Signing, or returning an unsigned decision; default approver of an **exceptional** reopen (K13, configurable) |
+| `kewangan` | KEWANGAN | SPU | Finance (K06): settles and voids stage 1, settles stage 2, reviews adjustments, approves/rejects a waiver proposed by another officer (K14) |
+| `rekod` | REKOD | SPU | Records (K06, K12): case closure, register administration, legal holds, ordinary reopen decisions |
 | `pentadbir` | PENTADBIR_ICT | — | Users, roles, staffing appointments, configuration |
 
 Each officer account has its own TOTP secret, and MFA is required. Passwords and TOTP secrets exist only in the private kit file `accounts.json` (mode 600). Do not paste them into chat, tickets or third-party tools.
@@ -88,6 +89,8 @@ Run each step on the demo host itself, from the repository root, against the fix
    | `STAYLINK_SYNTHETIC_RECORDS`, `_REOPEN` | true | Records register, reopen |
    | `STAYLINK_SYNTHETIC_FINANCIAL_ADJUSTMENTS` | true | Refund, dispute, adjustment |
    | `STAYLINK_SYNTHETIC_CASE_TRANSFERS` | true | District transfer (U14) |
+   | `STAYLINK_SYNTHETIC_REGISTERED_TRANSFERS` | true | Registered-case transfer between PPSKs (K10) |
+   | `STAYLINK_SYNTHETIC_REOPEN_EXCEPTION_ROLE` | *(unset → PEGAWAI_PENANDATANGAN)* | Approver role for a 4th or later reopen (K13). Changing it needs a documented formal delegation |
    | `STAYLINK_SYNTHETIC_REMINDERS` | **false** | Needs SMTP (Mailpit) and the outbox worker |
    | `STAYLINK_SYNTHETIC_SECOND_UNIT_FEE_SEN` | 5000 | Simulated stage-2 fee. **Not** an MBSP tariff |
 
@@ -130,22 +133,40 @@ Each step names the account to sign in with. Steps 4–9 use the `single-unit` s
 10. **Peringkat 2 dan penutupan (K06)**
     - `ppsk`: *Jana invois kedua tiruan*.
     - `kewangan`: *Simulasi rekonsiliasi kedua*.
-    - `rekod`: *Tutup permohonan latihan*. Closure is refused while a financial adjustment is still requested or under review (F-10).
+    - `rekod`: *Tutup permohonan latihan*. Closure is refused while a financial adjustment or waiver is still pending (F-10, K14). A rejected adjustment does not block. A partial refund does not block when standing remains valid.
+    - **Full reversal (K14).** If a stage was fully refunded, closure is refused until recollection or an authorised waiver: `ppsk` *Cadangkan pengecualian peringkat N* (written note), then a **different** `kewangan` officer *Luluskan/Tolak pengecualian*. PPSK cannot approve its own proposal. The closure record keeps the net and reversed amounts per stage. Recollection is not implemented in the synthetic portal (waiver path only).
 11. **Bayaran balik selepas penutupan (K08)**
     - `pemohon`: request a refund.
     - `kewangan`: review it.
     - `ppsk`: approve it.
     - The case stays **closed**, and no reopen is created automatically.
-12. **Rekod dan buka semula (F-17)**
-    - `ppsk`: register a hold or a reopen request.
-    - `pic-spu`: approve or reject it. A rejected request may be followed by a new one (up to three).
+12. **Rekod dan buka semula (F-17, K12, K13)**
+    - `rekod`: place or release a legal hold (PPSK may no longer place holds).
+    - `ppsk`: request a reopen. `rekod` approves or rejects it. Nobody approves their own request; PIC no longer decides.
+    - Up to **three** ordinary reopen requests. The fourth and later are **exceptional**: a written justification is required, and the decision is made by a different, higher-level officer (`penandatangan` by default; configurable). The register and dashboard show ordinary/exceptional counts.
 13. **Pindahan daerah (U14)**
     - On a case **before registration**, `pic-spu` offers a transfer and `pic-spt` accepts it.
     - Review follows SPT: `pic-spt` sees the case and `pic-spu` no longer does. Registration of a moved case stays with the source-district PPSK.
     - Billing, referral and closure also follow SPT. On this single-district (SPU) demo host they are therefore refused for the moved case. That is the expected result, not a defect. Showing the later stages needs a second, SPT-configured isolated host (see `HANDOVER-STATUS.md` §4).
-14. **Dashboard.** `pic-spu` or `ppsk`: the case-status totals cover every eligible case, not only the 50 listed (F-07). CSV export.
+14. **Pindahan kes berdaftar (K10)** — needs a second, SPT-configured host for the destination side (see §4).
+    - On a **registered** case, `ppsk` offers the transfer to `ppsk-spt` (tick *Kes berdaftar*). Blocked with a reason when the case is closed (use reopen), a technical referral awaits comments, a decision is unsigned or returned, or an adjustment/waiver is pending.
+    - `ppsk-spt` accepts on the SPT host (MFA required). The reference number, history and SLA clocks are kept; the invoice keeps its original issuing district; `pic-spt` now serves the case and `ppsk` (SPU) no longer sees it.
+    - If the destination PPSK loses the appointment before acceptance, acceptance is refused and nothing changes.
+15. **Invois berversi (K11).** The invoice history shows each version (v1 voided, v2 active). Only one active invoice per stage; a receipt against a voided invoice is refused by the database.
+16. **Dashboard.** `pic-spu` or `ppsk`: the case-status totals cover every eligible case, not only the 50 listed (F-07). CSV export.
 
-## 4. What this package does not do
+## 4. Multi-district rehearsal design (K10)
+
+The completion engine binds one district per application instance (`STAYLINK_SYNTHETIC_DISTRICT`). A cross-district rehearsal therefore uses **two isolated app instances on the same fixture database**, exactly as the automated journey does:
+
+| Instance | `STAYLINK_SYNTHETIC_DISTRICT` | Port (suggested) | Accounts used |
+| --- | --- | --- | --- |
+| A | SPU (from `portal.env`) | 5444 | `ppsk`, `pic-spu`, `kewangan`, `rekod`, `urus-setia`, `penandatangan`, `perancang`, `kejuruteraan` |
+| B | SPT (override only this variable) | 5445 | `ppsk-spt`, `pic-spt` |
+
+Both instances use the same kit, the same fixture database and the same local callback key. Both stay on loopback behind the same TLS stand-in or Nginx. Neither is exposed to the internet. A third (SPS) instance is optional and only demonstrates isolation. This design has been executed automatically (journey test, two `buildApp()` instances); a **manual** two-instance walkthrough has not been executed.
+
+## 5. What this package does not do
 
 - No real submission. The "Hantar Permohonan (belum tersedia)" button stays disabled deliberately.
 - No MBSPPay or real payment. All billing is simulated and HMAC-signed with a local key.
@@ -153,13 +174,14 @@ Each step names the account to sign in with. Steps 4–9 use the `single-unit` s
 - No deployment and no change to the Cloudflare Worker `dashboard-bangunan-mbsp`.
 - E-mail reminders and BKT attachment scanning are off unless Mailpit, the outbox worker and the scanner run on the isolated host.
 
-## 5. Evidence
+## 6. Evidence
 
 | Check | Result |
 | --- | --- |
-| Kit generation | 13 accounts, 7 scenarios, plus `portal.env`, `demo.env` and `preflight.json`. Verified locally |
+| Kit generation | 14 accounts, 7 scenarios, plus `portal.env`, `demo.env` and `preflight.json`. Verified locally |
 | Preflight | `uat-preflight.mjs kit` passes |
 | API boot with `portal.env` and `demo.env` | Health 200; protected routes 401 when signed out |
-| Completion journey (API, 13-account kit) | Passes. Covers steps 3–12 at the HTTP level |
+| Completion journey (API, 14-account kit) | Passes at `97e8743`. Covers steps 3–15 at the HTTP level, including K10 (two district instances), K11, K12, K13, K14 |
 | Automated browser suites (`browser`, `kit`, `completion`, `demo`, `personal`) | All passed locally with a **TLS stand-in** for Nginx and an **SMTP stand-in** for Mailpit (`local-rehearsal/README.md`). Not CI evidence |
-| Manual walkthrough of this 14-step script | **Not executed by Team 4.** Run it as UAT U01–U18 on the isolated host |
+| Automated browser suites at `97e8743` (2026-12-15) | `browser` 27 passed / 6 skipped (HTTPS-only specs); `kit` (CI scope) 1 passed; HTTPS `demo` 5 passed; `personal` 1 passed; `completion` 2 passed. Stand-ins as above |
+| Manual walkthrough of this 16-step script | **Not executed by Team 4.** Run it as UAT U01–U18 on the isolated host |

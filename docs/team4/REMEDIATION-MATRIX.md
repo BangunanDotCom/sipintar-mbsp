@@ -119,3 +119,9 @@ No CI ran on this branch. The workflow push triggers list only named branches.
 - **K06 enforcement.** Segregation is enforced where the Completion sandbox is configured (six appointments). On hosts without it, stage-1 settlement stays with PPSK, as before.
 - **Reissue in the journal.** A reissued invoice is recorded only in the audit log. The financial journal keeps one INVOICE row per stage because of the existing unique constraint. A per-invoice journal row would need a migration, which requires owner approval.
 - **Transfer district.** A case transferred out of the configured Completion district leaves that district's Completion queue. Only one Completion district exists per sandbox, so a single-district demo host cannot show the later stages of a transferred case (`HANDOVER-STATUS.md` §4).
+
+## Master Development Directive update (2026-12-15)
+
+K10–K17 status, the updated F-01–F-18 statuses (F-03 done on the release candidate, F-02 partial), PG/Oracle parity,
+migration and browser evidence are consolidated in [`MASTER-DIRECTIVE-STATUS.md`](MASTER-DIRECTIVE-STATUS.md).
+The table above is kept as recorded at the continuation report.

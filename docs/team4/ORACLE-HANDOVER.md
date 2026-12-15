@@ -85,3 +85,11 @@ Each step is a separate PR into the integration branch, with green CI before the
 - [ ] The Oracle parity tests ran against Oracle Free. If they did not, the PR says "not executed".
 - [ ] Browser suites (`browser`, `kit`, `demo`, `personal`, `completion`) pass in CI with the real Nginx container and real Mailpit.
 - [ ] Replaying a journal written by the pre-K06 PG line still closes the case (covered by `tests/team4-completion-remediation.test.ts`).
+
+## 6. Additions under the Master Development Directive (K10–K16)
+
+- Use the unified release candidate (`team4/unified-release-candidate`, Draft PR #91) as the PostgreSQL base. Stage 1 already reconciles the outbox migrations (`202612150030`) and records the Oracle-line twin `202611300005` as equivalent to `202611300070`.
+- New PG migrations to port to Oracle DDL: `202612150010_synthetic_invoice_versions` (K11: table, partial unique active index, guard and receipt triggers, no truncate) and `202612150020_registered_case_transfers` (K10: `phase`, `issuingDistrict`). Oracle has no transfer tables yet, so K10 depends on porting U14 first.
+- K12–K14 add audit-journal commands only (`SYNTHETIC_FINANCIAL_WAIVER`, reopen exceptional fields, CLOSE `financialStanding`); no extra DDL.
+- Acceptance checklist §5: the kit now has **14** accounts.
+- Remaining K16 merge scope and resume procedure: `K16-UNIFIED-RELEASE-CANDIDATE.md` on the RC branch.
