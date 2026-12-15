@@ -226,16 +226,15 @@ function registerCompletion(api: FastifyInstance, config: Config) {
     )
       fail(403, "Peranan tidak dibenarkan untuk tindakan ini.");
     const timestamp = Date.now();
-    const standing = ["REFER", "RECEIVE_BKT", "CLOSE"].includes(command.action)
-      ? await syntheticPaymentStanding(tx, id)
-      : null;
     const firstPaid =
-      ["REFER", "RECEIVE_BKT"].includes(command.action) &&
-      (await firstPaymentSettled(tx, id)) &&
-      !standing?.reversed(1);
-    if (command.action === "CLOSE" && standing &&
-        (standing.pending || standing.reversed(1) || standing.reversed(2)))
-      fail(409, "Pelarasan kewangan belum selesai atau resit telah dibalikkan. Rujuk Pegawai Kewangan sebelum penutupan.");
+      ["REFER", "RECEIVE_BKT"].includes(command.action) && (await firstPaymentSettled(tx, id));
+    // F-10: an unresolved (requested or reviewed) adjustment blocks closure.
+    // A resolved one (approved reversal or rejection) does not: whether an
+    // approved reversal should hold the case is an owner policy decision
+    // (docs/team4/POLICY-DESIGNS.md, P2-5), and blocking it here would leave
+    // no path to closure because a settled payment cannot be re-collected.
+    if (command.action === "CLOSE" && (await syntheticPaymentStanding(tx, id)).pending)
+      fail(409, "Pelarasan kewangan belum selesai. Pegawai Kewangan dan PPSK perlu menyelesaikannya sebelum penutupan.");
     const invoiceId =
       command.action === "ISSUE_SECOND" ? randomUUID() : undefined;
     let result: ReturnType<typeof applyCompletion>;

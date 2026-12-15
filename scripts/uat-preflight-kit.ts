@@ -165,7 +165,7 @@ const account = z.object({
   email: z
     .string()
     .regex(
-      /^uat-[a-f0-9]{12}-(?:pemohon|pic-spu|ppsk|pic-spt|pic-sps|wakil|pentadbir|perancang|kejuruteraan|urus-setia|penandatangan)@example\.test$/,
+      /^uat-[a-f0-9]{12}-(?:pemohon|pic-spu|ppsk|pic-spt|pic-sps|wakil|pentadbir|perancang|kejuruteraan|urus-setia|penandatangan|kewangan|rekod)@example\.test$/,
     ),
   password: z.string().regex(/^Aa1![a-f0-9]{36}$/),
   mfaSecretBase32: z
@@ -180,7 +180,7 @@ const manifestSchema = z.strictObject({
 });
 const kitSchema = z.object({
   loginUrl: z.url().optional(),
-  accounts: z.array(account).max(11),
+  accounts: z.array(account).max(13),
   scenarios: z
     .array(
       z.object({

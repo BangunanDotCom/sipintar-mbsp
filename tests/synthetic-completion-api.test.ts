@@ -208,6 +208,68 @@ it.runIf(Boolean(kitFile))(
       } finally {
         await db.$executeRaw`DROP FUNCTION finance_fixture_abort()`;
       }
+      {
+        // K06 authorization matrix for Finance and Records (synthetic accounts only).
+        const label = (l: string) => kit.accounts.find((a) => a.label === l)!.id;
+        const financeId = label("kewangan"), recordsId = label("rekod");
+        const grant = (userId: string, roleId: string) =>
+          db.userRoleAssignment.findFirstOrThrow({ where: { userId, roleId, districtId: "SPU" } });
+        const financeGrant = await grant(financeId, "KEWANGAN");
+        const recordsGrant = await grant(recordsId, "REKOD");
+        const billingRead = (headers: typeof owner) => app.inject({ url: review + "/billing", headers, remoteAddress: "192.0.2.245" });
+        expect((await billingRead(finance)).json()).toMatchObject({ collector: "KEWANGAN", invoice: { status: "ISSUED" } });
+        // Separation of duties.
+        expect((await post(review + "/billing", finance, { action: "ISSUE" })).statusCode).toBe(403);
+        expect((await post(review + "/billing", recordsOfficer, { action: "SIMULATE_SETTLEMENT" })).statusCode).toBe(403);
+        expect((await command(finance, 0, "CLOSE")).statusCode).toBe(403);
+        expect((await command(recordsOfficer, 0, "SETTLE_SECOND")).statusCode).toBe(403);
+        expect((await command(recordsOfficer, 0, "CLOSE")).statusCode).toBe(409);
+        expect((await command(ppsk, 0, "SETTLE_SECOND")).statusCode).toBe(404);
+        // Cross-district appointment: the same officer appointed to SPT only has no SPU authority.
+        for (const [g, check] of [
+          [financeGrant, async () => (await billingRead(finance)).statusCode],
+          [recordsGrant, async () => (await command(recordsOfficer, 0, "CLOSE")).statusCode],
+        ] as const) {
+          await db.userRoleAssignment.update({ where: { id: g.id }, data: { districtId: "SPT" } });
+          try { expect(await check()).toBe(404); }
+          finally { await db.userRoleAssignment.update({ where: { id: g.id }, data: { districtId: "SPU" } }); }
+          // Expired appointment.
+          await db.userRoleAssignment.update({ where: { id: g.id }, data: { endsAt: new Date(Date.now() - 60_000) } });
+          try { expect([403, 404]).toContain(await check()); }
+          finally { await db.userRoleAssignment.update({ where: { id: g.id }, data: { endsAt: g.endsAt } }); }
+        }
+        expect((await billingRead(finance)).statusCode).toBe(200);
+        // Revoked session: a second Finance session is revoked; the original keeps working.
+        const before = new Set((await db.session.findMany({ where: { userId: financeId }, select: { id: true } })).map((r) => r.id));
+        // TOTP codes are single-use per 30 s step; wait for the next step.
+        await new Promise((done) => setTimeout(done, 30_000 - (Date.now() % 30_000) + 250));
+        const second = await signIn("kewangan");
+        const added = (await db.session.findMany({ where: { userId: financeId }, select: { id: true } })).filter((r) => !before.has(r.id));
+        expect(added).toHaveLength(1);
+        expect((await billingRead(second)).statusCode).toBe(200);
+        await db.session.update({ where: { id: added[0].id }, data: { expiresAt: new Date(Date.now() - 1000) } });
+        expect((await billingRead(second)).statusCode).toBe(401);
+        expect((await post(review + "/billing", second, { action: "SIMULATE_SETTLEMENT" })).statusCode).toBe(401);
+        expect((await billingRead(finance)).statusCode).toBe(200);
+        // Final database-time authority gate: the appointment ends during the write,
+        // so the closing recheck refuses and the whole settlement rolls back.
+        await db.$executeRawUnsafe(`CREATE FUNCTION team4_finance_revoke() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN IF NEW.event = 'RECEIPT' THEN
+            UPDATE user_role_assignments SET "endsAt" = clock_timestamp() AT TIME ZONE 'UTC' WHERE id = '${financeGrant.id}';
+          END IF; RETURN NEW; END $$`);
+        try {
+          await db.$executeRaw`CREATE TRIGGER team4_finance_revoke AFTER INSERT ON synthetic_financial_entries
+            FOR EACH ROW EXECUTE FUNCTION team4_finance_revoke()`;
+          const revoked = await post(review + "/billing", finance, { action: "SIMULATE_SETTLEMENT" });
+          expect(revoked.statusCode).toBe(403);
+        } finally {
+          await db.$executeRaw`DROP TRIGGER IF EXISTS team4_finance_revoke ON synthetic_financial_entries`;
+          await db.$executeRaw`DROP FUNCTION team4_finance_revoke()`;
+        }
+        expect(await db.syntheticFinancialEntry.count({ where: { submissionId: id } })).toBe(1);
+        expect(await db.auditLog.count({ where: { target: id, action: "SYNTHETIC_PORTAL_INVOICE_SETTLED" } })).toBe(0);
+        expect((await db.userRoleAssignment.findUniqueOrThrow({ where: { id: financeGrant.id } })).endsAt).toEqual(financeGrant.endsAt);
+      }
       expect(
         (
           await post(review + "/billing", finance, {
@@ -730,6 +792,57 @@ it.runIf(Boolean(kitFile))(
         "SETTLED",
       ]);
       expect((await command(ppsk, 18, "CLOSE")).statusCode).toBe(404);
+      {
+        // F-10 / K06: an unresolved adjustment blocks closure; a resolved one
+        // (rejected, or an approved reversal) does not block it permanently.
+        const preAddress = "192.0.2.244";
+        const prePost = (url: string, headers: typeof owner, payload: object) =>
+          app.inject({ method: "POST", url, headers, payload, remoteAddress: preAddress });
+        const preAdjust = root + "/reviews/" + id + "/financial-adjustments";
+        const preOwner = appUrl + "/financial-adjustments";
+        const pending = { requestId: randomUUID(), stage: 2, kind: "ADJUSTMENT", amountSen: 100,
+          reason: "Pelarasan sebelum penutupan latihan" };
+        expect((await prePost(preOwner, owner, pending)).statusCode).toBe(200);
+        expect((await command(recordsOfficer, 18, "CLOSE")).statusCode).toBe(409);
+        const review = { requestId: pending.requestId, action: "REVIEW", reason: "Semakan Kewangan latihan" };
+        expect((await prePost(preAdjust, finance, review)).statusCode).toBe(200);
+        expect((await command(recordsOfficer, 18, "CLOSE")).statusCode).toBe(409);
+        // Separation of duties: Records cannot resolve, Finance cannot approve its own review.
+        expect((await prePost(preAdjust, recordsOfficer, {...review, action: "REJECT"})).statusCode).toBe(403);
+        expect((await prePost(preAdjust, finance, {...review, action: "APPROVE"})).statusCode).toBe(403);
+        expect((await prePost(preAdjust, ppsk, {...review, action: "REJECT", reason: "Tiada asas pelarasan"})).statusCode).toBe(200);
+        const refund = { requestId: randomUUID(), stage: 2, kind: "REFUND", amountSen: 100,
+          reason: "Bayaran balik sebahagian latihan" };
+        expect((await prePost(preOwner, owner, refund)).statusCode).toBe(200);
+        expect((await command(recordsOfficer, 18, "CLOSE")).statusCode).toBe(409);
+        expect((await prePost(preAdjust, finance, {...review, requestId: refund.requestId})).statusCode).toBe(200);
+        const approved = await prePost(preAdjust, ppsk, {...review, requestId: refund.requestId, action: "APPROVE", reason: "Lulus bayaran balik latihan"});
+        expect(approved.statusCode).toBe(200);
+        expect(approved.json().balances.find((row: {stage:number}) => row.stage === 2))
+          .toMatchObject({ reversedSen: 100, reservedSen: 0, netSettledSen: 1134 });
+        expect(await db.syntheticFinancialAdjustment.count({ where: { submissionId: id } })).toBe(6);
+      }
+      {
+        // Final database-time gate for Records: the appointment ends during CLOSE,
+        // the closing recheck refuses and the closure rolls back.
+        const recordsGrant = await db.userRoleAssignment.findFirstOrThrow({ where: {
+          userId: kit.accounts.find((a) => a.label === "rekod")!.id, roleId: "REKOD", districtId: "SPU" } });
+        await db.$executeRawUnsafe(`CREATE FUNCTION team4_records_revoke() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN IF NEW.action = 'SYNTHETIC_PORTAL_COMPLETION' AND NEW.metadata->'command'->>'action' = 'CLOSE' THEN
+            UPDATE user_role_assignments SET "endsAt" = clock_timestamp() AT TIME ZONE 'UTC' WHERE id = '${recordsGrant.id}';
+          END IF; RETURN NEW; END $$`);
+        try {
+          await db.$executeRaw`CREATE TRIGGER team4_records_revoke AFTER INSERT ON audit_logs
+            FOR EACH ROW EXECUTE FUNCTION team4_records_revoke()`;
+          expect((await command(recordsOfficer, 18, "CLOSE")).statusCode).toBe(403);
+        } finally {
+          await db.$executeRaw`DROP TRIGGER IF EXISTS team4_records_revoke ON audit_logs`;
+          await db.$executeRaw`DROP FUNCTION team4_records_revoke()`;
+        }
+        expect(await db.auditLog.count({ where: { target: id, action: "SYNTHETIC_PORTAL_COMPLETION",
+          metadata: { path: ["command", "action"], equals: "CLOSE" } } })).toBe(0);
+        expect((await app.inject({ url: appUrl + "/completion", headers: owner })).json().closed).toBe(false);
+      }
       expect((await command(recordsOfficer, 18, "CLOSE")).statusCode).toBe(200);
       expect(
         (
@@ -793,7 +906,8 @@ it.runIf(Boolean(kitFile))(
         ]);
         expect(created.map((r)=>r.statusCode).sort()).toEqual([200,409]);
         const accepted = created.find((response)=>response.statusCode === 200)!.json();
-        const requestId = accepted.requests[0].requestId as string;
+        const requestId = (accepted.requests as {requestId:string;status:string;amountSen:number}[])
+          .find((row) => row.status === "REQUESTED" && row.amountSen === 4000)!.requestId;
         expect(accepted.balances[0]).toMatchObject({reservedSen:4000,availableSen:1000,netSettledSen:5000});
         expect((await financePost(ownerAdjust, owner, {...refund,requestId})).json()).toEqual(accepted);
         expect((await financePost(ownerAdjust, owner, {...refund,requestId,amountSen:1})).statusCode).toBe(409);
@@ -1123,7 +1237,7 @@ it.runIf(Boolean(kitFile))(
       });
     }
   },
-  90_000,
+  150_000,
 );
 
 afterAll(async () => {
