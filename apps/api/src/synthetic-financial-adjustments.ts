@@ -1,12 +1,14 @@
+import { syntheticCompletionOpen } from "./synthetic-store/gates.js";
+import { syntheticAuthorizedDraft } from "./synthetic-store/delegation.js";
+import { portalData } from "./synthetic-store/portal.js";
+import { reviewData } from "./synthetic-store/review.js";
+import { syntheticTransaction, syntheticAuth } from "./synthetic-store/registry.js";
 import { randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { applicant } from "./application-drafts.js";
 import { fail } from "./auth.js";
-import { db } from "./core.js";
-import { authorizedDraft } from "./premise-floors.js";
-import { completionSandbox } from "./synthetic-completion-gate.js";
 import { session } from "./auth.js";
 import {
   type FinanceRole,
@@ -561,7 +563,7 @@ export async function syntheticFinancialAdjustmentRoutes(
   portal: FastifyInstance,
 ) {
   if (
-    !completionSandbox() ||
+    !syntheticCompletionOpen() ||
     process.env.STAYLINK_SYNTHETIC_FINANCIAL_ADJUSTMENTS !== "true"
   )
     return;
@@ -572,21 +574,16 @@ export async function syntheticFinancialAdjustmentRoutes(
     input?: z.infer<typeof request>,
   ) {
     const { id } = caseParams.parse(req.params);
-    const operator = await applicant(req);
-    return db
-      .$transaction(
+    const operator = await applicant(req, syntheticAuth());
+    return syntheticTransaction(
         async (tx) => {
           await lockSyntheticApplicantSession(tx, operator);
-          await authorizedDraft(tx, operator.userId, id);
-          if (input)
-            await tx.$queryRaw`
-        SELECT id FROM synthetic_submissions WHERE "draftId" = ${id}
-          AND "actorId" = ${operator.userId}
-        ORDER BY "draftVersion" DESC LIMIT 1 FOR UPDATE
-      `;
-          const row = await tx.syntheticSubmission.findFirst({
-            where: { draftId: id, actorId: operator.userId, correction: null },
-          });
+          await syntheticAuthorizedDraft(tx, operator.userId, id);
+          // The applicant's newest submission of the draft, locked for a request.
+          const latest = await portalData(tx).submissions.latest(id);
+          const own = latest && latest.actorId === operator.userId ? latest : null;
+          if (input && own) await tx.submissions.lock(own.id);
+          const row = own && (await reviewData(tx).review.current(own.id));
           if (!row) fail(404, "Penyata kewangan latihan tidak tersedia.");
           await requireSyntheticSnapshotAuthority(tx, row);
           requireRegistered((await loadSyntheticReview(tx, row)).state.status);
@@ -600,8 +597,7 @@ export async function syntheticFinancialAdjustmentRoutes(
           return updated;
         },
         { isolationLevel: input ? "ReadCommitted" : "RepeatableRead" },
-      )
-      .catch((error: unknown) => {
+      ).catch((error: unknown) => {
         if (financeWriteRejection(error) === "DUPLICATE")
           fail(409, "Pengenal permintaan tidak tersedia.");
         throw error;
@@ -618,7 +614,7 @@ export async function syntheticFinancialAdjustmentRoutes(
     const query = z
       .strictObject({ format: z.literal("csv").optional() })
       .parse(req.query);
-    const readerRole = (await session(req)).activeRole;
+    const readerRole = (await session(req, true, syntheticAuth())).activeRole;
     const finance =
       readerRole === "KEWANGAN" || readerRole === waiverApproverRole()
         ? await syntheticFinanceOfficer(req, readerRole as FinanceRole)
@@ -626,7 +622,7 @@ export async function syntheticFinancialAdjustmentRoutes(
     const officer = finance ? null : await syntheticReviewOfficer(req);
     if (query.format && officer?.role !== "PPSK" && !finance)
       fail(403, "Eksport terhad kepada PPSK atau Pegawai Kewangan.");
-    const summary = await db.$transaction(
+    const summary = await syntheticTransaction(
       async (tx) => {
         requireRegistered(
           (finance
@@ -684,7 +680,7 @@ export async function syntheticFinancialAdjustmentRoutes(
     const { id } = caseParams.parse(req.params);
     const input = decision.parse(req.body);
     // K06 layered authorization: Finance verifies, PPSK approves or rejects.
-    const activeRole = (await session(req)).activeRole;
+    const activeRole = (await session(req, true, syntheticAuth())).activeRole;
     if (
       (input.action === "REVIEW" && activeRole !== "KEWANGAN") ||
       (input.action !== "REVIEW" && activeRole !== "PPSK")
@@ -701,11 +697,11 @@ export async function syntheticFinancialAdjustmentRoutes(
     const officer = finance
       ? { operator: finance.operator, role: finance.role }
       : { operator: reviewer!.operator, role: reviewer!.role };
-    const relock = (tx: Tx, forWrite: boolean) =>
+    const relock = (tx: AnyTx, forWrite: boolean) =>
       finance
         ? lockFinanceCase(tx, id, finance, { forWrite })
         : lockSyntheticReview(tx, id, reviewer!, { forWrite });
-    return db.$transaction(async (tx) => {
+    return syntheticTransaction(async (tx) => {
       requireRegistered((await relock(tx, true)).state.status);
       const updated = await decideFinancialAdjustment(tx, id, {
         userId: officer.operator.userId,
@@ -722,24 +718,24 @@ export async function syntheticFinancialAdjustmentRoutes(
   // formal MBSP delegation.
   const approverRole = waiverApproverRole();
   async function caseOfficer(req: Parameters<typeof session>[0], roles: readonly string[]) {
-    const activeRole = (await session(req)).activeRole ?? "";
+    const activeRole = (await session(req, true, syntheticAuth())).activeRole ?? "";
     if (!roles.includes(activeRole)) fail(403, separation);
     if (activeRole === "PPSK") {
       const reviewer = await syntheticReviewOfficer(req);
       if (reviewer.role !== "PPSK") fail(403, separation);
       return { operator: reviewer.operator, role: reviewer.role as string,
-        relock: (tx: Tx, id: string, forWrite: boolean) => lockSyntheticReview(tx, id, reviewer, { forWrite }) };
+        relock: (tx: AnyTx, id: string, forWrite: boolean) => lockSyntheticReview(tx, id, reviewer, { forWrite }) };
     }
     const finance = await syntheticFinanceOfficer(req, activeRole as FinanceRole);
     return { operator: finance.operator, role: finance.role as string,
-      relock: (tx: Tx, id: string, forWrite: boolean) => lockFinanceCase(tx, id, finance, { forWrite }) };
+      relock: (tx: AnyTx, id: string, forWrite: boolean) => lockFinanceCase(tx, id, finance, { forWrite }) };
   }
   portal.post("/reviews/:id/financial-waivers", { bodyLimit: 2048 }, async (req) => {
     const { id } = caseParams.parse(req.params);
     const input = waiverInput.parse(req.body);
     const officer = await caseOfficer(req, waiverRoles(input.action, approverRole));
     const { operator, role } = officer;
-    return db.$transaction(async (tx) => {
+    return syntheticTransaction(async (tx) => {
       requireRegistered((await officer.relock(tx, id, true)).state.status);
       const updated = await recordFinancialWaiver(tx, id, { userId: operator.userId, role }, input);
       // Database-time authority again before commit (rollback if revoked).
@@ -757,7 +753,7 @@ export async function syntheticFinancialAdjustmentRoutes(
     const input = recollectionInput.parse(req.body);
     const officer = await caseOfficer(req, recollectionRoles(input.action));
     const { operator, role } = officer;
-    return db.$transaction(async (tx) => {
+    return syntheticTransaction(async (tx) => {
       requireRegistered((await officer.relock(tx, id, true)).state.status);
       const updated = await recordFinancialRecollection(tx, id, { userId: operator.userId, role }, input);
       await officer.relock(tx, id, false);

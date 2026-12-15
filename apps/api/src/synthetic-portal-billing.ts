@@ -1,3 +1,7 @@
+import { reviewData } from "./synthetic-store/review.js";
+import { syntheticAuthorizedDraft } from "./synthetic-store/delegation.js";
+import { portalData } from "./synthetic-store/portal.js";
+import { syntheticTransaction, syntheticAuth } from "./synthetic-store/registry.js";
 import { enqueueCaseReminder } from "./training-case-reminders.js";
 import { trainingRemindersEnabled } from "./training-reminders.js";
 import { recordSyntheticFinancialEntry } from "./synthetic-financial-journal.js";
@@ -16,8 +20,6 @@ import {
   syntheticFinanceAssignment,
   syntheticFinanceOfficer,
 } from "./synthetic-finance-officer.js";
-import { db } from "./core.js";
-import { authorizedDraft } from "./premise-floors.js";
 import {
   activeMockInvoice,
   callbackSchema,
@@ -262,7 +264,7 @@ export async function syntheticBillingRoutes(
 
 
   async function collect(
-    tx: Prisma.TransactionClient,
+    tx: SyntheticCoreTx,
     id: string,
     ledger: MockLedger,
     body: z.infer<typeof billingBody>,
@@ -318,15 +320,14 @@ export async function syntheticBillingRoutes(
   }
 
   portal.get("/drafts/:id/billing", async (req) => {
-    const { userId } = await applicant(req);
+    const { userId } = await applicant(req, syntheticAuth());
     const { id } = params.parse(req.params);
-    return db.$transaction(
+    return syntheticTransaction(
       async (tx) => {
-        await authorizedDraft(tx, userId, id);
-        const row = await tx.syntheticSubmission.findFirst({
-          where: { draftId: id, correction: null },
-          select: { id: true, snapshot: true, actorId: true },
-        });
+        await syntheticAuthorizedDraft(tx, userId, id);
+        // The live (uncorrected) submission of the draft.
+        const latest = await portalData(tx).submissions.latest(id);
+        const row = latest && (await reviewData(tx).review.current(latest.id));
         if (row) await requireSyntheticSnapshotAuthority(tx, row);
         return row
           ? invoiceView(await legacyFirstPayment(tx, row.id))
@@ -338,9 +339,9 @@ export async function syntheticBillingRoutes(
 
   portal.get("/reviews/:id/billing", async (req) => {
     const { id } = params.parse(req.params);
-    if ((await session(req)).activeRole === "KEWANGAN") {
+    if ((await session(req, true, syntheticAuth())).activeRole === "KEWANGAN") {
       const finance = await syntheticFinanceOfficer(req);
-      return db.$transaction(async (tx) => {
+      return syntheticTransaction(async (tx) => {
         const { state } = await lockFinanceCase(tx, id, finance, {
           forWrite: false,
         });
@@ -353,7 +354,7 @@ export async function syntheticBillingRoutes(
       });
     }
     const officer = await syntheticReviewOfficer(req);
-    return db.$transaction(async (tx) => {
+    return syntheticTransaction(async (tx) => {
       await lockSyntheticReview(tx, id, officer);
       return {
         ...invoiceView(await legacyFirstPayment(tx, id)),
@@ -370,10 +371,10 @@ export async function syntheticBillingRoutes(
     // and voids. Without one (non-sandbox hosts) PPSK keeps every action.
     const segregated = syntheticFinanceAssignment() !== null;
     if (segregated && action !== "ISSUE") {
-      if ((await session(req)).activeRole !== "KEWANGAN")
+      if ((await session(req, true, syntheticAuth())).activeRole !== "KEWANGAN")
         fail(403, "Tindakan kutipan latihan memerlukan Pegawai Kewangan.");
       const finance = await syntheticFinanceOfficer(req);
-      return db.$transaction(async (tx) => {
+      return syntheticTransaction(async (tx) => {
         const { state } = await lockFinanceCase(tx, id, finance);
         if (state.status !== "REGISTERED")
           fail(409, "Daftar keputusan sintetik dahulu.");
@@ -389,7 +390,7 @@ export async function syntheticBillingRoutes(
     const officer = await syntheticReviewOfficer(req);
     if (officer.role !== "PPSK")
       fail(403, "Tindakan kewangan latihan memerlukan PPSK.");
-    return db.$transaction(async (tx) => {
+    return syntheticTransaction(async (tx) => {
       const { state, snapshot } = await lockSyntheticReview(tx, id, officer);
       const ledger = await legacyFirstPayment(tx, id);
       if (state.status !== "REGISTERED")
@@ -479,11 +480,9 @@ export async function syntheticBillingRoutes(
       verifyMockCallback(payload, signature, secret).status !== "VERIFIED"
     )
       fail(401, "Callback sintetik tidak sah.");
-    return db.$transaction(async (tx) => {
+    return syntheticTransaction(async (tx) => {
       await asCore(tx).submissions.lock(id);
-      const row = await tx.syntheticSubmission.findFirst({
-        where: { id, correction: null },
-      });
+      const row = await reviewData(asCore(tx)).review.current(id);
       if (!row) fail(404, "Serahan sintetik tidak ditemui.");
       await requireSyntheticSnapshotAuthority(tx, row);
       const { state } = await loadSyntheticReview(tx, row);

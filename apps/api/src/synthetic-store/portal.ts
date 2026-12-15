@@ -174,6 +174,8 @@ export interface PortalData {
     enqueue(rows: OutboxInsert[]): Promise<number>;
     forDrafts(kind: string, draftIds: string[], take: number): Promise<OutboxSummary[]>;
     statusCounts(): Promise<{ status: string; count: number }[]>;
+    /** The ten most recent reminder worker runs (time and outcome only). */
+    recentRuns(): Promise<{ createdAt: Date; outcome: string }[]>;
   };
   notifications: {
     create(rows: NotificationInsert[]): Promise<void>;
@@ -414,6 +416,13 @@ function postgresPortal(tx: Tx): PortalData {
         });
         return rows.map(({ status, _count }) => ({ status, count: _count._all }));
       },
+      recentRuns: () =>
+        tx.auditLog.findMany({
+          where: { action: "SYNTHETIC_REMINDER_RUN" },
+          select: { createdAt: true, outcome: true },
+          orderBy: { createdAt: "desc" },
+          take: 10,
+        }),
     },
     notifications: {
       async create(rows) {
@@ -1113,6 +1122,13 @@ function oraclePortal(tx: SyntheticCoreTx): PortalData {
         const outbox = await table("STL_TRAINING_REMINDER_OUTBOX");
         return rows<{ status: string; count: number }>(
           `SELECT STATUS AS "status", COUNT(*) AS "count" FROM ${outbox} GROUP BY STATUS ORDER BY STATUS`,
+        );
+      },
+      async recentRuns() {
+        const audit = await table("STL_AUDIT_LOGS");
+        return rows<{ createdAt: Date; outcome: string }>(
+          `SELECT CREATED_AT AS "createdAt", OUTCOME AS "outcome" FROM ${audit}
+            WHERE ACTION='SYNTHETIC_REMINDER_RUN' ORDER BY CREATED_AT DESC, ID FETCH FIRST 10 ROWS ONLY`,
         );
       },
     },

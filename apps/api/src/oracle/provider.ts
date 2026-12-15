@@ -22,10 +22,20 @@ import { createOracleCompanyInvitationRepository } from "./company-invitations.j
 import { createOracleDraftRepository } from "./drafts.js";
 import { createOracleManagementRepository } from "./management.js";
 import type { OraclePool } from "./pool.js";
+import { oracleLabSyntheticPortal } from "../synthetic-portal-gate.js";
+import { syntheticPortalRoutes } from "../synthetic-portal.js";
+import { oracleSyntheticStore } from "../synthetic-store/oracle.js";
+import { useSyntheticStore } from "../synthetic-store/registry.js";
 
 export type OracleLabRepositories = DatabaseRepositories & {
   registerDelegationLab(app: FastifyInstance): Promise<void>;
+  /**
+   * Retired: the pre-K05 Oracle lab portal (oracle-lab/*, oracle/synthetic-*.ts).
+   * Kept for history and its own tests; buildOracleLabApp no longer calls it.
+   */
   registerSyntheticLab(app: FastifyInstance): Promise<void>;
+  /** The RC synthetic portal routes on the Oracle synthetic store and session repository. */
+  registerSyntheticPortal(app: FastifyInstance): Promise<void>;
   checkConnection(): Promise<void>;
   training(): { review: boolean; completion: boolean; reminders: boolean };
 };
@@ -68,6 +78,16 @@ export function createOracleRepositories(
     async registerDelegationLab(app) {
       await oracleDelegationRoutes(app, pool, auth);
       await companyInvitationRoutes(app, companyInvitations, auth);
+    },
+    async registerSyntheticPortal(app) {
+      if (!oracleLabSyntheticPortal()) return;
+      if (!loadSyntheticOwnerPolicy()) throw Error("Polisi Oracle sintetik tidak sah.");
+      if (oracleCompletionEnabled() || oracleTrainingRemindersEnabled())
+        await assertOracleCompletionMigration(pool);
+      // One provider per process: business modules, route transactions and
+      // authorize()/session()/applicant() all use the Oracle runtime pool now.
+      useSyntheticStore(oracleSyntheticStore(pool), auth);
+      await syntheticPortalRoutes(app);
     },
     async registerSyntheticLab(app) {
       if (

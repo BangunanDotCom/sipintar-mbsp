@@ -1,3 +1,4 @@
+import { syntheticTransaction, syntheticAuth } from "./synthetic-store/registry.js";
 import { syntheticPortalOpen } from "./synthetic-store/registry.js";
 import { eligibleCaseTransferNotice } from "./training-case-transfer-reminders.js";
 import { eligibleStaffAppointment } from "./training-staffing.js";
@@ -341,7 +342,7 @@ async function supervisor(req: Parameters<typeof syntheticReviewOfficer>[0]) {
 export async function trainingReminderRoutes(portal: FastifyInstance) {
   portal.get("/inactive-drafts", async (req) => {
     const officer = await supervisor(req);
-    return db.$transaction(
+    return syntheticTransaction(
       (tx) => listInactiveDrafts(asCore(tx), officer),
       { isolationLevel: "RepeatableRead" },
     );
@@ -355,7 +356,7 @@ export async function trainingReminderRoutes(portal: FastifyInstance) {
       const { version } = z
         .strictObject({ version: z.number().int().positive() })
         .parse(req.body);
-      return db.$transaction((tx) =>
+      return syntheticTransaction((tx) =>
         remindInactiveDraft(asCore(tx), officer, id, version),
       );
     },
@@ -363,22 +364,12 @@ export async function trainingReminderRoutes(portal: FastifyInstance) {
   portal.get("/reminder-monitor", async (req) => {
     if (!trainingRemindersEnabled())
       fail(404, "Pemantauan latihan tidak tersedia.");
-    await authorize(req, "config.technical");
-    const rows = await db.trainingReminderOutbox.groupBy({
-      by: ["status"],
-      _count: { _all: true },
-      orderBy: { status: "asc" },
+    await authorize(req, "config.technical", syntheticAuth());
+    return syntheticTransaction(async (tx) => {
+      const outbox = portalData(tx).outbox;
+      const counts = await outbox.statusCounts();
+      const recent = await outbox.recentRuns();
+      return { recent, counts };
     });
-    const recent=await db.auditLog.findMany({
-      where:{action:"SYNTHETIC_REMINDER_RUN"},
-      select:{createdAt:true,outcome:true},orderBy:{createdAt:"desc"},take:10,
-    });
-    return {
-      recent,
-      counts: rows.map(({ status, _count }) => ({
-        status,
-        count: _count._all,
-      })),
-    };
   });
 }

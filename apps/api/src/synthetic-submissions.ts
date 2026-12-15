@@ -1,3 +1,4 @@
+import { syntheticStore } from "./synthetic-store/registry.js";
 import {
   syntheticCompanyRepresentative,
   syntheticVerifiedDelegation,
@@ -8,7 +9,7 @@ import {
   type ObservedPortalSession,
 } from "./synthetic-portal-session.js";
 import type { ApplicationDraft, Prisma } from "@prisma/client";
-import { syntheticPortalDatabase } from "./synthetic-portal-gate.js";
+import { oracleLabSyntheticPortal, syntheticPortalDatabase } from "./synthetic-portal-gate.js";
 import { z } from "zod";
 import { db } from "./core.js";
 import { fail } from "./auth.js";
@@ -67,10 +68,16 @@ export async function captureSyntheticSubmission(
   policy?: SyntheticPolicy,
   operator?: ObservedPortalSession,
 ) {
-  const expectedDatabase = assertSandbox();
+  const oracle = syntheticStore().provider === "oracle";
+  if (oracle && !oracleLabSyntheticPortal()) fail(404, "Serahan sintetik tidak tersedia.");
+  const expectedDatabase = oracle ? null : assertSandbox();
   if (!policy || !policy.declarationVersion.startsWith("SYNTHETIC-"))
     fail(409, "Polisi akuan sintetik belum tersedia.");
   const input = inputSchema.parse(payload);
+  if (oracle)
+    return syntheticStore().transaction((tx) =>
+      captureSyntheticSubmissionInTx(tx, userId, input, policy, operator),
+    );
   return db.$transaction(async (tx) => {
     const [active] = await tx.$queryRaw<
       { name: string }[]
@@ -140,7 +147,7 @@ export async function captureSyntheticSubmissionInTx(
       savedPolicy.data.policyFingerprint !== policy.owner.fingerprint
     )
       fail(409, "Serahan latihan ini menggunakan polisi terdahulu.");
-    if (authority || syntheticPortalDatabase())
+    if (authority || syntheticPortalDatabase() || tx.provider === "oracle")
       await requireSyntheticSnapshotAuthority(tx, prior);
     if (
       prior.actorId !== userId ||

@@ -17,6 +17,8 @@ import {
 import { safeServerFailure } from "./errors.js";
 import type { OracleLabRepositories } from "./oracle/provider.js";
 import { syntheticPortalRoutes } from "./synthetic-portal.js";
+import { postgresCoreStore } from "./synthetic-store/postgres.js";
+import { useSyntheticStore } from "./synthetic-store/registry.js";
 export const requestLogRedactions = [
   "req.headers.cookie",
   "req.headers.authorization",
@@ -27,6 +29,8 @@ export const requestLogRedactions = [
 ];
 
 export async function buildApp() {
+  // One provider per process: a PostgreSQL app always serves the PG store.
+  useSyntheticStore(postgresCoreStore);
   return buildWithRepositories(postgresRepositories);
 }
 
@@ -39,7 +43,9 @@ export async function buildOracleLabApp(repositories: OracleLabRepositories) {
     repositories.training,
   );
   await repositories.registerDelegationLab(app);
-  await repositories.registerSyntheticLab(app);
+  // RC synthetic portal (K05-K22) on the Oracle store; the pre-K05 lab modules
+  // (registerSyntheticLab, oracle-lab/*) are retired and no longer registered.
+  await repositories.registerSyntheticPortal(app);
   return app;
 }
 

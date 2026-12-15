@@ -1,12 +1,12 @@
+import { syntheticCompletionOpen } from "./synthetic-store/gates.js";
+import { syntheticTransaction } from "./synthetic-store/registry.js";
 import { technicalReferralOverdueBefore } from "../../../packages/shared/src/synthetic-completion.js";
-import { completionSandbox } from "./synthetic-completion-gate.js";
 import { syntheticRecordOverlay, syntheticRetentionDays, syntheticRetentionReview } from "./synthetic-record-overlay.js";
 import { stateFor } from "./synthetic-completion-journal.js";
 import { lockSyntheticReview, type ReviewOfficer } from "./synthetic-portal-review.js";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { fail } from "./auth.js";
-import { db } from "./core.js";
 import { syntheticReviewOfficer } from "./synthetic-portal-review.js";
 import { asCore } from "./synthetic-store/pg-only.js";
 import { portalData, type ReportFilters } from "./synthetic-store/portal.js";
@@ -111,7 +111,7 @@ export async function syntheticAnalyticsRoutes(portal: FastifyInstance) {
       : null;
     // K07: due at 23:59:59.999 Malaysia time on day seven after the referral date.
     const dueBefore = technicalReferralOverdueBefore(Date.now());
-    const rows = await db.$transaction(
+    const rows = await syntheticTransaction(
       (tx) =>
         syntheticApplicationReport(asCore(tx), officer, {
           from,
@@ -156,11 +156,11 @@ export async function syntheticAnalyticsRoutes(portal: FastifyInstance) {
         review: z.enum(["retention"]).optional(),
       })
       .parse(req.query);
-    const retention = completionSandbox() && officer.role === "PPSK"
+    const retention = syntheticCompletionOpen() && officer.role === "PPSK"
       ? syntheticRetentionDays() : null;
     if (review && retention === null) fail(404, "Semakan retensi latihan tidak tersedia.");
     const now = new Date();
-    const result = await db.$transaction(
+    const result = await syntheticTransaction(
       (tx) =>
         syntheticArchiveReport(
           asCore(tx),

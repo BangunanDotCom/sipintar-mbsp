@@ -139,9 +139,10 @@ export function oracleSyntheticStore(pool: OraclePool): SyntheticStore {
     provider: "oracle",
     transaction(operation, options) {
       return pool.transaction(async (connection) => {
+        // RepeatableRead stays READ COMMITTED on Oracle: SERIALIZABLE raises
+        // ORA-08177 on ordinary audit inserts (block-level, not real conflicts).
+        // Writers rely on the same row locks (FOR UPDATE) as on PostgreSQL.
         if (options?.readOnly) await connection.execute("SET TRANSACTION READ ONLY");
-        else if (options?.isolation === "RepeatableRead")
-          await connection.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE");
         return operation(core(connection));
       });
     },

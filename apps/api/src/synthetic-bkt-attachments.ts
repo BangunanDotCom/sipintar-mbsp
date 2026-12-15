@@ -1,10 +1,10 @@
+import { syntheticCompletionOpen } from "./synthetic-store/gates.js";
+import { syntheticTransaction } from "./synthetic-store/registry.js";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import type { CompletionState } from "../../../packages/shared/src/synthetic-completion.js";
 import { fail } from "./auth.js";
-import { db } from "./core.js";
-import { completionSandbox } from "./synthetic-completion-gate.js";
 import { matchesDeclaredFileSignature } from "./document-file-signatures.js";
 import {
   hasCleanPrivatePdfVerdict,
@@ -40,7 +40,7 @@ const paperBindingLimit = 100;
 
 export function bktAttachmentsEnabled(env = process.env) {
   return (
-    completionSandbox(env) &&
+    syntheticCompletionOpen(env) &&
     env.STAYLINK_SYNTHETIC_BKT === "true" &&
     env.STAYLINK_SYNTHETIC_BKT_ATTACHMENTS === "true"
   );
@@ -96,7 +96,7 @@ type Scope = {
   recheck: () => Promise<void>;
 };
 type Access = (
-  tx: Tx,
+  tx: CoreTx,
   req: FastifyRequest,
   id: string,
   write: boolean,
@@ -106,7 +106,7 @@ export function registerBktAttachments(api: FastifyInstance, access: Access) {
   api.get("/completion/:id/bkt-attachments", async (req, reply) => {
     reply.header("Cache-Control", "private, no-store, max-age=0");
     const { id } = params.parse(req.params);
-    return db.$transaction(async (tx) => {
+    return syntheticTransaction(async (tx) => {
       const { state, actor, recheck } = await access(tx, req, id, false);
       const bkt = reviewData(asCore(tx)).bkt;
       const bindings = await bkt.bindings(id, paperBindingLimit);
@@ -140,7 +140,7 @@ export function registerBktAttachments(api: FastifyInstance, access: Access) {
       reply.header("Cache-Control", "private, no-store, max-age=0");
       const { id } = params.parse(req.params);
       const body = input.parse(req.body);
-      const result = await db.$transaction(async (tx) => {
+      const result = await syntheticTransaction(async (tx) => {
         const { state, actor, recheck } = await access(tx, req, id, true);
         const core = asCore(tx);
         const bkt = reviewData(core).bkt;
@@ -196,7 +196,7 @@ export function registerBktAttachments(api: FastifyInstance, access: Access) {
     const { id, attachment } = params
       .extend({ attachment: z.uuid() })
       .parse(req.params);
-    const bytes = await db.$transaction(async (tx) => {
+    const bytes = await syntheticTransaction(async (tx) => {
       const { actor, recheck } = await access(tx, req, id, false);
       const core = asCore(tx);
       await lockAttachments(core, id);

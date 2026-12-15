@@ -1,3 +1,4 @@
+import { syntheticAuth, syntheticStore, syntheticTransaction } from "./synthetic-store/registry.js";
 import {
   syntheticVerifiedDelegation,
 } from "./synthetic-store/delegation.js";
@@ -27,7 +28,7 @@ import { z } from "zod";
 import { applicant } from "./application-drafts.js";
 import { fail } from "./auth.js";
 import { db, hash } from "./core.js";
-import { syntheticPortalDatabase } from "./synthetic-portal-gate.js";
+import { oracleLabSyntheticPortal, syntheticPortalDatabase } from "./synthetic-portal-gate.js";
 import type { ObservedPortalSession } from "./synthetic-portal-session.js";
 import { asCore } from "./synthetic-store/pg-only.js";
 import { portalData } from "./synthetic-store/portal.js";
@@ -285,8 +286,11 @@ export async function saveSyntheticEvidence(
 }
 
 export async function syntheticPortalRoutes(app: FastifyInstance) {
-  const database = syntheticPortalDatabase();
-  if (!database) return;
+  // PostgreSQL: the named synthetic *_test database only. Oracle: the
+  // in-process lab app with its runtime pool (buildOracleLabApp).
+  const oracle = syntheticStore().provider === "oracle";
+  const database = oracle ? null : syntheticPortalDatabase();
+  if (oracle ? !oracleLabSyntheticPortal() : !database) return;
   const owner = loadSyntheticOwnerPolicy();
   if (!owner) {
     app.log.warn(
@@ -307,11 +311,13 @@ export async function syntheticPortalRoutes(app: FastifyInstance) {
     documents,
     owner: { version: ownerVersion, fingerprint: owner.fingerprint },
   };
-  const [active] = await db.$queryRaw<
-    { name: string }[]
-  >`SELECT current_database()::text AS name`;
-  if (active?.name !== database)
-    throw Error("Pangkalan data portal sintetik tidak sepadan.");
+  if (!oracle) {
+    const [active] = await db.$queryRaw<
+      { name: string }[]
+    >`SELECT current_database()::text AS name`;
+    if (active?.name !== database)
+      throw Error("Pangkalan data portal sintetik tidak sepadan.");
+  }
 
   await app.register(
     async (portal) => {
@@ -321,25 +327,25 @@ export async function syntheticPortalRoutes(app: FastifyInstance) {
       });
 
       portal.get("/drafts/:id", async (req) => {
-        const { userId } = await applicant(req);
+        const { userId } = await applicant(req, syntheticAuth());
         const { id } = params.parse(req.params);
-        return db.$transaction(
+        return syntheticTransaction(
           (tx) => syntheticDraftStatus(asCore(tx), userId, id, owner, policy),
           { isolationLevel: "RepeatableRead" },
         );
       });
 
       portal.post("/drafts/:id/evidence", { bodyLimit: 1024 }, async (req) => {
-        const operator = await applicant(req);
+        const operator = await applicant(req, syntheticAuth());
         const { id } = params.parse(req.params);
         const input = evidenceBody.parse(req.body);
-        return db.$transaction((tx) =>
+        return syntheticTransaction((tx) =>
           saveSyntheticEvidence(asCore(tx), operator, id, input, owner),
         );
       });
 
       portal.post("/drafts/:id/submit", { bodyLimit: 2048 }, async (req) => {
-        const operator = await applicant(req);
+        const operator = await applicant(req, syntheticAuth());
         const { id } = params.parse(req.params);
         const { policyFingerprint, ...input } = submitBody.parse(req.body);
         if (
@@ -350,7 +356,10 @@ export async function syntheticPortalRoutes(app: FastifyInstance) {
             409,
             "Polisi latihan telah berubah. Muat semula dan sahkan akuan sekali lagi.",
           );
-        const correction = await correctionRequested(db, input.previousId);
+        const correction = await syntheticStore().transaction(
+          (tx) => correctionRequested(tx, input.previousId),
+          { readOnly: true },
+        );
         return captureSyntheticSubmission(
           operator.userId,
           { ...input, draftId: id },

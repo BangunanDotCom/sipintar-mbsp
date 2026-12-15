@@ -1,8 +1,9 @@
+import { syntheticCompletionOpen } from "./synthetic-store/gates.js";
+import { syntheticAuth } from "./synthetic-store/registry.js";
 import type { Prisma } from "@prisma/client";
 import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { authorize, fail } from "./auth.js";
-import { completionSandbox } from "./synthetic-completion-gate.js";
 import type { ObservedPortalSession } from "./synthetic-portal-session.js";
 import { asCore } from "./synthetic-store/pg-only.js";
 import { reviewData } from "./synthetic-store/review.js";
@@ -22,7 +23,7 @@ const district = z.enum(["SPU", "SPT", "SPS"]);
 export type FinanceRole = "KEWANGAN" | "PEGAWAI_KEWANGAN_KANAN" | "PENGARAH_BANGUNAN";
 
 export function syntheticFinanceAssignment(env = process.env, role: FinanceRole = "KEWANGAN") {
-  if (!completionSandbox(env) || env.STAYLINK_SYNTHETIC_COMPLETION !== "true")
+  if (!syntheticCompletionOpen(env) || env.STAYLINK_SYNTHETIC_COMPLETION !== "true")
     return null;
   try {
     const raw = JSON.parse(env.STAYLINK_SYNTHETIC_COMPLETION_ASSIGNMENTS ?? "");
@@ -40,7 +41,7 @@ export function syntheticFinanceAssignment(env = process.env, role: FinanceRole 
 export async function syntheticFinanceOfficer(req: FastifyRequest, role: FinanceRole = "KEWANGAN") {
   const assignment = syntheticFinanceAssignment(process.env, role);
   if (!assignment) fail(404, "Tugasan kewangan latihan tidak tersedia.");
-  const operator = await authorize(req, "profile");
+  const operator = await authorize(req, "profile", syntheticAuth());
   if (
     operator.activeRole !== role ||
     operator.user.kind !== "OFFICER" ||

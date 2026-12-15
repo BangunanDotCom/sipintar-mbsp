@@ -1,7 +1,7 @@
+import { syntheticTransaction, syntheticAuth } from "./synthetic-store/registry.js";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { authorize, fail } from "./auth.js";
-import { db } from "./core.js";
 import { withStaffAuthority, type StaffOperator } from "./staff-mutation-authority.js";
 import { loadSyntheticReview } from "./synthetic-portal-review.js";
 import { lockTrainingCaseDraft, trainingCaseTransfersEnabled } from "./synthetic-review-routing.js";
@@ -59,7 +59,7 @@ export { trainingCaseTransfersEnabled } from "./synthetic-review-routing.js";
 async function trainingOfficer(req: FastifyRequest) {
   if (!trainingCaseTransfersEnabled())
     fail(404, "Serah tugas latihan tidak tersedia.");
-  const operator = await authorize(req, "areas.read");
+  const operator = await authorize(req, "areas.read", syntheticAuth());
   if (
     !operator.user.email.toLowerCase().endsWith("@example.test") ||
     !["PPSK", "PIC_KAWASAN"].includes(operator.activeRole ?? "")
@@ -357,7 +357,7 @@ export async function syntheticCaseTransferRoutes(portal: FastifyInstance) {
   portal.get("/case-transfers", async (req) => {
     const operator = await trainingOfficer(req);
     const { area } = z.strictObject({ area: district }).parse(req.query);
-    return db.$transaction((tx) => listCaseTransfers(asCore(tx), operator, area));
+    return syntheticTransaction((tx) => listCaseTransfers(asCore(tx), operator, area));
   });
   portal.get("/case-transfers/officers", async (req) => {
     const operator = await trainingOfficer(req);
@@ -372,7 +372,7 @@ export async function syntheticCaseTransferRoutes(portal: FastifyInstance) {
       .parse(req.query);
     if (query.role === "PPSK" && !registeredTransfersEnabled())
       fail(404, "Serah tugas latihan tidak tersedia.");
-    return db.$transaction((tx) => listTransferRecipients(asCore(tx), operator, query));
+    return syntheticTransaction((tx) => listTransferRecipients(asCore(tx), operator, query));
   });
   portal.post("/case-transfers", { bodyLimit: 4096 }, async (req) => {
     const operator = await trainingOfficer(req);
@@ -381,7 +381,7 @@ export async function syntheticCaseTransferRoutes(portal: FastifyInstance) {
     const input = propose.parse(req.body);
     if (operator.userId === input.targetOfficerId)
       fail(403, "Penerima bebas diperlukan.");
-    return db.$transaction((tx) => proposeCaseTransfer(asCore(tx), operator, input));
+    return syntheticTransaction((tx) => proposeCaseTransfer(asCore(tx), operator, input));
   });
   portal.post(
     "/case-transfers/:id/decision",
@@ -390,11 +390,11 @@ export async function syntheticCaseTransferRoutes(portal: FastifyInstance) {
       const operator = await trainingOfficer(req);
       const { id } = byId.parse(req.params);
       const input = decide.parse(req.body);
-      const reference = await db.$transaction((tx) =>
+      const reference = await syntheticTransaction((tx) =>
         reviewData(asCore(tx)).transfers.find(id),
       );
       const decision = transferDecisionScope(operator, reference, input.action);
-      return db.$transaction((tx) =>
+      return syntheticTransaction((tx) =>
         decideCaseTransfer(asCore(tx), operator, id, input, decision),
       );
     },

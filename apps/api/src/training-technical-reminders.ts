@@ -1,8 +1,8 @@
+import { syntheticCompletionOpen } from "./synthetic-store/gates.js";
 import type { Prisma, TrainingReminderOutbox } from "@prisma/client";
 import { z } from "zod";
 import type { CompletionState } from "../../../packages/shared/src/synthetic-completion.js";
 import { isCurrent } from "../../../packages/shared/src/index.js";
-import { completionSandbox } from "./synthetic-completion-gate.js";
 import { stateFor } from "./synthetic-completion-journal.js";
 import { loadTrainingOutboxCase } from "./training-outbox-scope.js";
 import { requireRecord } from "./oracle/query.js";
@@ -96,7 +96,7 @@ export async function eligibleTechnicalRecipient(
   row: TrainingReminderOutbox,
 ) {
   if (!row.draftId || row.draftVersion === null) return null;
-  if (!completionSandbox()) return null;
+  if (!syntheticCompletionOpen()) return null;
   const parsed = contextShape.safeParse(row.context);
   if (!parsed.success) return null;
   const { submissionId, referralVersion, district, role } = parsed.data;

@@ -1,9 +1,9 @@
+import { syntheticCompletionOpen } from "./synthetic-store/gates.js";
 import type { Prisma, TrainingReminderOutbox } from "@prisma/client";
 import { z } from "zod";
 import type { CompletionState } from "../../../packages/shared/src/synthetic-completion.js";
 import { fail } from "./auth.js";
 import { stateFor } from "./synthetic-completion-journal.js";
-import { completionSandbox } from "./synthetic-completion-gate.js";
 import { legacyFirstPayment } from "./synthetic-portal-billing.js";
 import { loadTrainingOutboxCase } from "./training-outbox-scope.js";
 import { requireRecord } from "./oracle/query.js";
@@ -147,7 +147,7 @@ export async function eligibleCaseRecipient(
         ? user.email
         : null;
     }
-    if (!completionSandbox()) return null;
+    if (!syntheticCompletionOpen()) return null;
     const state = await stateFor(tx, submissionId, submission.scopes, row.id);
     switch (row.kind) {
       case "CASE_CLOSED":

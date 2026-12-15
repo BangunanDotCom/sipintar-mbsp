@@ -1,3 +1,4 @@
+import { syntheticTransaction, syntheticAuth } from "./synthetic-store/registry.js";
 import { enqueueCaseReminder } from "./training-case-reminders.js";
 import { trainingRemindersEnabled } from "./training-reminders.js";
 import { configuredPrecheckProvider, precheckResult, runSyntheticPrecheck } from "./synthetic-precheck.js";
@@ -6,7 +7,6 @@ import type { Prisma } from "@prisma/client";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { authorize, fail } from "./auth.js";
-import { db } from "./core.js";
 import { requireSyntheticSnapshotAuthority } from "./synthetic-submissions.js";
 import {
   isPersonalDemoDatabase,
@@ -81,7 +81,7 @@ const registerAction = reviewActions.register;
 type Tx = SyntheticCoreTx | Prisma.TransactionClient;
 
 export async function syntheticReviewOfficer(req: FastifyRequest) {
-  const operator = await authorize(req, "areas.read");
+  const operator = await authorize(req, "areas.read", syntheticAuth());
   const assignedRole = role.safeParse(operator.activeRole);
   const personal =
     process.env.STAYLINK_DEMO_HOST === "true" &&
@@ -381,7 +381,7 @@ export async function syntheticReviewRoutes(portal: FastifyInstance) {
   portal.get("/reviews", async (req) => {
     const officer = await syntheticReviewOfficer(req);
     const input = reviewQuery.parse(req.query);
-    return db.$transaction(
+    return syntheticTransaction(
       async (prismaTx) => {
         const tx = asCore(prismaTx);
         await lockSyntheticOfficer(tx, officer);
@@ -476,7 +476,7 @@ export async function syntheticReviewRoutes(portal: FastifyInstance) {
   portal.get("/reviews/:id/comparison", async (req) => {
     const officer = await syntheticReviewOfficer(req);
     const { id } = params.parse(req.params);
-    return db.$transaction(
+    return syntheticTransaction(
       async (prismaTx) => {
         const tx = asCore(prismaTx);
         const visible = await lockSyntheticReview(tx, id, officer, {
@@ -550,7 +550,7 @@ export async function syntheticReviewRoutes(portal: FastifyInstance) {
     reply.header("Cache-Control", "private, no-store");
     const officer = await syntheticReviewOfficer(req);
     const { id } = params.parse(req.params);
-    return db.$transaction(async (prismaTx) => {
+    return syntheticTransaction(async (prismaTx) => {
       const tx = asCore(prismaTx);
       await lockSyntheticReview(tx, id, officer, { forWrite: false });
       const rows = await reviewData(tx).review.history(id, precheckAction, 20);
@@ -564,7 +564,7 @@ export async function syntheticReviewRoutes(portal: FastifyInstance) {
     if (officer.role !== "PIC_KAWASAN") fail(403, "Semakan awal memerlukan PIC.");
     const { id } = params.parse(req.params);
     const input = precheckInput.parse(req.body);
-    return db.$transaction(async (prismaTx) => {
+    return syntheticTransaction(async (prismaTx) => {
       const tx = asCore(prismaTx);
       const { state, snapshot } = await lockSyntheticReview(tx, id, officer);
       if (state.status !== "SUBMITTED" || state.version !== input.version)
@@ -592,7 +592,7 @@ export async function syntheticReviewRoutes(portal: FastifyInstance) {
     const officer = await syntheticReviewOfficer(req);
     const { id } = params.parse(req.params);
     const input = edit.parse(req.body);
-    return db.$transaction(async (prismaTx) => {
+    return syntheticTransaction(async (prismaTx) => {
       const tx = asCore(prismaTx);
       const { state, snapshot, completerId, actorId, moved } =
         await lockSyntheticReview(tx, id, officer);
