@@ -1,4 +1,4 @@
-import { technicalReferralSlaMs } from "../../../packages/shared/src/synthetic-completion.js";
+import { technicalReferralOverdueBefore } from "../../../packages/shared/src/synthetic-completion.js";
 import { completionSandbox } from "./synthetic-completion-gate.js";
 import { syntheticRecordOverlay, syntheticRetentionDays, syntheticRetentionReview } from "./synthetic-record-overlay.js";
 import { stateFor } from "./synthetic-completion-journal.js";
@@ -73,7 +73,8 @@ export async function syntheticAnalyticsRoutes(portal: FastifyInstance) {
     const until = input.to
       ? new Date(Date.parse(input.to + "T00:00:00+08:00") + 86_400_000)
       : null;
-    const dueBefore = Date.now() - technicalReferralSlaMs;
+    // K07: due at 23:59:59.999 Malaysia time on day seven after the referral date.
+    const dueBefore = technicalReferralOverdueBefore(Date.now());
     const rows = await db.$transaction(
       async (tx) => {
         await lockSyntheticOfficer(tx, officer);
@@ -120,7 +121,7 @@ export async function syntheticAnalyticsRoutes(portal: FastifyInstance) {
           SELECT r.target, r.version, d.role
           FROM latest_referrals r
           CROSS JOIN (VALUES ('PERANCANG_BANDAR'), ('KEJURUTERAAN')) AS d(role)
-          WHERE r.timestamp <= ${dueBefore}::bigint
+          WHERE r.timestamp < ${dueBefore}::bigint
             AND (r.command->>'action' = 'REFER' OR (r.command->'departments') ? d.role)
         ),
         latest_comments AS (
@@ -133,10 +134,20 @@ export async function syntheticAnalyticsRoutes(portal: FastifyInstance) {
           WHERE c.command->>'action' IN ('COMMENT','RETURN_COMMENT')
           ORDER BY c.target, department, c.version DESC
         ),
+        -- F-16: a referral whose latest paper action is SUBMIT_PAPER is no longer overdue.
+        latest_papers AS (
+          SELECT DISTINCT ON (p.target) p.target, p.command->>'action' AS action
+          FROM workflow p
+          JOIN latest_referrals r ON r.target = p.target AND p.version > r.version
+          WHERE p.command->>'action' IN ('SUBMIT_PAPER','RETURN_PAPER')
+          ORDER BY p.target, p.version DESC
+        ),
         overdue_referrals AS (
           SELECT DISTINCT d.target FROM due_departments d
           LEFT JOIN latest_comments c ON c.target = d.target AND c.department = d.role
+          LEFT JOIN latest_papers p ON p.target = d.target
           WHERE c.action IS DISTINCT FROM 'COMMENT'
+            AND p.action IS DISTINCT FROM 'SUBMIT_PAPER'
         ),
         journal AS (
           SELECT eligible.id,

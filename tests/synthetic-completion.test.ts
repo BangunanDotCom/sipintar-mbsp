@@ -5,6 +5,7 @@ import {
   completionState,
   noTechnicalComment,
   sixMonthLimit,
+  technicalReferralDeadline,
   type CompletionCommand,
   type CompletionRole,
 } from "../packages/shared/src/synthetic-completion";
@@ -15,6 +16,8 @@ const unitId = "9a9bf093-e801-4135-a615-cc6ee6f89f02";
 const floorId = "a78c8455-e65f-4c0b-afff-21f25d270bf1";
 const scopes = [{ unitId, floorId }];
 const day = 86_400_000;
+// K07: due at 23:59:59.999 Malaysia time on day seven after the referral date.
+const due = technicalReferralDeadline(now);
 function engine() {
   let state = completionState();
   return {
@@ -44,11 +47,11 @@ it("records absence after seven calendar days without overwriting the paper when
   ).toThrow("Bayaran");
   flow.apply({ action: "REFER" }, "PIC_KAWASAN");
   const paper = { action: "SUBMIT_PAPER", summary: "KP selepas SLA" } as const;
-  expect(() => flow.apply(paper, "PIC_KAWASAN", now + 7 * day - 1)).toThrow(
+  expect(() => flow.apply(paper, "PIC_KAWASAN", due)).toThrow(
     "belum sedia",
   );
   expect(
-    flow.apply(paper, "PIC_KAWASAN", now + 7 * day).papers[0].comments[0].text,
+    flow.apply(paper, "PIC_KAWASAN", due + 1).papers[0].comments[0].text,
   ).toBe(noTechnicalComment);
   const late = flow.apply(
     { action: "COMMENT", general: "Ulasan diterima kemudian", details: [] },
@@ -67,9 +70,9 @@ it("caps total conditional approval at six Malaysian calendar months across reco
   flow.apply(
     { action: "SUBMIT_PAPER", summary: "KP lengkap" },
     "PIC_KAWASAN",
-    now + 7 * day,
+    due + 1,
   );
-  const first = now + 7 * day;
+  const first = due + 1;
   const end = sixMonthLimit(first);
   const next = {
     action: "DECIDE",
@@ -128,7 +131,7 @@ it("keeps completion unavailable in production and rejects missing distinct role
 it("records the JK follow-up date and flags a late response without changing the decision", () => {
   const flow = engine();
   flow.apply({ action: "REFER" }, "PIC_KAWASAN");
-  const meeting = now + 7 * day;
+  const meeting = due + 1;
   flow.apply(
     { action: "SUBMIT_PAPER", summary: "KP latihan" },
     "PIC_KAWASAN",
@@ -194,6 +197,6 @@ it("supports bounded long history and rejects writes after 5,000 events", () => 
   const state = { ...completionState(), version:4999 };
   const last = applyCompletion(state, {action:"REFER"}, context).state;
   expect(last.version).toBe(5000);
-  expect(() => applyCompletion(last, {action:"SUBMIT_PAPER",summary:"KP"}, {...context,now:now+7*day})).toThrow(/had/);
+  expect(() => applyCompletion(last, {action:"SUBMIT_PAPER",summary:"KP"}, {...context,now:due+1})).toThrow(/had/);
   expect(last.papers).toHaveLength(0);
 });

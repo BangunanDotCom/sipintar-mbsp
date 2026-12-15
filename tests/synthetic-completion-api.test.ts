@@ -8,6 +8,7 @@ import { createHash, createHmac, randomUUID } from "node:crypto";
 import { buildApp } from "../apps/api/src/app";
 import { totp } from "../apps/api/src/auth";
 import { db } from "../apps/api/src/core";
+import { technicalReferralDeadline } from "../packages/shared/src/synthetic-completion";
 import { inspectDemoHost } from "../apps/api/src/demo-host-config.mjs";
 
 const kitFile = process.env.STAYLINK_COMPLETION_KIT_FILE;
@@ -353,8 +354,9 @@ it.runIf(Boolean(kitFile))(
       })).statusCode).toBe(200);
       phaseOffset++;
       try {
-        const deadline = openedAt + 7 * 86_400_000;
-        for (const [timestamp, expected] of [[deadline-1,0],[deadline,1],[deadline+1,1]]) {
+        // K07: due at 23:59:59.999 Malaysia time on day seven after the referral date.
+        const deadline = technicalReferralDeadline(openedAt);
+        for (const [timestamp, expected] of [[deadline-1,0],[deadline,0],[deadline+1,1]]) {
           const clock = vi.spyOn(Date,"now").mockReturnValue(timestamp);
           try {
             const detail = await app.inject({url:completion,headers:pic});
@@ -498,6 +500,8 @@ it.runIf(Boolean(kitFile))(
       });
       const exerciseSkb = process.env.STAYLINK_SKB_MAIL_FIXTURE === "true";
       const skbDate = new Date(Date.now() + 24 * 3_600_000).toISOString().slice(0,10);
+      // K03: the committee sets the Tangguh period.
+      const tangguhUntil = new Date(Date.now() + 14 * 86_400_000).toISOString().slice(0,10);
       const outcomes = scopes.map(
         (
           { unitId, floorId }: { unitId: string; floorId: string },
@@ -507,6 +511,7 @@ it.runIf(Boolean(kitFile))(
           floorId,
           outcome: i ? "TANGGUH" : exerciseSkb ? "SKB" : "SK",
           ...(!i && exerciseSkb ? { conditionUntil: skbDate } : {}),
+          ...(i ? { followUpBy: tangguhUntil } : {}),
           reason: "Keputusan mesyuarat latihan",
         }),
       );
@@ -518,6 +523,30 @@ it.runIf(Boolean(kitFile))(
         (await command(council, 6, "DECIDE", { decisions: outcomes }))
           .statusCode,
       ).toBe(200);
+      // K04 (F-01): the signatory returns the unsigned decision, JK corrects it and a
+      // substantive correction needs a recorded committee re-endorsement before signing.
+      expect((await command(council, 7, "RETURN_DECISION", { reason: "Bukan peranan" })).statusCode).toBe(403);
+      expect((await command(signer, 7, "RETURN_DECISION", { reason: "Semak tempoh Tangguh unit kedua." })).statusCode).toBe(200);
+      expect((await command(signer, 8, "SIGN")).statusCode).toBe(409);
+      const correctedUntil = new Date(Date.now() + 21 * 86_400_000).toISOString().slice(0,10);
+      const amendedOutcomes = outcomes.map((item: { followUpBy?: string }) =>
+        item.followUpBy ? { ...item, followUpBy: correctedUntil } : item);
+      expect((await command(signer, 8, "AMEND_DECISION", { reason: "Bukan peranan", decisions: amendedOutcomes })).statusCode).toBe(403);
+      const amendedDetail = await command(council, 8, "AMEND_DECISION", {
+        reason: "Tempoh Tangguh dibetulkan mengikut minit.", decisions: amendedOutcomes,
+      });
+      expect(amendedDetail.statusCode, amendedDetail.body).toBe(200);
+      expect(amendedDetail.json()).toMatchObject({
+        decisionReturn: null,
+        endorsement: { required: true, minute: null },
+        decisionAmendments: [{ substantive: true, returnReason: "Semak tempoh Tangguh unit kedua." }],
+      });
+      expect((await command(signer, 9, "SIGN")).statusCode).toBe(409);
+      expect((await command(council, 9, "ENDORSE_DECISION", { minute: "Minit JK latihan 2/2026 perkara 4." })).statusCode).toBe(200);
+      phaseOffset += 3;
+      expect(await db.notification.count({
+        where: { message: { contains: "dikembalikan oleh Pegawai Penandatangan" } },
+      })).toBeGreaterThan(0);
       expect((await command(signer, 7, "SIGN")).statusCode).toBe(200);
       if (exerciseSkb) {
         const outbox = await db.trainingReminderOutbox.findFirstOrThrow({

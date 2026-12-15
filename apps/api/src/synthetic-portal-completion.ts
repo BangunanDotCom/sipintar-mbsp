@@ -22,6 +22,7 @@ import { z } from "zod";
 import { reviewAssignmentJoin, reviewAssignmentScope } from "./synthetic-review-routing.js";
 import {
   applyCompletion,
+  expiredDecisionScopes,
   completionHistoryLimit,
   canActOnCompletion,
   completionCommand,
@@ -324,6 +325,11 @@ function registerCompletion(api: FastifyInstance, config: Config) {
       recordsEnabled: recordsEnabled && (role === "PPSK" || (reopenEnabled && role === "PIC_KAWASAN")),
       referral: state.referral,
       overdue: overdueTechnicalDepartments(state, now).length > 0,
+      decisionScope: state.decisionScope,
+      decisionReturn: state.decisionReturn,
+      endorsement: state.endorsement,
+      decisionAmendments: state.decisionAmendments,
+      expiredScopes: expiredDecisionScopes(state, now),
     };
   }
 
@@ -578,7 +584,8 @@ function registerCompletion(api: FastifyInstance, config: Config) {
   api.post("/completion/:id", { bodyLimit: 390_000 }, async (req) => {
     const { id } = idParam.parse(req.params);
     const input = edit.parse(req.body);
-    const managing = !["COMMENT", "DECIDE", "SIGN", "RETURN_PAPER", "RECEIVE_BKT", "ACK_REFERRAL"].includes(
+    const managing = !["COMMENT", "DECIDE", "SIGN", "RETURN_PAPER", "RECEIVE_BKT", "ACK_REFERRAL",
+      "RETURN_DECISION", "AMEND_DECISION", "ENDORSE_DECISION"].includes(
       input.command.action,
     );
     const manager = managing ? await syntheticReviewOfficer(req) : null;
@@ -656,6 +663,33 @@ function registerCompletion(api: FastifyInstance, config: Config) {
           },
         });
       }
+      // K03/K04 hand-offs: tell the next responsible officer, never the applicant,
+      // until a corrected decision is signed.
+      const handoff: Partial<Record<string, { to: string | undefined; message: string }>> = {
+        RETURN_DECISION: {
+          to: assignments.URUS_SETIA_JK,
+          message: "Keputusan latihan dikembalikan oleh Pegawai Penandatangan untuk pembetulan.",
+        },
+        AMEND_DECISION: {
+          to: assignments.PEGAWAI_PENANDATANGAN,
+          message: next.endorsement?.required && !next.endorsement.minute
+            ? "Keputusan latihan dipinda secara substantif dan menunggu pengesahan semula Jawatankuasa."
+            : "Keputusan latihan telah dipinda dan sedia untuk tandatangan.",
+        },
+        ENDORSE_DECISION: {
+          to: assignments.PEGAWAI_PENANDATANGAN,
+          message: "Pindaan keputusan latihan telah disahkan semula oleh Jawatankuasa.",
+        },
+        REFER_EXPIRED: {
+          to: process.env.STAYLINK_SYNTHETIC_SUPERVISOR_ID,
+          message: "SKB atau Tangguh latihan tamat tempoh dirujuk untuk tindakan penyelia.",
+        },
+      };
+      const notice = handoff[input.command.action];
+      if (notice?.to)
+        await tx.notification.create({
+          data: { userId: notice.to, type: "SYNTHETIC_REVIEW", title: "Makluman LATIHAN STAYLink", message: notice.message },
+        });
       if (input.command.action === "SUBMIT_PAPER" && state.bkt)
         await bindBktPaperAttachments(tx,id,next.version);
       await lockSyntheticPortalSession(tx, operator, actor.role, district);

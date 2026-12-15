@@ -46,6 +46,17 @@ export const completionCommand = z.discriminatedUnion("action", [
     decisions: z.array(determination).min(1).max(300),
   }),
   z.strictObject({ action: z.literal("SIGN") }),
+  // K04: the signatory returns an unsigned decision; JK corrects it and a
+  // substantive correction needs a recorded committee re-endorsement.
+  z.strictObject({ action: z.literal("RETURN_DECISION"), reason: notes }),
+  z.strictObject({
+    action: z.literal("AMEND_DECISION"),
+    reason: notes,
+    decisions: z.array(determination).min(1).max(300),
+  }),
+  z.strictObject({ action: z.literal("ENDORSE_DECISION"), minute: notes }),
+  // K03: an expired SKB condition or Tangguh period is referred to an officer.
+  z.strictObject({ action: z.literal("REFER_EXPIRED"), note: notes }),
   z.strictObject({ action: z.literal("RESPOND"), note: notes }),
   z.strictObject({ action: z.literal("CHECK_RESPONSE") }),
   z.strictObject({ action: z.literal("ALLOW_RECONSIDERATION") }),
@@ -65,6 +76,10 @@ const commandRoles: Record<CompletionCommand["action"], CompletionRole[]> = {
   RETURN_PAPER: ["URUS_SETIA_JK"],
   DECIDE: ["URUS_SETIA_JK"],
   SIGN: ["PEGAWAI_PENANDATANGAN"],
+  RETURN_DECISION: ["PEGAWAI_PENANDATANGAN"],
+  AMEND_DECISION: ["URUS_SETIA_JK"],
+  ENDORSE_DECISION: ["URUS_SETIA_JK"],
+  REFER_EXPIRED: ["PIC_KAWASAN"],
   RESPOND: ["PEMOHON", "WAKIL_SYARIKAT"],
   CHECK_RESPONSE: ["PIC_KAWASAN"],
   ALLOW_RECONSIDERATION: ["PPSK"],
