@@ -15,6 +15,7 @@ import {
   type CompletionRole,
   type CompletionState,
 } from "../packages/shared/src/synthetic-completion";
+import { completionEventRole, completionProvider } from "../packages/shared/src/synthetic-completion-contract";
 import { overdueTechnicalDepartments, technicalConsolidation } from "../packages/shared/src/synthetic-technical-consolidation";
 
 const day = 86_400_000;
@@ -240,3 +241,85 @@ describe("journal compatibility", () => {
     expect(state.referral?.deadline).toBe(due);
   });
 });
+
+describe("K03 full lifecycle to closure with K06 roles", () => {
+  it("SKB expiry: referral, fresh authorised decision, stage-2 billing by Finance, closure by Records", () => {
+    const flow = engine();
+    const meeting = due + 1;
+    flow.apply({ action: "SUBMIT_PAPER", summary: "KP" }, "PIC_KAWASAN", meeting);
+    flow.apply({ action: "DECIDE", decisions: [decision(unitA, "SK"), decision(unitB, "SKB", { conditionUntil: "2026-10-31" })] }, "URUS_SETIA_JK", meeting);
+    flow.apply({ action: "SIGN" }, "PEGAWAI_PENANDATANGAN", meeting);
+    const expired = Date.UTC(2026, 10, 2, 1);
+    expect(expiredDecisionScopes(flow.get(), expired)).toEqual([{ unitId: unitB, floorId }]);
+    expect(() => flow.apply({ action: "ISSUE_SECOND" }, "PPSK", expired)).toThrow();
+    flow.apply({ action: "REFER_EXPIRED", note: "SKB tamat tempoh" }, "PIC_KAWASAN", expired, "pic-1");
+    flow.apply({ action: "ALLOW_RECONSIDERATION" }, "PPSK", expired, "ppsk-1");
+    flow.apply({ action: "SUBMIT_PAPER", summary: "Syarat dipenuhi" }, "PIC_KAWASAN", expired);
+    // The fresh decision covers only the referred scope and cannot extend SKB beyond six months.
+    expect(() => flow.apply({ action: "DECIDE", decisions: [decision(unitB, "SKB", { conditionUntil: "2027-06-30" })] }, "URUS_SETIA_JK", expired)).toThrow();
+    flow.apply({ action: "DECIDE", decisions: [decision(unitB, "SK")] }, "URUS_SETIA_JK", expired);
+    expect(() => flow.apply({ action: "CLOSE" }, "REKOD", expired)).toThrow();
+    flow.apply({ action: "SIGN" }, "PEGAWAI_PENANDATANGAN", expired);
+    expect(flow.get().letters).toHaveLength(2);
+    expect(expiredDecisionScopes(flow.get(), expired)).toEqual([]);
+    // K06: PPSK issues, Finance collects, Records closes.
+    expect(() => flow.apply({ action: "SETTLE_SECOND" }, "KEWANGAN", expired)).toThrow();
+    flow.apply({ action: "ISSUE_SECOND" }, "PPSK", expired);
+    expect(() => flow.apply({ action: "SETTLE_SECOND" }, "PPSK", expired)).toThrow("Peranan");
+    expect(() => flow.apply({ action: "CLOSE" }, "REKOD", expired)).toThrow();
+    flow.apply({ action: "SETTLE_SECOND" }, "KEWANGAN", expired);
+    expect(() => flow.apply({ action: "CLOSE" }, "PPSK", expired)).toThrow("Peranan");
+    expect(flow.apply({ action: "CLOSE" }, "REKOD", expired).closed).toBe(true);
+    expect(() => flow.apply({ action: "REFER_EXPIRED", note: "Selepas tutup" }, "PIC_KAWASAN", expired)).toThrow();
+  });
+
+  it("Tangguh: the applicant responds within the committee period and the committee decides SK", () => {
+    const flow = engine();
+    const meeting = due + 1;
+    flow.apply({ action: "SUBMIT_PAPER", summary: "KP" }, "PIC_KAWASAN", meeting);
+    flow.apply({ action: "DECIDE", decisions: [decision(unitA, "TANGGUH", { followUpBy: "2026-10-15" }), decision(unitB, "TOLAK")] }, "URUS_SETIA_JK", meeting);
+    flow.apply({ action: "SIGN" }, "PEGAWAI_PENANDATANGAN", meeting);
+    const within = Date.UTC(2026, 9, 1, 2);
+    expect(expiredDecisionScopes(flow.get(), within)).toEqual([]);
+    flow.apply({ action: "RESPOND", note: "Maklumat Tangguh dikemukakan" }, "PEMOHON", within);
+    expect(flow.get().response?.origin).toBe("APPLICANT");
+    flow.apply({ action: "CHECK_RESPONSE" }, "PIC_KAWASAN", within, "pic-1");
+    flow.apply({ action: "ALLOW_RECONSIDERATION" }, "PPSK", within, "ppsk-1");
+    flow.apply({ action: "SUBMIT_PAPER", summary: "KP susulan Tangguh" }, "PIC_KAWASAN", within);
+    flow.apply({ action: "DECIDE", decisions: [decision(unitA, "SK")] }, "URUS_SETIA_JK", within);
+    flow.apply({ action: "SIGN" }, "PEGAWAI_PENANDATANGAN", within);
+    flow.apply({ action: "ISSUE_SECOND" }, "PPSK", within);
+    flow.apply({ action: "SETTLE_SECOND" }, "KEWANGAN", within);
+    expect(flow.apply({ action: "CLOSE" }, "REKOD", within).closed).toBe(true);
+  });
+});
+
+describe("pre-K06 journal compatibility", () => {
+  it("replays stage-2 settlement and closure recorded under PPSK, and the provider callback", () => {
+    expect(completionEventRole("6a3d7c55-6f0d-4f37-8a51-5ad1b2d7e001", "PPSK", "CLOSE")).toBe("PPSK");
+    expect(completionEventRole("6a3d7c55-6f0d-4f37-8a51-5ad1b2d7e001", "PPSK", "SETTLE_SECOND")).toBe("PPSK");
+    expect(completionEventRole(completionProvider, null, "SETTLE_SECOND")).toBe("PPSK");
+    expect(completionEventRole("6a3d7c55-6f0d-4f37-8a51-5ad1b2d7e001", "PPSK", "ISSUE_SECOND")).toBe("PPSK");
+    expect(completionEventRole("6a3d7c55-6f0d-4f37-8a51-5ad1b2d7e001", "KEWANGAN", "CLOSE")).toBeNull();
+    let state: CompletionState = completionState();
+    const step = (command: CompletionCommand, role: CompletionRole, actorId: string = role) =>
+      (state = replayCompletionCommand(state, command, { scopes, role, actorId, now: due + 1, feeSen: 1000, firstPaid: true, invoiceId: crypto.randomUUID() }).state);
+    step({ action: "REFER" }, "PIC_KAWASAN");
+    step({ action: "SUBMIT_PAPER", summary: "KP lama" }, "PIC_KAWASAN");
+    step({ action: "DECIDE", decisions: [decision(unitA, "SK"), decision(unitB, "SK")] }, "URUS_SETIA_JK");
+    step({ action: "SIGN" }, "PEGAWAI_PENANDATANGAN");
+    step({ action: "ISSUE_SECOND" }, "PPSK");
+    step({ action: "SETTLE_SECOND" }, "PPSK");
+    expect(step({ action: "CLOSE" }, "PPSK").closed).toBe(true);
+    // The same PPSK close is refused as a live command.
+    let live: CompletionState = completionState();
+    const run = (command: CompletionCommand, role: CompletionRole, time = due + 1) =>
+      (live = applyCompletion(live, command, { scopes, role, actorId: role, now: time, feeSen: 1000, firstPaid: true, invoiceId: crypto.randomUUID() }).state);
+    run({ action: "REFER" }, "PIC_KAWASAN", now);
+    run({ action: "SUBMIT_PAPER", summary: "KP" }, "PIC_KAWASAN");
+    run({ action: "DECIDE", decisions: [decision(unitA, "TOLAK"), decision(unitB, "TOLAK")] }, "URUS_SETIA_JK");
+    run({ action: "SIGN" }, "PEGAWAI_PENANDATANGAN");
+    expect(() => run({ action: "CLOSE" }, "PPSK")).toThrow("Peranan");
+  });
+});
+
