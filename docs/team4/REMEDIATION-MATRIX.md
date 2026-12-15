@@ -55,22 +55,67 @@ Status legend:
 
 ## Verification executed by Team 4
 
-All of the following were run locally against PostgreSQL 16. The final commit of this branch was checked with:
+All of the following ran locally against PostgreSQL 16, on synthetic data only, at commit `77d916b`. Commits after `2b76b6e` change documentation only, so the browser runs at `2b76b6e` apply to the same application and test code.
 
 | Check | Result |
 | --- | --- |
+| `npm run db:generate` | pass |
 | `npm run typecheck` | pass |
 | `npm run lint` | pass |
 | `npm run build` | pass |
-| `npx vitest run --exclude tests/api.test.ts` | 389 passed, 3 skipped |
+| `npx vitest run --exclude tests/api.test.ts` | 392 passed, 3 skipped (57 files) |
 | `tests/api.test.ts` (PG API, fresh DB) | 106 passed, 1 skipped |
-| Completion journey (`tests/synthetic-completion-api.test.ts`, 13-account kit) | 1 passed |
-| Playwright browser, demo and personal suites | **not run** (Docker and Mailpit unavailable in this environment) |
+| Completion journey (`tests/synthetic-completion-api.test.ts`, 13-account kit, `PREFLIGHT_OK`) | 1 passed. Includes the Finance/Records authz matrix, closure eligibility, final-gate rollback and downstream transfer acceptance |
+| Playwright `browser` (HTTP) | 27 passed; 6 skipped by design (HTTPS/flag specs, run below) |
+| Playwright case-transfers + staffing (flags on) | 2 passed |
+| Playwright `kit` | 1 passed |
+| Playwright `completion` (HTTPS) | 2 passed — **TLS stand-in** |
+| Playwright `demo` (HTTPS 5443) | 5 passed — **TLS stand-in, SMTP stand-in** |
+| Playwright `personal` (HTTPS 5444) | 1 passed — **TLS stand-in** |
+
+The stand-ins are described in `local-rehearsal/README.md`. **SMTP stand-in results are not Mailpit delivery evidence, and TLS stand-in results do not validate the Nginx configuration.** Both remain proven only by the CI jobs.
 
 No CI ran on this branch. The workflow push triggers list only named branches.
+
+### Commits added under the continuation directive
+
+| Commit | Content |
+| --- | --- |
+| `b8e026a` | Closure eligibility (pending blocks), Finance/Records authorization tests, final-gate rollback; 13-account kit preflight fix |
+| `5d63722` | K03 SKB/Tangguh lifecycle to closure; pre-K06 journal replay |
+| `1700470`, `2b76b6e` | Downstream cross-district transfer acceptance (fixture isolated in `2b76b6e`) |
+| `9701a35` | Priority 2 policy designs (`POLICY-DESIGNS.md`, not activated) |
+| `07ca495` | Oracle handover (`ORACLE-HANDOVER.md`), local browser rehearsal kit |
+| `77d916b` | F-13 handover status, F-18 review, K01–K09 demo review |
+
+### Priority 1 item coverage
+
+| # | Item | Evidence |
+| --- | --- | --- |
+| 1 | F-13 handover documentation | `HANDOVER-STATUS.md`; banners on four `docs/ict-handover` pages |
+| 2 | F-18 review | `HANDOVER-STATUS.md` §3 (reviewed; refactor deferred until after integration) |
+| 3 | Pending adjustment blocks closure | Completion journey: REQUESTED and REVIEWED → CLOSE 409 |
+| 4 | Resolved adjustment does not block closure | PPSK REJECT, then the journey closes. An approved partial refund is recorded in the balance and the case still closes |
+| 5 | Finance/Records authz: cross-district, expired, revoked session, separation of duties | Completion journey authz block (`b8e026a`) |
+| 6 | Final database-time checks and atomic rollback | `team4_finance_revoke` and `team4_records_revoke` triggers → 403, no rows written |
+| 7 | Historical journals replay | `team4-completion-remediation.test.ts` "pre-K06 journal compatibility" |
+| 8 | Downstream transfer acceptance | Completion journey (`2b76b6e`) and `api.test.ts` |
+| 9 | Full SKB and Tangguh lifecycle to closure | `team4-completion-remediation.test.ts` "K03 full lifecycle" |
+| 10 | 13-account demo package vs K01–K09 | `HANDOVER-STATUS.md` §4; `DEMO-PACKAGE.md` updated |
+
+### Unresolved blockers
+
+- **Owner decisions:**
+  - P2-1 to P2-5 (`POLICY-DESIGNS.md`);
+  - which FA-02 mechanism to keep;
+  - migration reconcile vs fresh fixture database (Phase C §3);
+  - branch protection (K02, F-15).
+- **No CI on this branch**, so real Mailpit delivery and the real Nginx config are not re-proven here.
+- **Oracle parity tests did not run.** There is no Oracle database in this environment, and the Oracle line lacks K03–K08 (Phase C §6).
+- The manual 14-step demo walkthrough has not been performed on an isolated host.
 
 ## Risks and assumptions
 
 - **K06 enforcement.** Segregation is enforced where the Completion sandbox is configured (six appointments). On hosts without it, stage-1 settlement stays with PPSK, as before.
 - **Reissue in the journal.** A reissued invoice is recorded only in the audit log. The financial journal keeps one INVOICE row per stage because of the existing unique constraint. A per-invoice journal row would need a migration, which requires owner approval.
-- **Transfer district.** A case transferred out of the configured Completion district leaves that district's Completion queue. Only one Completion district exists per sandbox.
+- **Transfer district.** A case transferred out of the configured Completion district leaves that district's Completion queue. Only one Completion district exists per sandbox, so a single-district demo host cannot show the later stages of a transferred case (`HANDOVER-STATUS.md` §4).
