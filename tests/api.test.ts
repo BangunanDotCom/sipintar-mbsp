@@ -4137,6 +4137,29 @@ describe("Issue 31 integrated synthetic portal", () => {
       } finally {
         await db.$executeRaw`DROP FUNCTION training_fixture_abort()`;
       }
+      // FA-02 / K15: authority revoked after the reminder write (final gate)
+      // rolls the whole request back.
+      const ppskAssignment = await db.userRoleAssignment.findFirstOrThrow({where:{userId:ppsk.id,roleId:"PPSK"}});
+      expect(ppskAssignment.id).toMatch(/^[0-9a-f-]{36}$/);
+      await db.$executeRawUnsafe(`CREATE FUNCTION training_fixture_revoke() RETURNS trigger LANGUAGE plpgsql AS $fn$
+        BEGIN
+          UPDATE user_role_assignments SET "endsAt" = now() - interval '1 second' WHERE id = '${ppskAssignment.id}';
+          RETURN NEW;
+        END $fn$`);
+      try {
+        await db.$executeRaw`CREATE TRIGGER training_fixture_revoke AFTER INSERT ON training_reminder_outbox
+          FOR EACH ROW EXECUTE FUNCTION training_fixture_revoke()`;
+        try {
+          expect((await remind()).statusCode).toBe(403);
+          expect(await db.trainingReminderOutbox.count({where:{draftId:draft.id}})).toBe(0);
+          expect(await db.notification.count({where:{userId:owner.id,type:"TRAINING_DRAFT_REMINDER"}})).toBe(0);
+          expect((await db.userRoleAssignment.findUniqueOrThrow({where:{id:ppskAssignment.id}})).endsAt).toBeNull();
+        } finally {
+          await db.$executeRaw`DROP TRIGGER training_fixture_revoke ON training_reminder_outbox`;
+        }
+      } finally {
+        await db.$executeRaw`DROP FUNCTION training_fixture_revoke()`;
+      }
       const [second,duplicate] = await Promise.all([remind(),remind()]);
       expect([second.json().queued,duplicate.json().queued].sort()).toEqual([false,true]);
       expect(await db.notification.count({where:{userId:owner.id,type:"TRAINING_DRAFT_REMINDER"}})).toBe(1);
