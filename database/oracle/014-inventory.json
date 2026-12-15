@@ -1,0 +1,390 @@
+[
+  {
+    "type": "TABLE",
+    "name": "STL_BKT_ATTACHMENTS"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_PK_BKT_ATTACHMENT"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_BA_SUBMISSION"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_BA_SLOT"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_BA_VERSION"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_BA_FILE_NAME"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_BA_MIME"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_BA_CONTENT"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_BA_BYTE_SIZE"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_BA_SHA256"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_BA_UPLOADED_BY"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_BA_CREATED"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_BA_SCAN_STATUS"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_CK_BA_SLOT"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_CK_BA_VERSION"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_CK_BA_MIME"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_CK_BA_BYTE_SIZE"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_CK_BA_SHA256"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_CK_BA_SCAN_STATUS"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_CK_BA_SCAN_LEASE"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_CK_BA_SCAN_CLEAN"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_UK_BA_SLOT_VERSION"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_UK_BA_SUBMISSION_ID"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_FK_BA_SUBMISSION"
+  },
+  {
+    "type": "INDEX",
+    "name": "STL_PK_BKT_ATTACHMENT"
+  },
+  {
+    "type": "INDEX",
+    "name": "STL_UK_BA_SLOT_VERSION"
+  },
+  {
+    "type": "INDEX",
+    "name": "STL_UK_BA_SUBMISSION_ID"
+  },
+  {
+    "type": "LOB",
+    "name": "STL_LOB_BA_CONTENT"
+  },
+  {
+    "type": "INDEX",
+    "name": "STL_UX_BA_CURRENT_SLOT"
+  },
+  {
+    "type": "INDEX",
+    "name": "STL_IX_BA_SCAN_QUEUE"
+  },
+  {
+    "type": "TRIGGER",
+    "name": "STL_TR_BA_GUARD"
+  },
+  {
+    "type": "TABLE",
+    "name": "STL_BKT_PAPER_ATTACHMENTS"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_BP_SUBMISSION"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_BP_PAPER_VERSION"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_BP_ATTACHMENT"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_PK_BKT_PAPER_ATTACHMENT"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_CK_BP_PAPER_VERSION"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_FK_BP_ATTACHMENT"
+  },
+  {
+    "type": "INDEX",
+    "name": "STL_PK_BKT_PAPER_ATTACHMENT"
+  },
+  {
+    "type": "TRIGGER",
+    "name": "STL_TR_BP_IMMUTABLE"
+  },
+  {
+    "type": "TABLE",
+    "name": "STL_SYNTHETIC_INVOICE_VERSIONS"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_PK_INVOICE_VERSION"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_IV_SUBMISSION"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_IV_STAGE"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_IV_VERSION"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_IV_AMOUNT"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_IV_CURRENCY"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_IV_ISSUED"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_IV_SOURCE"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_IV_CREATED"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_CK_IV_STAGE"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_CK_IV_VERSION"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_CK_IV_AMOUNT"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_CK_IV_CURRENCY"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_CK_IV_SOURCE"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_CK_IV_VOID_REASON"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_CK_IV_DISTRICT"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_CK_IV_CHAIN"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_CK_IV_VOID"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_UK_IV_REPLACES"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_UK_IV_VERSION"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_FK_IV_SUBMISSION"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_FK_IV_REPLACES"
+  },
+  {
+    "type": "INDEX",
+    "name": "STL_PK_INVOICE_VERSION"
+  },
+  {
+    "type": "INDEX",
+    "name": "STL_UK_IV_REPLACES"
+  },
+  {
+    "type": "INDEX",
+    "name": "STL_UK_IV_VERSION"
+  },
+  {
+    "type": "INDEX",
+    "name": "STL_UX_IV_ACTIVE"
+  },
+  {
+    "type": "TRIGGER",
+    "name": "STL_TR_IV_GUARD"
+  },
+  {
+    "type": "TRIGGER",
+    "name": "STL_TR_SF_RECEIPT_GUARD"
+  },
+  {
+    "type": "TABLE",
+    "name": "STL_SYNTH_RECOLLECTIONS"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_PK_RECOLLECTION"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_RC_RECOLLECTION"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_RC_SUBMISSION"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_RC_STAGE"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_RC_RECEIPT"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_RC_RECEIPT_EVENT"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_RC_EVENT"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_RC_AMOUNT"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_RC_ACTOR"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_RC_ACTIVE_ROLE"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_NN_RC_CREATED"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_CK_RC_STAGE"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_CK_RC_RECEIPT_EVENT"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_CK_RC_EVENT"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_CK_RC_AMOUNT"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_CK_RC_REASON"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_CK_RC_DISTRICT"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_CK_RC_ISSUE_FIELDS"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_CK_RC_CANCEL_REASON"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_UK_RC_EVENT"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_FK_RC_SUBMISSION"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_FK_RC_ACTOR"
+  },
+  {
+    "type": "CONSTRAINT",
+    "name": "STL_FK_RC_RECEIPT"
+  },
+  {
+    "type": "INDEX",
+    "name": "STL_PK_RECOLLECTION"
+  },
+  {
+    "type": "INDEX",
+    "name": "STL_UK_RC_EVENT"
+  },
+  {
+    "type": "INDEX",
+    "name": "STL_IX_RC_CASE"
+  },
+  {
+    "type": "TRIGGER",
+    "name": "STL_TR_RC_GUARD"
+  }
+]

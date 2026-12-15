@@ -73,6 +73,7 @@ it("inventories all Prisma tables and all user-defined DDL names as STL", async 
       "011",
       "012",
       "013",
+      "014",
     ].map(
       async (number) =>
         JSON.parse(
@@ -87,6 +88,7 @@ it("inventories all Prisma tables and all user-defined DDL names as STL", async 
     synthetic_financial_entries: "STL_SYNTH_FINANCIAL_ENTRIES",
     synthetic_financial_adjustments: "STL_SYNTH_FIN_ADJUSTMENTS",
     synthetic_reopen_links: "STL_SYNTH_REOPEN_LINKS",
+    synthetic_recollection_entries: "STL_SYNTH_RECOLLECTIONS",
   };
   const tables = [...prisma.matchAll(/@@map\("([^"]+)"\)/g)].map(
     ([, name]) => oracleTableNames[name] ?? "STL_" + name.toUpperCase(),
