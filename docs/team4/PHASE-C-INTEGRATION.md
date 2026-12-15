@@ -12,6 +12,8 @@ Prepared on 2026-12-15 against the following remote heads. Team 4 re-checked the
 
 The PG line has 35 commits since the fork and the Oracle line has 46. None of them is patch-equivalent (`git cherry`). The Oracle line re-implemented PG features instead of cherry-picking them.
 
+The step-by-step handover checklist is in [`ORACLE-HANDOVER.md`](ORACLE-HANDOVER.md).
+
 ## 1. Conflict inventory (verified)
 
 `git merge-tree --write-tree --name-only 101e68b 63d5498` reports **51 conflicted files**. That matches the Team 4 assessment.
@@ -143,8 +145,8 @@ The legend below applies to the Oracle column.
 | Stage-2 billing, closure | ✔ | ✔ (lab) | **K06** role move (settlement to Finance, closure to Records) |
 | **K06** Finance and Records roles | ✔ Team 4 | ✘ | Role seed and finance-officer lock on Oracle |
 | Financial adjustments (four-eyes) | ✔ (Finance reviews, PPSK approves) | ✔ (PIC reviews) | Align with K06 |
-| **F-10** reversal blocks referral and closure | ✔ Team 4 | ✘ | Port `syntheticPaymentStanding` |
-| Case transfers and notices | ✔ (+ downstream follows the accepted district) | ✘ | Oracle `014+` DDL and routes |
+| **F-10** a pending (requested or reviewed) adjustment blocks closure | ✔ Team 4 (`b8e026a`) | ✘ | Port `syntheticPaymentStanding` |
+| Case transfers and notices | ✔ (+ downstream follows the accepted district; acceptance test `1700470`/`2b76b6e`) | ✘ | Oracle `014+` DDL and routes |
 | BKT attachments and scan worker | ✔ | ✘ | Oracle DDL and storage |
 | Records and reopen (**F-17** repeat request) | ✔ | Partial (links only) | Approve/reject workflow |
 | Reminders and outbox | ✔ | ✔ (+ least privilege) | Reconcile per section 3 |
