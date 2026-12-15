@@ -228,13 +228,19 @@ function registerCompletion(api: FastifyInstance, config: Config) {
     const timestamp = Date.now();
     const firstPaid =
       ["REFER", "RECEIVE_BKT"].includes(command.action) && (await firstPaymentSettled(tx, id));
-    // F-10: an unresolved (requested or reviewed) adjustment blocks closure.
-    // A resolved one (approved reversal or rejection) does not: whether an
-    // approved reversal should hold the case is an owner policy decision
-    // (docs/team4/POLICY-DESIGNS.md, P2-5), and blocking it here would leave
-    // no path to closure because a settled payment cannot be re-collected.
-    if (command.action === "CLOSE" && (await syntheticPaymentStanding(tx, id)).pending)
-      fail(409, "Pelarasan kewangan belum selesai. Pegawai Kewangan dan PPSK perlu menyelesaikannya sebelum penutupan.");
+    // F-10 / K14 closure eligibility: pending adjustments or waivers block
+    // closure; a fully reversed stage needs recollection or an approved
+    // waiver; a partial reversal leaves a valid net settlement. The standing
+    // is kept in the closure metadata.
+    let financialStanding: Awaited<ReturnType<typeof syntheticPaymentStanding>>["closureRecord"] | undefined;
+    if (command.action === "CLOSE") {
+      const standing = await syntheticPaymentStanding(tx, id);
+      if (standing.pending)
+        fail(409, "Pelarasan kewangan belum selesai. Pegawai Kewangan dan PPSK perlu menyelesaikannya sebelum penutupan.");
+      if (standing.unresolvedFullReversal.length)
+        fail(409, `Bayaran peringkat ${standing.unresolvedFullReversal.join(" dan ")} telah dibalikkan sepenuhnya. Kutipan semula atau pengecualian kewangan yang diluluskan diperlukan sebelum penutupan.`);
+      financialStanding = standing.closureRecord;
+    }
     const invoiceId =
       command.action === "ISSUE_SECOND" ? randomUUID() : undefined;
     let result: ReturnType<typeof applyCompletion>;
@@ -268,6 +274,7 @@ function registerCompletion(api: FastifyInstance, config: Config) {
         timestamp, firstPaid, feeSen,
         ...(invoiceId && { invoiceId }),
         ...(command.action === "SIGN" && { letterTemplate: unicodeLetterTemplate }),
+        ...(financialStanding && { financialStanding }),
         command,
       };
       await assertCompletionAppendBudget(tx,id,metadata);

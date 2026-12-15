@@ -1404,6 +1404,74 @@ it.runIf(Boolean(kitFile))(
         expect(summary.json().register).toMatchObject({exceptionalRequests:1,exceptionalApproved:1,exceptionalRejected:0});
         expect(summary.json().register.reopenRejected).toBeGreaterThanOrEqual(3);
       }
+      {
+        // K14: a fully reversed stage blocks closure until an approved waiver
+        // (PPSK proposes, a different KEWANGAN officer approves) or a
+        // recollection; the closure event keeps the net and reversed amounts.
+        // Fixture: a clone of the journey case just before CLOSE, with its own
+        // journal rows and an approved full refund of stage 2.
+        const accountId = (l: string) => kit.accounts.find((a) => a.label === l)!.id;
+        const original = await db.syntheticSubmission.findUniqueOrThrow({where:{id}});
+        const cloneId = randomUUID();
+        await db.syntheticSubmission.create({data:{
+          ...original, id:cloneId, key:cloneId, previousId:null, draftVersion:original.draftVersion+2000,
+          snapshot:original.snapshot as Prisma.InputJsonValue,
+        }});
+        const events = await db.auditLog.findMany({
+          where:{target:id,action:{in:["SYNTHETIC_PORTAL_COMPLETION","SYNTHETIC_PORTAL_COMPLETE","SYNTHETIC_PORTAL_REGISTERED"]}},
+          select:{action:true,actorId:true,activeRole:true,metadata:true,createdAt:true},
+        });
+        const isClose = (metadata: unknown) => (metadata as {command?:{action?:string}})?.command?.action === "CLOSE";
+        const closeVersion = (events.find(({metadata})=>isClose(metadata))!.metadata as {version:number}).version;
+        await db.auditLog.createMany({data:events.filter(({metadata})=>!isClose(metadata)).map((event)=>({
+          ...event,target:cloneId,metadata:event.metadata===null ? undefined : event.metadata as Prisma.InputJsonValue}))});
+        const entries = await db.syntheticFinancialEntry.findMany({where:{submissionId:id},orderBy:{createdAt:"asc"}});
+        const invoiceIds = new Map<string,string>();
+        for (const entry of entries) {
+          if (!invoiceIds.has(entry.invoiceId)) invoiceIds.set(entry.invoiceId, randomUUID());
+          await db.syntheticFinancialEntry.create({data:{...entry,id:randomUUID(),submissionId:cloneId,invoiceId:invoiceIds.get(entry.invoiceId)!}});
+        }
+        const receipt = await db.syntheticFinancialEntry.findFirstOrThrow({where:{submissionId:cloneId,stage:2,event:"RECEIPT"}});
+        const requestId = randomUUID();
+        for (const [step, actor, event] of [[1,"pemohon","REQUESTED"],[2,"kewangan","REVIEWED"],[3,"ppsk","REVERSAL"]] as const)
+          await db.syntheticFinancialAdjustment.create({data:{receiptId:receipt.id,submissionId:cloneId,requestId,step,
+            actorId:accountId(actor),kind:"REFUND",event,amountSen:receipt.amountSen,reason:"Bayaran balik penuh latihan"}});
+        const close = () => app.inject({method:"POST",url:root+"/completion/"+cloneId,headers:recordsOfficer,
+          payload:{version:closeVersion-1,command:{action:"CLOSE"}}});
+        const blocked = await close();
+        expect(blocked.statusCode).toBe(409);
+        expect(blocked.body).toContain("dibalikkan sepenuhnya");
+        const waivers = root + "/reviews/" + cloneId + "/financial-waivers";
+        const waive = (headers: typeof owner, payload: object) => app.inject({method:"POST",url:waivers,headers,payload});
+        const reasonText = "Pengecualian baki latihan selepas bayaran balik penuh.";
+        // PPSK proposes only; Finance decides only; stage 1 is not fully reversed.
+        expect((await waive(finance,{action:"PROPOSE",stage:2,reason:reasonText})).statusCode).toBe(403);
+        expect((await waive(ppsk,{action:"PROPOSE",stage:1,reason:reasonText})).statusCode).toBe(409);
+        const proposed = await waive(ppsk,{action:"PROPOSE",stage:2,reason:reasonText});
+        expect(proposed.statusCode,proposed.body).toBe(200);
+        const first = proposed.json().waivers[0];
+        expect(first).toMatchObject({stage:2,amountSen:receipt.amountSen,status:"PROPOSED"});
+        expect((await close()).statusCode).toBe(409); // a pending waiver also blocks closure
+        expect((await waive(ppsk,{action:"APPROVE",waiverId:first.waiverId,reason:reasonText})).statusCode).toBe(403);
+        expect((await waive(ppsk,{action:"PROPOSE",stage:2,reason:reasonText})).statusCode).toBe(409);
+        expect((await waive(finance,{action:"REJECT",waiverId:first.waiverId,reason:"Perlu kutipan semula dahulu."})).statusCode).toBe(200);
+        expect((await close()).statusCode).toBe(409); // rejected waiver: still fully reversed
+        const again = await waive(ppsk,{action:"PROPOSE",stage:2,reason:reasonText});
+        const second = again.json().waivers.find(({status}:{status:string})=>status==="PROPOSED");
+        const approved = await waive(finance,{action:"APPROVE",waiverId:second.waiverId,reason:"Diluluskan oleh Pegawai Kewangan."});
+        expect(approved.statusCode,approved.body).toBe(200);
+        expect(approved.json().balances.find(({stage}:{stage:number})=>stage===2))
+          .toMatchObject({reversedSen:receipt.amountSen,netSettledSen:0,waivedSen:receipt.amountSen,fullyReversed:false});
+        // A decided waiver cannot be decided again.
+        expect((await waive(finance,{action:"APPROVE",waiverId:second.waiverId,reason:"Ulangan keputusan."})).statusCode).toBe(409);
+        const closed = await close();
+        expect(closed.statusCode,closed.body).toBe(200);
+        const closure = await db.auditLog.findFirstOrThrow({where:{target:cloneId,action:"SYNTHETIC_PORTAL_COMPLETION",
+          metadata:{path:["command","action"],equals:"CLOSE"}}});
+        expect((closure.metadata as {financialStanding:unknown}).financialStanding).toEqual(expect.arrayContaining([
+          {stage:2,receiptSen:receipt.amountSen,reversedSen:receipt.amountSen,netSettledSen:0,waivedSen:receipt.amountSen},
+        ]));
+      }
     } finally {
       await app.close();
       flags.forEach((key,index)=>{

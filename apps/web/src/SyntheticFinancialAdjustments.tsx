@@ -20,12 +20,28 @@ const statuses = {
   REVERSAL: "Reversal latihan direkodkan",
 };
 type Status = keyof typeof statuses;
+const waiverStatuses = {
+  PROPOSED: "Pengecualian dicadangkan",
+  APPROVED: "Pengecualian diluluskan",
+  REJECTED: "Pengecualian ditolak",
+};
+type WaiverStatus = keyof typeof waiverStatuses;
 type CaseStatement = {
   balances: {
     stage: number;
     availableSen: number;
     netSettledSen: number;
     reversedSen: number;
+    waivedSen?: number;
+    waiverPending?: boolean;
+    fullyReversed?: boolean;
+  }[];
+  waivers?: {
+    waiverId: string;
+    stage: number;
+    amountSen: number;
+    status: WaiverStatus;
+    history: { event: WaiverStatus; reason: string; createdAt: string }[];
   }[];
   requests: {
     requestId: string;
@@ -50,6 +66,7 @@ export function SyntheticFinancialAdjustments({
   const [kind, setKind] = useState<Kind>("REFUND");
   const [amount, setAmount] = useState("");
   const [reason, setReason] = useState("");
+  const [waiverNote, setWaiverNote] = useState("");
   const [decisionReasons, setDecisionReasons] = useState<
     Record<string, string>
   >({});
@@ -67,11 +84,20 @@ export function SyntheticFinancialAdjustments({
     return <p role="alert">{syntheticErrorMessage(query.error)}</p>;
   if (!query.data?.balances.length) return null;
 
-  async function mutate(payload: object, reset: () => void) {
+  const waiverPath = path.replace(
+    /financial-adjustments$/,
+    "financial-waivers",
+  );
+
+  async function mutate(
+    payload: object,
+    reset: () => void,
+    target: string = path,
+  ) {
     setPending(true);
     setMessage(null);
     try {
-      await api(path, "POST", payload);
+      await api(target, "POST", payload);
       reset();
       await query.refetch();
     } catch (error) {
@@ -109,9 +135,117 @@ export function SyntheticFinancialAdjustments({
             Peringkat {balance.stage} · Baki boleh dipohon{" "}
             {balance.availableSen} sen · Baki bersih {balance.netSettledSen} sen
             · Reversal {balance.reversedSen} sen
+            {balance.waivedSen ? ` · Dikecualikan ${balance.waivedSen} sen` : ""}
+            {balance.fullyReversed && !balance.waiverPending && (
+              <>
+                {" "}
+                · Dibalikkan sepenuhnya: penutupan disekat sehingga kutipan
+                semula atau pengecualian kewangan diluluskan.
+                {role === "PPSK" && (
+                  <>
+                    {" "}
+                    <button
+                      type="button"
+                      disabled={pending || waiverNote.trim().length < 5}
+                      onClick={() =>
+                        void mutate(
+                          {
+                            action: "PROPOSE",
+                            stage: balance.stage,
+                            reason: waiverNote,
+                          },
+                          () => setWaiverNote(""),
+                          waiverPath,
+                        )
+                      }
+                    >
+                      Cadangkan pengecualian peringkat {balance.stage}
+                    </button>
+                  </>
+                )}
+              </>
+            )}
           </li>
         ))}
       </ul>
+      {role === "PPSK" &&
+        query.data.balances.some(
+          (balance) => balance.fullyReversed && !balance.waiverPending,
+        ) && (
+          <label>
+            Justifikasi pengecualian kewangan{" "}
+            <textarea
+              value={waiverNote}
+              minLength={5}
+              maxLength={500}
+              onChange={(event) => setWaiverNote(event.currentTarget.value)}
+            />
+          </label>
+        )}
+      {(query.data.waivers ?? []).map((waiver) => {
+        const note = decisionReasons[waiver.waiverId] ?? "";
+        const decide = role === "KEWANGAN" && waiver.status === "PROPOSED";
+        return (
+          <section
+            key={waiver.waiverId}
+            aria-label={`Pengecualian ${waiver.waiverId}`}
+          >
+            <p>
+              Pengecualian kewangan · Peringkat {waiver.stage} ·{" "}
+              {waiver.amountSen} sen · {waiverStatuses[waiver.status]}
+            </p>
+            <ul>
+              {waiver.history.map((entry) => (
+                <li key={entry.event}>
+                  {waiverStatuses[entry.event]} ·{" "}
+                  {malaysiaTime(entry.createdAt)} · {entry.reason}
+                </li>
+              ))}
+            </ul>
+            {decide && (
+              <>
+                <label>
+                  Alasan keputusan pengecualian{" "}
+                  <textarea
+                    value={note}
+                    minLength={5}
+                    maxLength={500}
+                    onChange={(event) => {
+                      const { value } = event.currentTarget;
+                      setDecisionReasons((previous) => ({
+                        ...previous,
+                        [waiver.waiverId]: value,
+                      }));
+                    }}
+                  />
+                </label>
+                {(["APPROVE", "REJECT"] as const).map((action) => (
+                  <button
+                    key={action}
+                    type="button"
+                    disabled={pending || note.trim().length < 5}
+                    onClick={() =>
+                      void mutate(
+                        { action, waiverId: waiver.waiverId, reason: note },
+                        () =>
+                          setDecisionReasons((previous) => ({
+                            ...previous,
+                            [waiver.waiverId]: "",
+                          })),
+                        waiverPath,
+                      )
+                    }
+                  >
+                    {action === "APPROVE"
+                      ? "Luluskan pengecualian"
+                      : "Tolak pengecualian"}
+                  </button>
+                ))}
+              </>
+            )}
+          </section>
+        );
+      })}
       {(role === "PPSK" || role === "KEWANGAN") && (
         <a href={`/api${path}?format=csv`}>Muat turun penyata CSV pelarasan</a>
       )}

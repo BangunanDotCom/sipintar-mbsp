@@ -120,6 +120,14 @@ export const completionStoredMetadata = z.strictObject({
   feeSen: z.number().int().nonnegative().nullable(),
   invoiceId: z.uuid().optional(),
   letterTemplate: trainingLetterVersion.optional(),
+  // K14: net and reversed amounts recorded on the CLOSE event (absent on older journals).
+  financialStanding: z.array(z.strictObject({
+    stage: z.union([z.literal(1), z.literal(2)]),
+    receiptSen: z.number().int().nonnegative(),
+    reversedSen: z.number().int().nonnegative(),
+    netSettledSen: z.number().int().nonnegative(),
+    waivedSen: z.number().int().nonnegative(),
+  })).max(2).optional(),
   command: completionCommand,
 });
 

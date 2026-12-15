@@ -84,6 +84,47 @@ async function readHistory(tx: Tx, submissionId: string) {
   return grouped;
 }
 
+// K14: a full-stage reversal is cleared only by an approved financial waiver
+// (proposed by PPSK, approved by a different KEWANGAN officer) or by a
+// recollection. Waivers are append-only audit events.
+const waiverAction = "SYNTHETIC_FINANCIAL_WAIVER";
+const waiverEvent = z.strictObject({
+  waiverId: z.uuid(),
+  stage: z.union([z.literal(1), z.literal(2)]),
+  receiptId: z.string().min(1),
+  amountSen: z.number().int().positive(),
+  event: z.enum(["PROPOSED", "APPROVED", "REJECTED"]),
+  reason,
+});
+type Waiver = z.infer<typeof waiverEvent> & { actorId: string | null; createdAt: Date };
+
+async function readWaivers(tx: Tx, submissionId: string) {
+  const rows = await tx.auditLog.findMany({
+    where: { target: submissionId, action: waiverAction, outcome: "SUCCESS" },
+    select: { metadata: true, actorId: true, createdAt: true },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    take: 101,
+  });
+  if (rows.length > 100) fail(409, "Sejarah pengecualian kewangan latihan melebihi had.");
+  const waivers = new Map<string, Waiver[]>();
+  for (const row of rows) {
+    const parsed = waiverEvent.safeParse(row.metadata);
+    if (!parsed.success) fail(409, "Sejarah pengecualian kewangan latihan tidak sah.");
+    const items = waivers.get(parsed.data.waiverId) ?? [];
+    items.push({ ...parsed.data, actorId: row.actorId, createdAt: row.createdAt });
+    waivers.set(parsed.data.waiverId, items);
+  }
+  for (const items of waivers.values()) {
+    const [proposal, decision, extra] = items;
+    if (proposal.event !== "PROPOSED" || extra ||
+        (decision && (decision.event === "PROPOSED" || decision.receiptId !== proposal.receiptId ||
+          decision.amountSen !== proposal.amountSen || decision.stage !== proposal.stage ||
+          !decision.actorId || decision.actorId === proposal.actorId)))
+      fail(409, "Sejarah pengecualian kewangan latihan tidak konsisten.");
+  }
+  return waivers;
+}
+
 async function statement(tx: Tx, submissionId: string) {
   const receipts = await tx.syntheticFinancialEntry.findMany({
     where: { submissionId, event: "RECEIPT" },
@@ -91,6 +132,7 @@ async function statement(tx: Tx, submissionId: string) {
     orderBy: { stage: "asc" },
   });
   const grouped = await readHistory(tx, submissionId);
+  const waivers = await readWaivers(tx, submissionId);
   const balances = receipts.map((receipt) => {
     if (!z.uuid().safeParse(receipt.invoiceId).success)
       fail(409, "Rujukan resit latihan tidak konsisten.");
@@ -104,33 +146,57 @@ async function statement(tx: Tx, submissionId: string) {
     }
     if (reservedSen + reversedSen > receipt.amountSen)
       fail(409, "Baki pelarasan latihan tidak konsisten.");
+    let waivedSen = 0;
+    let waiverPending = false;
+    for (const items of waivers.values()) {
+      if (items[0].receiptId !== receipt.id) continue;
+      const latest = items.at(-1)!;
+      if (latest.event === "APPROVED") waivedSen += latest.amountSen;
+      if (latest.event === "PROPOSED") waiverPending = true;
+    }
+    const netSettledSen = receipt.amountSen - reversedSen;
     return {
       ...receipt,
       reversedSen,
       reservedSen,
-      netSettledSen: receipt.amountSen - reversedSen,
+      netSettledSen,
       availableSen: receipt.amountSen - reversedSen - reservedSen,
+      waivedSen,
+      waiverPending,
+      // A stage whose whole receipt was reversed and is not yet cleared.
+      fullyReversed: reversedSen > 0 && netSettledSen === 0 && waivedSen < reversedSen,
     };
   });
-  return { balances, grouped };
+  return { balances, grouped, waivers };
 }
 
 /**
- * F-10: approved reversals and pending requests per stage, so the workflow can
- * refuse to refer or close a case whose receipt is no longer fully held.
+ * F-10 / K14 closure eligibility. Pending adjustments or waivers block
+ * closure; a full-stage reversal blocks it until waived or recollected; a
+ * partial reversal leaves a valid (positive) net settlement and does not.
  */
 export async function syntheticPaymentStanding(tx: Tx, submissionId: string) {
   const { balances } = await statement(tx, submissionId);
   return {
     reversed: (stage: 1 | 2) =>
       balances.some((row) => row.stage === stage && row.reversedSen > 0),
-    pending: balances.some((row) => row.reservedSen > 0),
+    pending: balances.some((row) => row.reservedSen > 0 || row.waiverPending),
+    unresolvedFullReversal: balances.filter((row) => row.fullyReversed).map((row) => row.stage),
+    closureRecord: balances.map(({ stage, amountSen, reversedSen, netSettledSen, waivedSen }) =>
+      ({ stage, receiptSen: amountSen, reversedSen, netSettledSen, waivedSen })),
   };
 }
 
-function display({ balances, grouped }: Awaited<ReturnType<typeof statement>>) {
+function display({ balances, grouped, waivers }: Awaited<ReturnType<typeof statement>>) {
   return {
     balances: balances.map(({ id: _id, ...balance }) => balance),
+    waivers: Array.from(waivers, ([waiverId, items]) => ({
+      waiverId,
+      stage: items[0].stage,
+      amountSen: items[0].amountSen,
+      status: items.at(-1)!.event,
+      history: items.map(({ event, reason, createdAt }) => ({ event, reason, createdAt })),
+    })),
     requests: Array.from(grouped, ([requestId, history]) => {
       const latest = history.at(-1)!;
       return {
@@ -406,6 +472,60 @@ export async function syntheticFinancialAdjustmentRoutes(
         },
         officer.role,
       );
+      const updated = display(await statement(tx, id));
+      await relock(tx, false);
+      return updated;
+    });
+  });
+
+  // K14 waiver of a fully reversed stage. PPSK proposes; a different KEWANGAN
+  // officer approves or rejects. Statutory waiver authority is not assumed:
+  // this is a synthetic record only, pending official financial approval.
+  const waiverInput = z.discriminatedUnion("action", [
+    z.strictObject({ action: z.literal("PROPOSE"), stage: z.union([z.literal(1), z.literal(2)]), reason }),
+    z.strictObject({ action: z.enum(["APPROVE", "REJECT"]), waiverId: z.uuid(), reason }),
+  ]);
+  portal.post("/reviews/:id/financial-waivers", { bodyLimit: 2048 }, async (req) => {
+    const { id } = caseParams.parse(req.params);
+    const input = waiverInput.parse(req.body);
+    const activeRole = (await session(req)).activeRole;
+    if ((input.action === "PROPOSE" && activeRole !== "PPSK") || (input.action !== "PROPOSE" && activeRole !== "KEWANGAN"))
+      fail(403, "Pengecualian kewangan memerlukan cadangan PPSK dan kelulusan Pegawai Kewangan yang berasingan.");
+    const finance = input.action === "PROPOSE" ? null : await syntheticFinanceOfficer(req);
+    const reviewer = finance ? null : await syntheticReviewOfficer(req);
+    if (reviewer && reviewer.role !== "PPSK")
+      fail(403, "Pengecualian kewangan memerlukan cadangan PPSK dan kelulusan Pegawai Kewangan yang berasingan.");
+    const operator = finance ? finance.operator : reviewer!.operator;
+    const role = finance ? finance.role : reviewer!.role;
+    const relock = (tx: Tx, forWrite: boolean) =>
+      finance ? lockFinanceCase(tx, id, finance, { forWrite }) : lockSyntheticReview(tx, id, reviewer!, { forWrite });
+    return db.$transaction(async (tx) => {
+      requireRegistered((await relock(tx, true)).state.status);
+      const current = await statement(tx, id);
+      let metadata: z.infer<typeof waiverEvent>;
+      if (input.action === "PROPOSE") {
+        const balance = current.balances.find(({ stage }) => stage === input.stage);
+        if (!balance || !balance.fullyReversed || balance.waiverPending || balance.reservedSen > 0)
+          fail(409, "Pengecualian hanya untuk peringkat yang dibalikkan sepenuhnya tanpa permintaan menunggu.");
+        metadata = { waiverId: randomUUID(), stage: input.stage, receiptId: balance.id,
+          amountSen: balance.reversedSen - balance.waivedSen, event: "PROPOSED", reason: input.reason };
+      } else {
+        const items = current.waivers.get(input.waiverId);
+        if (!items) fail(404, "Cadangan pengecualian tidak ditemui.");
+        const proposal = items[0];
+        if (proposal.actorId === operator.userId)
+          fail(403, "Pengesahan sendiri tidak dibenarkan.");
+        const balance = current.balances.find(({ id: receiptId }) => receiptId === proposal.receiptId);
+        if (items.length !== 1 || !balance || !balance.fullyReversed ||
+            balance.reversedSen - balance.waivedSen !== proposal.amountSen)
+          fail(409, "Cadangan pengecualian tidak lagi sah.");
+        metadata = { ...proposal, event: input.action === "APPROVE" ? "APPROVED" : "REJECTED", reason: input.reason };
+        delete (metadata as Partial<Waiver>).actorId;
+        delete (metadata as Partial<Waiver>).createdAt;
+      }
+      await tx.auditLog.create({ data: {
+        actorId: operator.userId, activeRole: role, action: waiverAction, target: id, metadata,
+      } });
       const updated = display(await statement(tx, id));
       await relock(tx, false);
       return updated;
