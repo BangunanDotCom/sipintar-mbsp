@@ -10,9 +10,8 @@ import oracledb, { type BindParameters, type Connection } from "oracledb";
 import { fail } from "../auth.js";
 import type { OraclePool } from "../oracle/pool.js";
 import { clob, oracleInList, oracleTable, queryRows } from "../oracle/query.js";
-import { oracleCore } from "./oracle.js";
-import { requirePg } from "./pg-only.js";
-import type { SyntheticCoreTx, SyntheticStore } from "./types.js";
+import { oracleScope, perTransaction, requirePg } from "./pg-only.js";
+import type { SyntheticCoreTx } from "./types.js";
 
 export type TransferPhase = "PRE_REGISTRATION" | "REGISTERED";
 export type TransferStatus = "PENDING" | "ACCEPTED" | "REJECTED";
@@ -1089,36 +1088,12 @@ export function oracleReview(pool: OraclePool) {
   return (connection: Connection) => oracleReviewOps(tables, connection);
 }
 
-export type ReviewTx = SyntheticCoreTx & { readonly review: ReviewData };
+const oracleReviewData = perTransaction((tx) => {
+  const { connection, pool } = oracleScope(tx, "review");
+  return oracleReview(pool)(connection);
+});
 
-/** Compose a core transaction factory with the review operations (Oracle). */
-export function withOracleReview(pool: OraclePool, core: (connection: Connection) => SyntheticCoreTx) {
-  const review = oracleReview(pool);
-  return (connection: Connection): ReviewTx =>
-    Object.assign(core(connection), { review: review(connection) });
-}
-
-export function oracleReviewStore(pool: OraclePool): SyntheticStore<ReviewTx> {
-  const open = withOracleReview(pool, oracleCore(pool));
-  return {
-    provider: "oracle",
-    transaction(operation, options) {
-      return pool.transaction(async (connection) => {
-        if (options?.readOnly) await connection.execute("SET TRANSACTION READ ONLY");
-        return operation(open(connection));
-      });
-    },
-  };
-}
-
-/**
- * Review data for a transaction: the composed operations when the provider
- * supplied them, the Prisma implementation on PostgreSQL, and a fail-closed
- * 501 on an Oracle transaction that was opened without them.
- */
+/** Review data operations on the open transaction of either provider. */
 export function reviewData(tx: SyntheticCoreTx): ReviewData {
-  const composed = (tx as Partial<ReviewTx>).review;
-  if (composed) return composed;
-  if (tx.provider === "postgres") return postgresReview(requirePg(tx, "review"));
-  fail(501, "Fungsi latihan belum tersedia pada pangkalan data ini: review.");
+  return tx.provider === "oracle" ? oracleReviewData(tx) : postgresReview(requirePg(tx, "review"));
 }

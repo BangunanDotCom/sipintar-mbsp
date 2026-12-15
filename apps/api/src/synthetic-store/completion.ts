@@ -18,15 +18,14 @@ import { completionMetadataBytes } from "../oracle-lab/synthetic-completion-jour
 import { oracleJson } from "../oracle/codecs.js";
 import type { OraclePool } from "../oracle/pool.js";
 import { clob, oracleTable, queryRows, requireRecord } from "../oracle/query.js";
-import { oracleCoreStore } from "./oracle.js";
 import {
   effectiveCaseDistrict,
   reviewAssignmentJoin,
   reviewAssignmentScope,
   trainingCaseTransfersEnabled,
 } from "../synthetic-review-routing.js";
-import { requirePg } from "./pg-only.js";
-import type { SyntheticCoreTx, SyntheticStore } from "./types.js";
+import { oracleScope, perTransaction, requirePg } from "./pg-only.js";
+import type { SyntheticCoreTx } from "./types.js";
 
 export type JournalEvent = {
   actorId: string | null;
@@ -142,18 +141,9 @@ export interface CompletionData {
   };
 }
 
-/** A core transaction that also carries the completion operations (Oracle composition). */
-export type CompletionTx = SyntheticCoreTx & { readonly completion: CompletionData };
-
-function hasCompletion(tx: SyntheticCoreTx): tx is CompletionTx {
-  return "completion" in tx && Boolean((tx as Partial<CompletionTx>).completion);
-}
-
-/** Completion operations for an open transaction; fails closed when Oracle is not composed. */
+/** Completion operations for an open transaction of either provider. */
 export function completionData(tx: SyntheticCoreTx): CompletionData {
-  if (hasCompletion(tx)) return tx.completion;
-  if (tx.provider === "postgres") return postgresCompletion(requirePg(tx, "completion"));
-  fail(500, "Stor penyiapan latihan Oracle belum dipasang.");
+  return tx.provider === "oracle" ? oracleCompletionOps(tx) : postgresCompletion(requirePg(tx, "completion"));
 }
 
 // ---------------------------------------------------------------- PostgreSQL
@@ -622,21 +612,7 @@ export function oracleCompletion(pool: OraclePool) {
   };
 }
 
-/** Compose the completion operations onto an Oracle core transaction. */
-export function withOracleCompletion(pool: OraclePool) {
-  const completion = oracleCompletion(pool);
-  return <Tx extends SyntheticCoreTx>(tx: Tx): Tx & CompletionTx => {
-    if (tx.provider !== "oracle" || !tx.oracle) fail(500, "Sambungan Oracle tiada dalam transaksi.");
-    return Object.assign(tx, { completion: completion(tx.oracle) });
-  };
-}
-
-/** Oracle store with core + completion operations. */
-export function oracleCompletionStore(pool: OraclePool): SyntheticStore<CompletionTx> {
-  const core = oracleCoreStore(pool);
-  const compose = withOracleCompletion(pool);
-  return {
-    provider: "oracle",
-    transaction: (operation, options) => core.transaction((tx) => operation(compose(tx)), options),
-  };
-}
+const oracleCompletionOps = perTransaction((tx) => {
+  const { connection, pool } = oracleScope(tx, "penyiapan");
+  return oracleCompletion(pool)(connection);
+});

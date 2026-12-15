@@ -8,11 +8,8 @@
 // stage, recollection guard) remain the last line of defence on both.
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
-import type { Connection } from "oracledb";
-import { fail } from "../auth.js";
-import type { OraclePool } from "../oracle/pool.js";
 import { oracleTable, queryRows, timestamp } from "../oracle/query.js";
-import { byProvider } from "./pg-only.js";
+import { oracleScope, perTransaction, requirePg } from "./pg-only.js";
 import type { SyntheticCoreTx } from "./types.js";
 
 export type FinancialEntryRow = {
@@ -250,14 +247,6 @@ function postgresFinance(tx: Prisma.TransactionClient): FinanceData {
   };
 }
 
-// The Oracle schema owner of the lab install. Set by the Oracle provider when
-// it installs its store; without it every Oracle finance call fails closed.
-let oracleOwner: OraclePool["owner"] | undefined;
-export function useOracleFinanceStore(pool: Pick<OraclePool, "owner">) {
-  oracleTable(pool as OraclePool, "STL_SYNTH_FINANCIAL_ENTRIES");
-  oracleOwner = pool.owner;
-}
-
 const entryColumns = `ID AS "id", SUBMISSION_ID AS "submissionId", INVOICE_ID AS "invoiceId",
   STAGE AS "stage", EVENT AS "event", AMOUNT_SEN AS "amountSen", CREATED_AT AS "createdAt"`;
 const versionColumns = `INVOICE_ID AS "invoiceId", SUBMISSION_ID AS "submissionId", STAGE AS "stage",
@@ -270,9 +259,8 @@ const recollectionColumns = `ID AS "id", RECOLLECTION_ID AS "recollectionId", SU
   AMOUNT_SEN AS "amountSen", ACTOR_ID AS "actorId", ACTIVE_ROLE AS "activeRole", REASON AS "reason",
   ISSUING_DISTRICT AS "issuingDistrict", EXPIRES_AT AS "expiresAt", CREATED_AT AS "createdAt"`;
 
-function oracleFinance(connection: Connection): FinanceData {
-  if (!oracleOwner) fail(501, "Fungsi latihan belum tersedia pada pangkalan data ini: kewangan.");
-  const pool = { owner: oracleOwner } as OraclePool;
+function oracleFinance(tx: SyntheticCoreTx): FinanceData {
+  const { connection, pool } = oracleScope(tx, "kewangan");
   const t = {
     entries: oracleTable(pool, "STL_SYNTH_FINANCIAL_ENTRIES"),
     versions: oracleTable(pool, "STL_SYNTHETIC_INVOICE_VERSIONS"),
@@ -466,9 +454,11 @@ function oracleFinance(connection: Connection): FinanceData {
   };
 }
 
+const oracleFinanceOps = perTransaction(oracleFinance);
+
 /** Finance data operations on the open transaction of either provider. */
 export function financeData(tx: SyntheticCoreTx): FinanceData {
-  return byProvider(tx, { postgres: postgresFinance, oracle: oracleFinance });
+  return tx.provider === "oracle" ? oracleFinanceOps(tx) : postgresFinance(requirePg(tx, "kewangan"));
 }
 
 /**

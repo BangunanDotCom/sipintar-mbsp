@@ -443,7 +443,7 @@ contract("oracle", Boolean(ownerFile && runtimeFile), async () => {
   const { createOraclePool } = await import("../apps/api/src/oracle/pool");
   const { queryRows } = await import("../apps/api/src/oracle/query");
   const { oracleJson } = await import("../apps/api/src/oracle/codecs");
-  const { oracleCompletionStore } = await import("../apps/api/src/synthetic-store/completion");
+  const { oracleSyntheticStore } = await import("../apps/api/src/synthetic-store/oracle");
   const { labActorId, labSessionHash } = await import("../scripts/oracle/lab");
   const ownerConfig = oracleConfig(parse(await readFile(ownerFile!)), "install");
   const owner = await createOraclePool(ownerConfig);
@@ -457,7 +457,7 @@ contract("oracle", Boolean(ownerFile && runtimeFile), async () => {
   const runtime = await createOraclePool(oracleConfig(parse(await readFile(runtimeFile!)), "runtime"));
   const schema = ownerConfig.owner;
   return {
-    store: oracleCompletionStore(runtime),
+    store: oracleSyntheticStore(runtime),
     fixture: {
       operator: {
         id: labSessionHash,

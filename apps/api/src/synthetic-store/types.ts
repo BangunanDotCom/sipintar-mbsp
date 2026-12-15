@@ -44,6 +44,12 @@ export interface SyntheticCoreTx {
   readonly pg?: Prisma.TransactionClient;
   /** The open Oracle connection (one transaction); undefined on PostgreSQL. */
   readonly oracle?: Connection;
+  /**
+   * The Oracle schema owner the runtime account reads through grants (from the
+   * pool configuration); undefined on PostgreSQL. Every feature group builds its
+   * owner-qualified STL_* table names from this, never from session state.
+   */
+  readonly oracleOwner?: string;
   /** Database clock (PG clock_timestamp(), Oracle SYSTIMESTAMP). Never process time. */
   now(): Promise<Date>;
   /** Lock and verify a staff or applicant portal session for `role` (and district). */

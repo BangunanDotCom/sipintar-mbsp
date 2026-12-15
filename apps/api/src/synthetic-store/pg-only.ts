@@ -1,5 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import { fail } from "../auth.js";
+import type { OraclePool } from "../oracle/pool.js";
 import { postgresCore } from "./postgres.js";
 import type { SyntheticCoreTx } from "./types.js";
 
@@ -13,6 +14,29 @@ export function requirePg(tx: SyntheticCoreTx, feature: string) {
 export function requireOracle(tx: SyntheticCoreTx) {
   if (!tx.oracle) fail(500, "Sambungan Oracle tiada dalam transaksi.");
   return tx.oracle;
+}
+
+/**
+ * The Oracle connection and owner-qualified pool of an Oracle core transaction,
+ * or fail closed. Feature groups derive their table names from this only.
+ */
+export function oracleScope(tx: SyntheticCoreTx, feature: string) {
+  if (tx.provider !== "oracle" || !tx.oracle || !tx.oracleOwner)
+    fail(501, `Fungsi latihan belum tersedia pada pangkalan data ini: ${feature}.`);
+  return { connection: tx.oracle, pool: { owner: tx.oracleOwner } as OraclePool };
+}
+
+/** Memoize per-transaction feature operations (one object per open transaction). */
+export function perTransaction<T>(build: (tx: SyntheticCoreTx) => T) {
+  const cache = new WeakMap<SyntheticCoreTx, T>();
+  return (tx: SyntheticCoreTx): T => {
+    let value = cache.get(tx);
+    if (value === undefined) {
+      value = build(tx);
+      cache.set(tx, value);
+    }
+    return value;
+  };
 }
 
 /**

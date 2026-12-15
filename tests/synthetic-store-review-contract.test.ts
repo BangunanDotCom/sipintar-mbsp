@@ -444,7 +444,7 @@ const runtimeFile = process.env.ORACLE_LAB_RUNTIME_ENV;
 contract("oracle", Boolean(ownerFile && runtimeFile), async () => {
   const { oracleConfig } = await import("../apps/api/src/oracle/config");
   const { createOraclePool } = await import("../apps/api/src/oracle/pool");
-  const { oracleReviewStore } = await import("../apps/api/src/synthetic-store/review");
+  const { oracleSyntheticStore } = await import("../apps/api/src/synthetic-store/oracle");
   const { requireOracle } = await import("../apps/api/src/synthetic-store/pg-only");
   const oracledb = (await import("oracledb")).default;
   const owner = await createOraclePool(oracleConfig(parse(await readFile(ownerFile!)), "install"));
@@ -517,8 +517,8 @@ contract("oracle", Boolean(ownerFile && runtimeFile), async () => {
     };
   }
   return {
-    store: oracleReviewStore(runtime) as SyntheticStore,
-    privileged: oracleReviewStore(owner) as SyntheticStore,
+    store: oracleSyntheticStore(runtime),
+    privileged: oracleSyntheticStore(owner),
     seed,
     async failing(tx, key, binds) {
       const connection = requireOracle(tx);

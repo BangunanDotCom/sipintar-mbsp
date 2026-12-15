@@ -72,7 +72,7 @@ async function postgresSetup() {
 async function oracleSetup() {
   const { oracleConfig } = await import("../../apps/api/src/oracle/config.js");
   const { createOraclePool } = await import("../../apps/api/src/oracle/pool.js");
-  const { oracleCoreStore } = await import("../../apps/api/src/synthetic-store/oracle.js");
+  const { oracleSyntheticStore } = await import("../../apps/api/src/synthetic-store/oracle.js");
   const { labActorId, labSessionHash } = await import("../oracle/lab.js");
   const ownerConfig = oracleConfig(parse(await readFile(process.env.ORACLE_LAB_OWNER_ENV ?? "")), "install");
   if (!/^STL_LAB_/.test(ownerConfig.owner)) throw Error("The isolated Oracle lab schema is required.");
@@ -98,7 +98,7 @@ async function oracleSetup() {
     oracleConfig(parse(await readFile(process.env.ORACLE_LAB_RUNTIME_ENV ?? "")), "runtime"),
   );
   return {
-    store: oracleCoreStore(runtime),
+    store: oracleSyntheticStore(runtime),
     operator: { id: labSessionHash, userId: labActorId, activeRole: "PIC_KAWASAN", csrfHash: sha("STL_LAB_CSRF_62") },
     submissionId: row?.ID ?? null,
     cleanup: () => runtime.close(),

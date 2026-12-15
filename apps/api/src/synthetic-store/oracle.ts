@@ -31,6 +31,7 @@ export function oracleCore(pool: OraclePool) {
   return (connection: Connection): SyntheticCoreTx => {
     const tx: SyntheticCoreTx = {
       oracle: connection,
+      oracleOwner: pool.owner,
     provider: "oracle",
     async now() {
       const [row] = await queryRows<{ NOW: Date }>(
@@ -126,7 +127,13 @@ export function oracleCore(pool: OraclePool) {
   };
 }
 
-export function oracleCoreStore(pool: OraclePool): SyntheticStore {
+/**
+ * The one Oracle synthetic store: every transaction is an Oracle core tx that
+ * carries the connection and schema owner, so the finance, completion, review
+ * and portal groups (financeData/completionData/reviewData/portalData) all work
+ * on it without any further composition or module state.
+ */
+export function oracleSyntheticStore(pool: OraclePool): SyntheticStore {
   const core = oracleCore(pool);
   return {
     provider: "oracle",

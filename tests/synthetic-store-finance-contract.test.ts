@@ -324,15 +324,13 @@ contract("oracle", Boolean(ownerFile && runtimeFile), async () => {
   const { oracleConfig } = await import("../apps/api/src/oracle/config");
   const { createOraclePool } = await import("../apps/api/src/oracle/pool");
   const { oracleTable, timestamp } = await import("../apps/api/src/oracle/query");
-  const { oracleCoreStore } = await import("../apps/api/src/synthetic-store/oracle");
-  const { useOracleFinanceStore } = await import("../apps/api/src/synthetic-store/finance");
+  const { oracleSyntheticStore } = await import("../apps/api/src/synthetic-store/oracle");
   const runtime = await createOraclePool(oracleConfig(parse(await readFile(runtimeFile!)), "runtime"));
-  useOracleFinanceStore(runtime);
   const t = (name: `STL_${string}`) => oracleTable(runtime, name);
   const exec = (tx: SyntheticCoreTx, sql: string, binds: Record<string, unknown>) =>
     tx.oracle!.execute(sql, binds as never);
   return {
-    store: oracleCoreStore(runtime),
+    store: oracleSyntheticStore(runtime),
     close: () => runtime.close(),
     raw: {
       async officer(tx, role, district) {

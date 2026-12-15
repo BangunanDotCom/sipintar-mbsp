@@ -520,7 +520,7 @@ contract("oracle", Boolean(ownerFile && runtimeFile), async () => {
   const { oracleConfig } = await import("../apps/api/src/oracle/config");
   const { createOraclePool } = await import("../apps/api/src/oracle/pool");
   const { timestamp } = await import("../apps/api/src/oracle/query");
-  const { oracleCoreStore } = await import("../apps/api/src/synthetic-store/oracle");
+  const { oracleSyntheticStore } = await import("../apps/api/src/synthetic-store/oracle");
   const { labActorId, labSessionHash } = await import("../scripts/oracle/lab");
   const runtimeEnv = parse(await readFile(runtimeFile!));
   const owner = await createOraclePool(oracleConfig(parse(await readFile(ownerFile!)), "install"));
@@ -537,7 +537,7 @@ contract("oracle", Boolean(ownerFile && runtimeFile), async () => {
   if (!/^STL_LAB_[A-Z][A-Z0-9_]{0,19}$/.test(schema ?? "")) throw Error("Lab schema required.");
   const t = (name: string) => `${schema}.${name}`;
   return {
-    store: oracleCoreStore(runtime),
+    store: oracleSyntheticStore(runtime),
     fixture: {
       officer: { id: labSessionHash, userId: labActorId, activeRole: "PIC_KAWASAN", csrfHash: sha("STL_LAB_CSRF_62") },
       district: "SPU",

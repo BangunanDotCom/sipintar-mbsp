@@ -6,17 +6,17 @@
 import { createHash, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import type { ApplicationDraft, ApplicationPremises } from "@prisma/client";
-import oracledb, { type Connection } from "oracledb";
+import oracledb from "oracledb";
 import { fail } from "../auth.js";
 import { draftInactivityDays } from "../../../../packages/shared/src/draft-inactivity.js";
 import { oracleJson } from "../oracle/codecs.js";
-import { oracleInList, queryRows, requireRecord, timestamp } from "../oracle/query.js";
+import { oracleInList, oracleTable, queryRows, requireRecord, timestamp } from "../oracle/query.js";
 import {
   reviewAssignmentJoin,
   reviewAssignmentScope,
   trainingCaseTransfersEnabled,
 } from "../synthetic-review-routing.js";
-import { requireOracle, requirePg } from "./pg-only.js";
+import { oracleScope as oracleTxScope, perTransaction, requirePg } from "./pg-only.js";
 import type { SyntheticCoreTx } from "./types.js";
 
 type Tx = Prisma.TransactionClient;
@@ -193,9 +193,7 @@ export interface PortalData {
 }
 
 export function portalData(tx: SyntheticCoreTx): PortalData {
-  return tx.provider === "oracle"
-    ? oraclePortal(requireOracle(tx))
-    : postgresPortal(requirePg(tx, "postgres"));
+  return tx.provider === "oracle" ? oraclePortalOps(tx) : postgresPortal(requirePg(tx, "postgres"));
 }
 
 // ---------------------------------------------------------------- PostgreSQL
@@ -599,25 +597,6 @@ function postgresPortal(tx: Tx): PortalData {
 
 // -------------------------------------------------------------------- Oracle
 
-// The runtime account reads the owner schema through grants. Resolve the
-// owner once per pooled connection from the objects this account can see;
-// anything other than exactly one STL_LAB_* owner fails closed.
-const owners = new WeakMap<Connection, string>();
-async function ownerOf(connection: Connection) {
-  const known = owners.get(connection);
-  if (known) return known;
-  const rows = await queryRows<{ OWNER: string }>(
-    connection,
-    `SELECT OWNER FROM ALL_TABLES WHERE TABLE_NAME='STL_SYNTHETIC_SUBMISSIONS'`,
-    {},
-  );
-  const owner = rows.length === 1 ? rows[0].OWNER : "";
-  if (!/^STL_LAB_[A-Z][A-Z0-9_]{0,19}$/.test(owner))
-    fail(500, "Skema Oracle portal latihan tidak dapat ditentukan.");
-  owners.set(connection, owner);
-  return owner;
-}
-
 const submissionColumns = `S.ID AS "id", S.DRAFT_ID AS "draftId", S.DRAFT_VERSION AS "draftVersion",
   S.KEY AS "key", S.ACTOR_ID AS "actorId", S.DECLARATION_VERSION AS "declarationVersion",
   S.POLICY_VERSION AS "policyVersion", S.PREVIOUS_ID AS "previousId", S.SNAPSHOT AS "snapshot",
@@ -715,8 +694,12 @@ export function reportCase(events: CaseEvent[], dueBefore: number) {
   };
 }
 
-function oraclePortal(connection: Connection): PortalData {
-  const table = async (name: `STL_${string}`) => `${await ownerOf(connection)}.${name}`;
+const oraclePortalOps = perTransaction((tx) => oraclePortal(tx));
+
+function oraclePortal(tx: SyntheticCoreTx): PortalData {
+  const { connection, pool } = oracleTxScope(tx, "portal");
+  // Owner-qualified names come from the pool configuration on the core tx.
+  const table = async (name: `STL_${string}`) => oracleTable(pool, name);
   const rows = <T>(sql: string, binds: oracledb.BindParameters = {}) => queryRows<T>(connection, sql, binds);
 
   async function readSubmission(where: string, binds: Record<string, unknown>, order = "") {

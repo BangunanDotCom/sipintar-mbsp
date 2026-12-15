@@ -150,7 +150,7 @@ const runtimeFile = process.env.ORACLE_LAB_RUNTIME_ENV;
 contract("oracle", Boolean(ownerFile && runtimeFile), async () => {
   const { oracleConfig } = await import("../apps/api/src/oracle/config");
   const { createOraclePool } = await import("../apps/api/src/oracle/pool");
-  const { oracleCoreStore } = await import("../apps/api/src/synthetic-store/oracle");
+  const { oracleSyntheticStore } = await import("../apps/api/src/synthetic-store/oracle");
   const { labActorId, labSessionHash } = await import("../scripts/oracle/lab");
   const owner = await createOraclePool(
     oracleConfig(parse(await readFile(ownerFile!)), "install"),
@@ -167,7 +167,7 @@ contract("oracle", Boolean(ownerFile && runtimeFile), async () => {
     oracleConfig(parse(await readFile(runtimeFile!)), "runtime"),
   );
   return {
-    store: oracleCoreStore(runtime),
+    store: oracleSyntheticStore(runtime),
     fixture: {
       operator: {
         id: labSessionHash,
