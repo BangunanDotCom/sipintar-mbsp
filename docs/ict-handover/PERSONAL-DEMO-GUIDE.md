@@ -1,5 +1,7 @@
 # Panduan Personal Demo STAYLink MBSP
 
+> **Kemas kini Team 4 (2026-12-15):** Halaman ini mencerminkan keadaan lebih awal. Keadaan semasa cawangan Team 4 (rujukan, SK/SKB/Tangguh/Tolak, surat LATIHAN, penutupan, had jurnal 5,000 acara dan 8 MiB) direkodkan dalam [docs/team4/HANDOVER-STATUS.md](../team4/HANDOVER-STATUS.md). Personal Demo kekal DITANGGUHKAN; Complete Release dan Go Live kekal NO-GO.
+
 **Untuk seorang pegawai Jabatan Bangunan.** Semua orang, premis, dokumen, keputusan semakan dan bayaran dalam sesi ini ialah data latihan. Gunakan alamat e-mel yang berakhir dengan `@example.test` bagi latihan aplikasi. Masukkan identiti organisasi hanya pada skrin Cloudflare Access yang diluluskan.
 
 ## Log masuk

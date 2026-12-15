@@ -130,7 +130,7 @@ Each step names the account to sign in with. Steps 4–9 use the `single-unit` s
 10. **Peringkat 2 dan penutupan (K06)**
     - `ppsk`: *Jana invois kedua tiruan*.
     - `kewangan`: *Simulasi rekonsiliasi kedua*.
-    - `rekod`: *Tutup permohonan latihan*.
+    - `rekod`: *Tutup permohonan latihan*. Closure is refused while a financial adjustment is still requested or under review (F-10).
 11. **Bayaran balik selepas penutupan (K08)**
     - `pemohon`: request a refund.
     - `kewangan`: review it.
@@ -141,7 +141,8 @@ Each step names the account to sign in with. Steps 4–9 use the `single-unit` s
     - `pic-spu`: approve or reject it. A rejected request may be followed by a new one (up to three).
 13. **Pindahan daerah (U14)**
     - On a case **before registration**, `pic-spu` offers a transfer and `pic-spt` accepts it.
-    - Review, billing and later stages follow SPT.
+    - Review follows SPT: `pic-spt` sees the case and `pic-spu` no longer does. Registration of a moved case stays with the source-district PPSK.
+    - Billing, referral and closure also follow SPT. On this single-district (SPU) demo host they are therefore refused for the moved case. That is the expected result, not a defect. Showing the later stages needs a second, SPT-configured isolated host (see `HANDOVER-STATUS.md` §4).
 14. **Dashboard.** `pic-spu` or `ppsk`: the case-status totals cover every eligible case, not only the 50 listed (F-07). CSV export.
 
 ## 4. What this package does not do
@@ -160,4 +161,5 @@ Each step names the account to sign in with. Steps 4–9 use the `single-unit` s
 | Preflight | `uat-preflight.mjs kit` passes |
 | API boot with `portal.env` and `demo.env` | Health 200; protected routes 401 when signed out |
 | Completion journey (API, 13-account kit) | Passes. Covers steps 3–12 at the HTTP level |
-| Browser walkthrough of this script | **Not executed by Team 4** (no Docker or Mailpit here). Run it as UAT U01–U18 on the isolated host |
+| Automated browser suites (`browser`, `kit`, `completion`, `demo`, `personal`) | All passed locally with a **TLS stand-in** for Nginx and an **SMTP stand-in** for Mailpit (`local-rehearsal/README.md`). Not CI evidence |
+| Manual walkthrough of this 14-step script | **Not executed by Team 4.** Run it as UAT U01–U18 on the isolated host |
