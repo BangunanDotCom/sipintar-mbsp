@@ -137,7 +137,7 @@ export async function eligibleCaseRecipient(
       const expected = reference.safeParse(row.context);
       if (!expected.success) return null;
       const payment = await legacyFirstPayment(tx, submissionId, row.id);
-      const invoice = payment.invoices[0];
+      const invoice = payment.invoices.at(-1);
       return invoice?.id === expected.data.reference &&
         !payment.settlements.length &&
         Date.now() >= invoice.expiresAt

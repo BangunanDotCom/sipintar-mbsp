@@ -1,0 +1,27 @@
+# K11 upgrade rehearsal from baseline pr87-101e68b — 2026-12-15T07:46:45Z
+# Local PostgreSQL 16 (sandbox). Restore step used a STAND-IN docker shim (psql/pg_dump/pg_restore run locally; no Docker daemon). Synthetic data only. Development evidence, not acceptance.
+      Tests  1 passed (1)
+pre-K11: migrations=25 table=
+Applied 202612150010_synthetic_invoice_versions
+Existing migration checksums unchanged.
+backfill: cases=1 added=2 voided=0 conflicts=0
+backfill: cases=1 added=0 voided=0 conflicts=0
+constraints: synthetic_invoice_versions_amountSen_check,synthetic_invoice_versions_chain_check,synthetic_invoice_versions_currency_check,synthetic_invoice_versions_pkey,synthetic_invoice_versions_replacesInvoiceId_fkey,synthetic_invoice_versions_replacesInvoiceId_key,synthetic_invoice_versions_source_check,synthetic_invoice_versions_stage_check,synthetic_invoice_versions_submissionId_fkey,synthetic_invoice_versions_version_check,synthetic_invoice_versions_version_key,synthetic_invoice_versions_voidReason_check,synthetic_invoice_versions_void_check
+indexes: synthetic_invoice_versions_active_key,synthetic_invoice_versions_pkey,synthetic_invoice_versions_replacesInvoiceId_key,synthetic_invoice_versions_version_key
+triggers: synthetic_financial_entries_immutable:O,synthetic_financial_entries_no_truncate:O,synthetic_invoice_receipt_guard:O,synthetic_invoice_versions_guard:O,synthetic_invoice_versions_no_truncate:O
+rows: 1/1/BACKFILL/false 2/1/BACKFILL/false
+orphan receipts (stage has versions, receipt names none): 0
+active per stage > 1: 0
+DO
+REVOKE
+GRANT
+privileges: insert=t delete=f truncate=f update_amount=f update_void=t
+Match (submissions|evidence links|completion|invoices|settlement|review notifications|immutable trigger): 1|3|1|1|1|8|1
+Training reminder rows and delivery states match.
+Synthetic financial journal and archive control events match.
+Restored delegation PDFs: 1; application document metadata: 3; encrypted MFA factors: 9.
+BKT document bytes, verdicts and paper-version bindings match.
+Rows and trigger states match for synthetic_case_transfers.
+Rows and trigger states match for synthetic_financial_adjustments.
+Rows and trigger states match for synthetic_reopen_links.
+Rows and trigger states match for synthetic_invoice_versions.

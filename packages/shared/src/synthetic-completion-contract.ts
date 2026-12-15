@@ -6,12 +6,18 @@ export const completionRoles = [
   ...departments,
   "URUS_SETIA_JK",
   "PEGAWAI_PENANDATANGAN",
+  // K06: collection and closure are separated from PPSK supervision.
+  "KEWANGAN",
+  "REKOD",
 ] as const;
 export type CompletionRole =
   | "PIC_KAWASAN"
   | "PPSK"
   | "PEMOHON"
   | "WAKIL_SYARIKAT"
+  // K21/K22 synthetic authority roles (not completion command roles).
+  | "PEGAWAI_KEWANGAN_KANAN"
+  | "PENGARAH_BANGUNAN"
   | (typeof completionRoles)[number];
 
 const notes = z.string().trim().min(3).max(1000);
@@ -46,6 +52,17 @@ export const completionCommand = z.discriminatedUnion("action", [
     decisions: z.array(determination).min(1).max(300),
   }),
   z.strictObject({ action: z.literal("SIGN") }),
+  // K04: the signatory returns an unsigned decision; JK corrects it and a
+  // substantive correction needs a recorded committee re-endorsement.
+  z.strictObject({ action: z.literal("RETURN_DECISION"), reason: notes }),
+  z.strictObject({
+    action: z.literal("AMEND_DECISION"),
+    reason: notes,
+    decisions: z.array(determination).min(1).max(300),
+  }),
+  z.strictObject({ action: z.literal("ENDORSE_DECISION"), minute: notes }),
+  // K03: an expired SKB condition or Tangguh period is referred to an officer.
+  z.strictObject({ action: z.literal("REFER_EXPIRED"), note: notes }),
   z.strictObject({ action: z.literal("RESPOND"), note: notes }),
   z.strictObject({ action: z.literal("CHECK_RESPONSE") }),
   z.strictObject({ action: z.literal("ALLOW_RECONSIDERATION") }),
@@ -65,19 +82,32 @@ const commandRoles: Record<CompletionCommand["action"], CompletionRole[]> = {
   RETURN_PAPER: ["URUS_SETIA_JK"],
   DECIDE: ["URUS_SETIA_JK"],
   SIGN: ["PEGAWAI_PENANDATANGAN"],
+  RETURN_DECISION: ["PEGAWAI_PENANDATANGAN"],
+  AMEND_DECISION: ["URUS_SETIA_JK"],
+  ENDORSE_DECISION: ["URUS_SETIA_JK"],
+  REFER_EXPIRED: ["PIC_KAWASAN"],
   RESPOND: ["PEMOHON", "WAKIL_SYARIKAT"],
   CHECK_RESPONSE: ["PIC_KAWASAN"],
   ALLOW_RECONSIDERATION: ["PPSK"],
   ISSUE_SECOND: ["PPSK"],
-  SETTLE_SECOND: ["PPSK"],
-  CLOSE: ["PPSK"],
+  SETTLE_SECOND: ["KEWANGAN"],
+  CLOSE: ["REKOD"],
 };
+// Journals written before K06 recorded these actions under PPSK. They stay
+// valid on replay (and for the unattended provider callback) only.
+const legacyCommandRoles: Partial<
+  Record<CompletionCommand["action"], CompletionRole[]>
+> = { SETTLE_SECOND: ["PPSK"], CLOSE: ["PPSK"] };
 
 export function canActOnCompletion(
   role: CompletionRole,
   action: CompletionCommand["action"],
+  legacy = false,
 ) {
-  return commandRoles[action].includes(role);
+  return (
+    commandRoles[action].includes(role) ||
+    (legacy && (legacyCommandRoles[action] ?? []).includes(role))
+  );
 }
 
 export const completionEvent = "SYNTHETIC_PORTAL_COMPLETION";
@@ -93,6 +123,16 @@ export const completionStoredMetadata = z.strictObject({
   feeSen: z.number().int().nonnegative().nullable(),
   invoiceId: z.uuid().optional(),
   letterTemplate: trainingLetterVersion.optional(),
+  // K14: net and reversed amounts recorded on the CLOSE event (absent on older journals).
+  financialStanding: z.array(z.strictObject({
+    stage: z.union([z.literal(1), z.literal(2)]),
+    receiptSen: z.number().int().nonnegative(),
+    reversedSen: z.number().int().nonnegative(),
+    netSettledSen: z.number().int().nonnegative(),
+    waivedSen: z.number().int().nonnegative(),
+    // K21: absent in closures recorded before recollection existed.
+    recollectedSen: z.number().int().nonnegative().optional(),
+  })).max(2).optional(),
   command: completionCommand,
 });
 
@@ -113,7 +153,7 @@ export function completionEventRole(
     return activeRole === null && action === "SETTLE_SECOND" ? "PPSK" : null;
   if (!completionActorId.safeParse(actorId).success) return null;
   const parsed = completionJournalRole.safeParse(activeRole);
-  return parsed.success && canActOnCompletion(parsed.data, action)
+  return parsed.success && canActOnCompletion(parsed.data, action, true)
     ? parsed.data
     : null;
 }

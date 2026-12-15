@@ -1,5 +1,7 @@
 # Issue #68 · Pembangunan fungsi susulan
 
+> **Kemas kini Team 4 (2026-12-15):** Halaman ini mencerminkan keadaan lebih awal. Keadaan semasa cawangan Team 4 (rujukan, SK/SKB/Tangguh/Tolak, surat LATIHAN, penutupan, had jurnal 5,000 acara dan 8 MiB) direkodkan dalam [docs/team4/HANDOVER-STATUS.md](../team4/HANDOVER-STATUS.md). Personal Demo kekal DITANGGUHKAN; Complete Release dan Go Live kekal NO-GO.
+
 Cabang `issue-68-functional-development` berlapis pada PR #73 `0fe8c7a`, yang menggunakan PR #69 `7970f1f` sebagai asas Completion. Gerbang data dan peranan sintetik sedia ada terpakai. Laporan audit dan calon Oracle menerangkan bukti makmal dan kelulusan operasi yang berasingan. [Issue #68](https://github.com/BangunanDotCom/sipintar-mbsp/issues/68) · [Baki pelepasan](https://github.com/BangunanDotCom/sipintar-mbsp/blob/c0ca4737ca440ea8db3fac6981510e5ce83e08d1/docs/audit-pr67/BAKI-PEMBANGUNAN-PELEPASAN.md) · [PR Oracle #74](https://github.com/BangunanDotCom/sipintar-mbsp/pull/74)
 
 ## Aliran yang dibangunkan

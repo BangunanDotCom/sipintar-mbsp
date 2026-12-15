@@ -1,6 +1,7 @@
 import { SyntheticBktAttachments } from "./SyntheticBktAttachments";
 import { CompletionFinancialLedger, CompletionRecordOverlay } from "./SyntheticCompletionTools";
 import { useState, type FormEvent } from "react";
+import { SyntheticInvoice } from "./SyntheticInvoice";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
   CompletionCommand,
@@ -50,7 +51,17 @@ type View = Pick<CompletionState, "version" | "closed"> & {
   invoice?: CompletionState["invoice"];
   overdue?: boolean;
   consolidation?: ReturnType<typeof technicalConsolidation>;
+  decisionScope?: string[];
+  decisionReturn?: CompletionState["decisionReturn"];
+  endorsement?: CompletionState["endorsement"];
+  decisionAmendments?: CompletionState["decisionAmendments"];
+  expiredScopes?: Pick<Scope, "unitId" | "floorId">[];
 };
+const commentStatusLabels = {
+  RECEIVED: "Ulasan diterima",
+  RETURNED: "Ulasan dikembalikan untuk pembetulan",
+  NOT_RECEIVED: "Tiada ulasan dalam tempoh SLA",
+} as const;
 const scopeKey = ({ unitId, floorId }: Pick<Scope, "unitId" | "floorId">) => unitId + "/" + floorId;
 const terminal = (choice?: string) => choice === "SK" || choice === "TOLAK";
 const base = "/synthetic-portal/completion";
@@ -113,6 +124,8 @@ export function SyntheticCompletionQueue({
       overdue: number;
       closed: number;
       paymentPending: number;
+      listed?: number;
+      complete?: boolean;
     };
   }>({
     queryKey: ["synthetic-completion-queue", identity, role, filter],
@@ -132,7 +145,7 @@ export function SyntheticCompletionQueue({
   return (
     <section className="panel synthetic-panel">
       <h3>Tugasan keputusan latihan</h3>
-      <p>Sehingga 50 kes terbaru dalam skop daerah.</p>
+      <p>Senarai memaparkan sehingga 50 kes terbaru; jumlah ringkasan meliputi semua kes dalam skop daerah.</p>
       <label>
         Status kes latihan
         <select value={filter} onChange={(event) => setFilter(event.target.value)}>
@@ -145,6 +158,9 @@ export function SyntheticCompletionQueue({
       {manager && <p><a href={`/api${base}/queue?format=csv&view=${filter}`}>Muat turun ringkasan daerah CSV</a></p>}
       {!query.data ? <p role="status">Memuatkan ringkasan…</p> : <><ul className="synthetic-meta">
         <li>{query.data.summary.sampled} kes dalam ringkasan</li>
+        {query.data.summary.complete === false && (
+          <li role="alert">Ringkasan melebihi had kiraan; jumlah tidak lengkap.</li>
+        )}
         <li>{query.data.summary.overdue} melepasi SLA ulasan</li>
         <li>{query.data.summary.closed} ditutup</li>
         {["PIC_KAWASAN", "PPSK"].includes(role) && (
@@ -271,6 +287,119 @@ function CompletionForm({
     );
   }
 
+  // One form serves the committee decision and the correction of a returned
+  // or unsigned decision; amendments start from the recorded values.
+  function prefill(id: string) {
+    const recorded = decisions.get(id);
+    return {
+      outcome: recorded?.outcome ?? ("SK" as const),
+      reason: recorded?.reason ?? "",
+      date: recorded?.conditionUntil ?? recorded?.followUpBy ?? "",
+    };
+  }
+  function decisionForm(targets: Scope[], amend: boolean) {
+    return (
+      <form
+        className="synthetic-controls"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const decided = targets.map(({ unitId, floorId }) => {
+              const item = choice[unitId + "/" + floorId] ?? prefill(unitId + "/" + floorId);
+              return {
+                unitId,
+                floorId,
+                outcome: item?.outcome ?? "SK",
+                reason: item?.reason ?? "",
+                ...(item?.outcome === "SKB" && {
+                  conditionUntil: item.date,
+                }),
+                ...(item?.outcome === "TANGGUH" &&
+                  item.date && { followUpBy: item.date }),
+              };
+            });
+          void send(amend
+            ? { action: "AMEND_DECISION", reason: comment, decisions: decided }
+            : { action: "DECIDE", decisions: decided });
+        }}
+      >
+        {amend && (
+          <label>
+            Sebab pindaan keputusan
+            <textarea required minLength={3} maxLength={1000} value={comment}
+              onChange={(e) => setComment(e.target.value)} />
+          </label>
+        )}
+        {targets.map((scope) => {
+          const id = scopeKey(scope);
+          const item = choice[id] ?? prefill(id);
+          return (
+            <fieldset key={id}>
+              <legend>
+                {scope.unitLabel} · {scope.floorLabel}
+              </legend>
+              <label>
+                Keputusan{" "}
+                <select
+                  value={item.outcome}
+                  onChange={(e) =>
+                    setChoice({
+                      ...choice,
+                      [id]: {
+                        ...item,
+                        outcome: e.target.value as typeof item.outcome,
+                      },
+                    })
+                  }
+                >
+                  {["SK", "SKB", "TANGGUH", "TOLAK"].map((value) => (
+                    <option key={value}>{value}</option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Alasan{" "}
+                <input
+                  required
+                  minLength={3}
+                  maxLength={1000}
+                  value={item.reason}
+                  onChange={(e) =>
+                    setChoice({
+                      ...choice,
+                      [id]: { ...item, reason: e.target.value },
+                    })
+                  }
+                />
+              </label>
+              {(item.outcome === "SKB" ||
+                item.outcome === "TANGGUH") && (
+                <label>
+                  {item.outcome === "SKB"
+                    ? "Tarikh tamat syarat"
+                    : "Tempoh Tangguh ditetapkan JK (tarikh akhir)"}{" "}
+                  <input
+                    type="date"
+                    required
+                    value={item.date}
+                    onChange={(e) =>
+                      setChoice({
+                        ...choice,
+                        [id]: { ...item, date: e.target.value },
+                      })
+                    }
+                  />
+                </label>
+              )}
+            </fieldset>
+          );
+        })}
+        <button className="button small" disabled={pending}>
+          {amend ? "Rekod pindaan keputusan latihan" : "Rekod keputusan mesyuarat latihan"}
+        </button>
+      </form>
+    );
+  }
+
   return (
     <section className="company-record synthetic-panel" aria-busy={pending}>
       <h4>
@@ -318,7 +447,9 @@ function CompletionForm({
           <ul>
             {paper.comments.map((row) => (
               <li key={row.department}>
-                <strong>{departmentLabels[row.department]}</strong> {row.text}
+                <strong>{departmentLabels[row.department]}</strong>
+                {row.status && <span className="synthetic-status">{commentStatusLabels[row.status]}</span>}{" "}
+                {row.text}
                 <ul>
                   {row.details.map((detail) => {
                     const scope = view.scopes.find(
@@ -405,6 +536,14 @@ function CompletionForm({
           </p>
         ))}
       {role === "PPSK" && <CompletionFinancialLedger path={path} identity={identity} />}
+      {role === "KEWANGAN" && (
+        <SyntheticInvoice
+          path={path.replace(/^\/synthetic-portal\/completion\//, "/synthetic-portal/reviews/") + "/billing"}
+          identity={identity + role}
+          manage
+          financeRole="KEWANGAN"
+        />
+      )}
       {applicant && view.successorDraftId && (
         <p><a href={`/permohonan/draf/${view.successorDraftId}`}>Buka draf susulan latihan</a></p>
       )}
@@ -420,9 +559,38 @@ function CompletionForm({
           {view.invoice.settled ? "Direkonsiliasi" : "Menunggu bayaran"}.
         </p>
       )}
+      {view.decisionReturn && (
+        <p role="status">
+          Keputusan dikembalikan oleh Pegawai Penandatangan untuk pembetulan · {view.decisionReturn.reason}
+        </p>
+      )}
+      {view.endorsement?.required && (
+        <p role="status">
+          {view.endorsement.minute
+            ? "Pindaan substantif disahkan semula oleh Jawatankuasa · " + view.endorsement.minute
+            : "Pindaan substantif menunggu pengesahan semula Jawatankuasa sebelum tandatangan."}
+        </p>
+      )}
+      {view.decisionAmendments && view.decisionAmendments.length > 0 && (
+        <details>
+          <summary>Sejarah pindaan keputusan sebelum tandatangan</summary>
+          {view.decisionAmendments.map((item) => (
+            <p key={item.version}>
+              v{item.version} · {item.substantive ? "Substantif" : "Bukan substantif"} · {item.reason}
+              {item.returnReason && " · Dikembalikan: " + item.returnReason}
+            </p>
+          ))}
+        </details>
+      )}
+      {!applicant && view.expiredScopes && view.expiredScopes.length > 0 && !view.response && (
+        <p role="status">
+          {view.expiredScopes.length} skop SKB atau Tangguh telah tamat tempoh dan menunggu rujukan pegawai.
+          Permohonan tidak ditutup secara automatik.
+        </p>
+      )}
       {view.response && (
         <p>
-          Jawapan susulan: {view.response.note}
+          {view.response.origin === "EXPIRY" ? "Rujukan tamat tempoh oleh pegawai" : "Jawapan susulan"}: {view.response.note}
           {view.response.lateScopes.length > 0 &&
             ` · ${view.response.lateScopes.length} skop lewat untuk semakan pegawai.`}
         </p>
@@ -532,107 +700,40 @@ function CompletionForm({
             })}
           {role === "URUS_SETIA_JK" &&
             papers === letters.length + 1 &&
-            (decisions.size === 0 || view.decisionSigned) && (
-              <form
-                className="synthetic-controls"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void send({
-                    action: "DECIDE",
-                    decisions: decisionScopes.map(({ unitId, floorId }) => {
-                      const item = choice[unitId + "/" + floorId];
-                      return {
-                        unitId,
-                        floorId,
-                        outcome: item?.outcome ?? "SK",
-                        reason: item?.reason ?? "",
-                        ...(item?.outcome === "SKB" && {
-                          conditionUntil: item.date,
-                        }),
-                        ...(item?.outcome === "TANGGUH" &&
-                          item.date && { followUpBy: item.date }),
-                      };
-                    }),
-                  });
-                }}
-              >
-                {decisionScopes.map((scope) => {
-                  const id = scopeKey(scope);
-                  const item = choice[id] ?? {
-                    outcome: "SK" as const,
-                    reason: "",
-                    date: "",
-                  };
-                  return (
-                    <fieldset key={id}>
-                      <legend>
-                        {scope.unitLabel} · {scope.floorLabel}
-                      </legend>
-                      <label>
-                        Keputusan{" "}
-                        <select
-                          value={item.outcome}
-                          onChange={(e) =>
-                            setChoice({
-                              ...choice,
-                              [id]: {
-                                ...item,
-                                outcome: e.target.value as typeof item.outcome,
-                              },
-                            })
-                          }
-                        >
-                          {["SK", "SKB", "TANGGUH", "TOLAK"].map((value) => (
-                            <option key={value}>{value}</option>
-                          ))}
-                        </select>
-                      </label>
-                      <label>
-                        Alasan{" "}
-                        <input
-                          required
-                          minLength={3}
-                          maxLength={1000}
-                          value={item.reason}
-                          onChange={(e) =>
-                            setChoice({
-                              ...choice,
-                              [id]: { ...item, reason: e.target.value },
-                            })
-                          }
-                        />
-                      </label>
-                      {(item.outcome === "SKB" ||
-                        item.outcome === "TANGGUH") && (
-                        <label>
-                          {item.outcome === "SKB"
-                            ? "Tarikh tamat syarat"
-                            : "Tarikh susulan JK (jika ditetapkan)"}{" "}
-                          <input
-                            type="date"
-                            required={item.outcome === "SKB"}
-                            value={item.date}
-                            onChange={(e) =>
-                              setChoice({
-                                ...choice,
-                                [id]: { ...item, date: e.target.value },
-                              })
-                            }
-                          />
-                        </label>
-                      )}
-                    </fieldset>
-                  );
-                })}
-                <button className="button small" disabled={pending}>
-                  Rekod keputusan mesyuarat latihan
-                </button>
-              </form>
-            )}
+            (decisions.size === 0 || view.decisionSigned) &&
+            decisionForm(decisionScopes, false)}
+          {role === "URUS_SETIA_JK" &&
+            decisions.size > 0 &&
+            !view.decisionSigned &&
+            decisionForm(view.scopes.filter((scope) => view.decisionScope?.includes(scopeKey(scope))), true)}
+          {role === "URUS_SETIA_JK" &&
+            view.endorsement?.required &&
+            !view.endorsement.minute &&
+            !view.decisionReturn &&
+            noteForm("Rujukan minit pengesahan semula Jawatankuasa", (event) => {
+              event.preventDefault();
+              void send({ action: "ENDORSE_DECISION", minute: comment });
+            })}
           {role === "PEGAWAI_PENANDATANGAN" &&
             decisions.size > 0 &&
             !view.decisionSigned &&
-            action("Tandatangan secara simulasi", { action: "SIGN" })}
+            !view.decisionReturn &&
+            (!view.endorsement?.required || view.endorsement.minute) && (
+              <>
+                {action("Tandatangan secara simulasi", { action: "SIGN" })}
+                {noteForm("Sebab keputusan dikembalikan kepada Urus Setia JK", (event) => {
+                  event.preventDefault();
+                  void send({ action: "RETURN_DECISION", reason: comment });
+                })}
+              </>
+            )}
+          {role === "PIC_KAWASAN" &&
+            !view.response &&
+            (view.expiredScopes?.length ?? 0) > 0 &&
+            noteForm("Catatan rujukan SKB atau Tangguh tamat tempoh", (event) => {
+              event.preventDefault();
+              void send({ action: "REFER_EXPIRED", note: comment });
+            })}
           {applicant &&
             letters.length > 0 &&
             decisionScopes.length > 0 &&
@@ -651,23 +752,23 @@ function CompletionForm({
             action("Benarkan pertimbangan susulan", {
               action: "ALLOW_RECONSIDERATION",
             })}
-          {role === "PPSK" &&
+          {["PPSK", "KEWANGAN", "REKOD"].includes(role) &&
             view.decisionSigned &&
             decisionScopes.length === 0 && (
               <div className="synthetic-controls">
-                {!view.invoice &&
+                {role === "PPSK" && !view.invoice &&
                   [...decisions.values()].some(
                     (item) => item.outcome === "SK",
                   ) &&
                   action("Jana invois kedua tiruan", {
                     action: "ISSUE_SECOND",
                   })}
-                {view.invoice &&
+                {role === "KEWANGAN" && view.invoice &&
                   !view.invoice.settled &&
                   action("Simulasi rekonsiliasi kedua", {
                     action: "SETTLE_SECOND",
                   })}
-                {(view.invoice?.settled ||
+                {role === "REKOD" && (view.invoice?.settled ||
                   ![...decisions.values()].some(
                     (item) => item.outcome === "SK",
                   )) &&

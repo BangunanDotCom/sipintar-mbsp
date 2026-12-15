@@ -8,6 +8,7 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { authorize, fail } from "./auth.js";
 import { db } from "./core.js";
+import { withStaffAuthority } from "./staff-mutation-authority.js";
 import { loadSyntheticOwnerPolicy } from "./synthetic-owner-policy.js";
 import { syntheticPortalDatabase } from "./synthetic-portal-gate.js";
 import {
@@ -332,20 +333,33 @@ export async function trainingReminderRoutes(portal: FastifyInstance) {
       const { version } = z
         .strictObject({ version: z.number().int().positive() })
         .parse(req.body);
-      return db.$transaction(async (tx) => {
-        await lockSyntheticOfficer(tx, officer);
-        await tx.$queryRaw`SELECT id FROM application_drafts WHERE id = ${id} FOR UPDATE`;
-        const [draft] = await readEligible(
+      // FA-02 (K15, reconciled with the Oracle line ef02e87/038e61c): the
+      // strongest of both controls. withStaffAuthority locks the officer,
+      // appointment and session rows and checks permission and district at
+      // database time before and after; lockSyntheticOfficer keeps the
+      // PPSK role/district gate before and after the reminder write.
+      return db.$transaction((tx) =>
+        withStaffAuthority(
           tx,
-          Prisma.sql`d.id = ${id} AND p."districtId" = ${officer.district}`,
-          1,
-        );
-        if (!draft) fail(404, "Draf latihan tidak tersedia.");
-        if (draft.version !== version) fail(409, "Versi draf telah berubah.");
-        const queued = await enqueue(tx,draft,"SUPERVISOR",officer.operator.userId);
-        await lockSyntheticOfficer(tx,officer);
-        return {queued};
-      });
+          officer.operator,
+          "areas.read",
+          async () => {
+            await lockSyntheticOfficer(tx, officer);
+            await tx.$queryRaw`SELECT id FROM application_drafts WHERE id = ${id} FOR UPDATE`;
+            const [draft] = await readEligible(
+              tx,
+              Prisma.sql`d.id = ${id} AND p."districtId" = ${officer.district}`,
+              1,
+            );
+            if (!draft) fail(404, "Draf latihan tidak tersedia.");
+            if (draft.version !== version) fail(409, "Versi draf telah berubah.");
+            const queued = await enqueue(tx,draft,"SUPERVISOR",officer.operator.userId);
+            await lockSyntheticOfficer(tx,officer);
+            return {queued};
+          },
+          { scope: { district: officer.district, allowGlobal: false } },
+        ),
+      );
     },
   );
   portal.get("/reminder-monitor", async (req) => {

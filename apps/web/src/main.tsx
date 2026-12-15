@@ -853,8 +853,9 @@ function Info({ type }: { type: string }) {
             ))}
           </div>
           <Notice>
-            Fasa 1: permohonan, pembetulan, bayaran dan penjanaan surat
-            keputusan belum tersedia.
+            Fasa 1: permohonan, pembetulan, bayaran dan surat keputusan
+            tersedia sebagai simulasi latihan pada hos demo sahaja. Tiada
+            transaksi atau keputusan sebenar diproses.
           </Notice>
           <Link className="button" to="/daftar">
             Daftar Akaun <ArrowRight size={16} />

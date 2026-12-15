@@ -1,4 +1,4 @@
-import { technicalReferralSlaMs } from "../../../packages/shared/src/synthetic-completion.js";
+import { technicalReferralOverdueBefore } from "../../../packages/shared/src/synthetic-completion.js";
 import { completionSandbox } from "./synthetic-completion-gate.js";
 import { syntheticRecordOverlay, syntheticRetentionDays, syntheticRetentionReview } from "./synthetic-record-overlay.js";
 import { stateFor } from "./synthetic-completion-journal.js";
@@ -73,7 +73,8 @@ export async function syntheticAnalyticsRoutes(portal: FastifyInstance) {
     const until = input.to
       ? new Date(Date.parse(input.to + "T00:00:00+08:00") + 86_400_000)
       : null;
-    const dueBefore = Date.now() - technicalReferralSlaMs;
+    // K07: due at 23:59:59.999 Malaysia time on day seven after the referral date.
+    const dueBefore = technicalReferralOverdueBefore(Date.now());
     const rows = await db.$transaction(
       async (tx) => {
         await lockSyntheticOfficer(tx, officer);
@@ -120,7 +121,7 @@ export async function syntheticAnalyticsRoutes(portal: FastifyInstance) {
           SELECT r.target, r.version, d.role
           FROM latest_referrals r
           CROSS JOIN (VALUES ('PERANCANG_BANDAR'), ('KEJURUTERAAN')) AS d(role)
-          WHERE r.timestamp <= ${dueBefore}::bigint
+          WHERE r.timestamp < ${dueBefore}::bigint
             AND (r.command->>'action' = 'REFER' OR (r.command->'departments') ? d.role)
         ),
         latest_comments AS (
@@ -133,10 +134,20 @@ export async function syntheticAnalyticsRoutes(portal: FastifyInstance) {
           WHERE c.command->>'action' IN ('COMMENT','RETURN_COMMENT')
           ORDER BY c.target, department, c.version DESC
         ),
+        -- F-16: a referral whose latest paper action is SUBMIT_PAPER is no longer overdue.
+        latest_papers AS (
+          SELECT DISTINCT ON (p.target) p.target, p.command->>'action' AS action
+          FROM workflow p
+          JOIN latest_referrals r ON r.target = p.target AND p.version > r.version
+          WHERE p.command->>'action' IN ('SUBMIT_PAPER','RETURN_PAPER')
+          ORDER BY p.target, p.version DESC
+        ),
         overdue_referrals AS (
           SELECT DISTINCT d.target FROM due_departments d
           LEFT JOIN latest_comments c ON c.target = d.target AND c.department = d.role
+          LEFT JOIN latest_papers p ON p.target = d.target
           WHERE c.action IS DISTINCT FROM 'COMMENT'
+            AND p.action IS DISTINCT FROM 'SUBMIT_PAPER'
         ),
         journal AS (
           SELECT eligible.id,
@@ -261,7 +272,46 @@ export async function syntheticAnalyticsRoutes(portal: FastifyInstance) {
       `;
         const items = rows.slice(0, 20);
         const nextPage = rows.length === 21 ? page + 1 : null;
-        if (!review || retention === null) return { items, nextPage };
+        // K13: ordinary and exceptional reopen activity in this district, for
+        // the dashboard. Counted from the audited register events.
+        const counts = await tx.$queryRaw<{ action: string; count: number }[]>`
+          SELECT log.metadata->>'action' AS action, count(*)::int AS count
+          FROM synthetic_submissions s
+          ${reviewAssignmentJoin}
+          JOIN audit_logs log ON log.target = s.id AND log.action = 'SYNTHETIC_ARCHIVE_CONTROL'
+            AND log.outcome = 'SUCCESS'
+          WHERE ${reviewAssignmentScope(officer)} AND s."policyVersion" LIKE 'SYNTHETIC-%'
+          GROUP BY 1`;
+        const count = (action: string) => counts.find((row) => row.action === action)?.count ?? 0;
+        const register = {
+          reopenRequests: count("REQUEST_REOPEN"),
+          reopenApproved: count("APPROVE_REOPEN"),
+          reopenRejected: count("REJECT_REOPEN"),
+          exceptionalRequests: count("REQUEST_EXCEPTIONAL_REOPEN"),
+          exceptionalApproved: count("APPROVE_EXCEPTIONAL_REOPEN"),
+          exceptionalReviewed: count("REVIEW_EXCEPTIONAL_REOPEN"),
+          exceptionalRejected: count("REJECT_EXCEPTIONAL_REOPEN"),
+        };
+        // K21: recollection and waiver activity in this district.
+        const financeCounts = await tx.$queryRaw<{ action: string; event: string; count: number }[]>`
+          SELECT log.action, log.metadata->>'event' AS event, count(*)::int AS count
+          FROM synthetic_submissions s
+          ${reviewAssignmentJoin}
+          JOIN audit_logs log ON log.target = s.id AND log.outcome = 'SUCCESS'
+            AND log.action IN ('SYNTHETIC_FINANCIAL_RECOLLECTION', 'SYNTHETIC_FINANCIAL_WAIVER')
+          WHERE ${reviewAssignmentScope(officer)} AND s."policyVersion" LIKE 'SYNTHETIC-%'
+          GROUP BY 1, 2`;
+        const financeCount = (action: string, event: string) =>
+          financeCounts.find((row) => row.action === action && row.event === event)?.count ?? 0;
+        Object.assign(register, {
+          recollectionsIssued: financeCount("SYNTHETIC_FINANCIAL_RECOLLECTION", "ISSUED"),
+          recollectionsSettled: financeCount("SYNTHETIC_FINANCIAL_RECOLLECTION", "SETTLED"),
+          recollectionsCancelled: financeCount("SYNTHETIC_FINANCIAL_RECOLLECTION", "CANCELLED"),
+          waiversProposed: financeCount("SYNTHETIC_FINANCIAL_WAIVER", "PROPOSED"),
+          waiversApproved: financeCount("SYNTHETIC_FINANCIAL_WAIVER", "APPROVED"),
+          waiversRejected: financeCount("SYNTHETIC_FINANCIAL_WAIVER", "REJECTED"),
+        });
+        if (!review || retention === null) return { items, nextPage, register };
 
         const candidates = [];
         for (const item of items) {

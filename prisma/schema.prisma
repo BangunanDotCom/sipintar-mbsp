@@ -489,6 +489,29 @@ model SyntheticFinancialEntry {
  @@map("synthetic_financial_entries")
 }
 
+/// K11: durable invoice versions. Guarded by triggers: append-only except a
+/// one-way void of an unsettled version; one active version per stage.
+model SyntheticInvoiceVersion {
+  invoiceId String @id
+  submissionId String
+  stage Int
+  version Int
+  amountSen Int
+  currency String @default("MYR")
+  replacesInvoiceId String? @unique
+  issuedAt DateTime
+  expiresAt DateTime?
+  issuedBy String?
+  source String
+  voidedAt DateTime?
+  voidedBy String?
+  voidReason String?
+  issuingDistrict String?
+  createdAt DateTime @default(now())
+  @@unique([submissionId, stage, version], map: "synthetic_invoice_versions_version_key")
+  @@map("synthetic_invoice_versions")
+}
+
 model BktAttachment {
   id String @id @default(uuid())
   submissionId String
@@ -539,4 +562,27 @@ model SyntheticFinancialAdjustment {
  @@index([submissionId, createdAt, id], map: "synthetic_fin_adjustments_submission_idx")
  @@index([receiptId], map: "synthetic_fin_adjustments_receipt_idx")
  @@map("synthetic_financial_adjustments")
+}
+
+/// K21: append-only recollection obligations after a full-stage reversal.
+/// Guarded by trigger synthetic_recollection_guard (one open per stage,
+/// bounded by the reversed amount, settled by a different officer).
+model SyntheticRecollectionEntry {
+ id String @id @default(uuid())
+ recollectionId String
+ submissionId String
+ stage Int
+ receiptId String
+ receiptEvent String @default("RECEIPT")
+ event String
+ amountSen Int
+ actorId String
+ activeRole String
+ reason String?
+ issuingDistrict String?
+ expiresAt DateTime?
+ createdAt DateTime @default(now())
+ @@unique([recollectionId, event], map: "synthetic_recollection_event_key")
+ @@index([submissionId, stage, createdAt], map: "synthetic_recollection_case_idx")
+ @@map("synthetic_recollection_entries")
 }

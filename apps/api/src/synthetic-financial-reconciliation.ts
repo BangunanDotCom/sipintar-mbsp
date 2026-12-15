@@ -46,10 +46,14 @@ export async function reconcileSyntheticLedger(
       createdAt: first.issuedAt,
     } as const;
     expected.push(primary);
-    if (first.settledAt)
+    // K05: the receipt may settle a reissued invoice; the INVOICE slot keeps
+    // the original invoice id.
+    const [receipt] = first.settlements;
+    if (first.settledAt && receipt)
       expected.push({
         ...primary,
         event: "RECEIPT",
+        invoiceId: receipt.invoiceId,
         createdAt: first.settledAt,
       });
   }

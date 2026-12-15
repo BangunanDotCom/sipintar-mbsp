@@ -50,6 +50,21 @@ test.skipIf(!workerUrl)(
       await expect(
         worker.$executeRaw`UPDATE public.training_reminder_outbox SET "recipientId" = '' WHERE false`,
       ).rejects.toThrow(/permission denied/i);
+      // K15 (from PR #88): no temporary DDL, no schema DDL, no role switching.
+      await expect(
+        worker.$executeRaw`CREATE TEMPORARY TABLE staylink_probe (id integer)`,
+      ).rejects.toThrow(/permission denied/i);
+      await expect(
+        worker.$executeRaw`CREATE TABLE public.staylink_probe (id integer)`,
+      ).rejects.toThrow(/permission denied/i);
+      await expect(
+        worker.$executeRawUnsafe(`SET ROLE ${owner.role}`),
+      ).rejects.toThrow(/permission denied/i);
+      const [attributes] = await worker.$queryRaw<{ elevated: boolean; member: boolean }[]>`
+        SELECT (rolsuper OR rolcreaterole OR rolcreatedb OR rolbypassrls) AS elevated,
+          EXISTS (SELECT 1 FROM pg_auth_members WHERE member = r.oid) AS member
+        FROM pg_roles r WHERE rolname = current_user`;
+      expect(attributes).toEqual({ elevated: false, member: false });
 
       const recipient = await db.user.create({
         data: {

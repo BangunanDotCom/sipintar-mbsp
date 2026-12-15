@@ -2,7 +2,10 @@ import type { CompletionState } from "./synthetic-completion.js";
 
 export function overdueTechnicalDepartments(state: CompletionState, now: number) {
   const { referral } = state;
-  if (!referral || state.closed || now < referral.deadline) return [];
+  // F-16: once the Kertas Pertimbangan is submitted for the current referral,
+  // missing comments are recorded in the paper and no longer count as overdue.
+  if (!referral || state.closed || referral.paperSubmitted || now <= referral.deadline)
+    return [];
   return referral.departments.filter((department) => !referral.comments[department]);
 }
 

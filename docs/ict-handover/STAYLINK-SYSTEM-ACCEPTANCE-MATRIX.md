@@ -1,5 +1,7 @@
 # Matriks penerimaan STAYLink MBSP
 
+> **Kemas kini Team 4 (2026-12-15):** Halaman ini mencerminkan keadaan lebih awal. Keadaan semasa cawangan Team 4 (rujukan, SK/SKB/Tangguh/Tolak, surat LATIHAN, penutupan, had jurnal 5,000 acara dan 8 MiB) direkodkan dalam [docs/team4/HANDOVER-STATUS.md](../team4/HANDOVER-STATUS.md). Personal Demo kekal DITANGGUHKAN; Complete Release dan Go Live kekal NO-GO.
+
 Calon PostgreSQL `issue-68-system-consolidation` untuk Issue #68 bermula pada PR #77, SHA `20cf889af36250f9a88e90ee0cfd2b9f6e740ef2`. PR #69, #73, #75 dan #76 berada dalam sejarah Git calon yang sama. Team 2 mengurus kesetaraan Oracle melalui PR #70 dan #74. PR #72 ialah sumber audit. Complete Release dan Go Live kekal **NO-GO**. Personal Demo kekal ditangguhkan. [Issue #68](https://github.com/BangunanDotCom/sipintar-mbsp/issues/68) · [PR #77](https://github.com/BangunanDotCom/sipintar-mbsp/pull/77) · [Spesifikasi K01–K11](https://github.com/BangunanDotCom/sipintar-mbsp/blob/7e4cd53dc3501d809a131bd888d73fd31ea4c450/docs/PHASE1-MBSP-SPECIFICATION.md) · [Daftar keputusan](STAYLINK-OWNER-DECISIONS-CORE.md)
 
 **Diuji sintetik** merujuk skop yang dinyatakan dalam lajur bukti. **Separa** menandakan fungsi latihan atau bukti penerimaan masih kurang. Semua baris memerlukan penerimaan pemilik bagi penggunaan rasmi. Audit PR #72 ialah penilaian terdahulu. Audit bebas Team 3 terhadap P0 pada calon semasa masih terbuka. Kesetaraan fungsi PostgreSQL dalam matriks ini dengan Oracle 19.30 SE2 belum dibuktikan.

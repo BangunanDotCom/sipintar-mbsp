@@ -26,6 +26,24 @@ export const completionPersonas = [
   { role: "KEJURUTERAAN", district: "SPU", label: "kejuruteraan" },
   { role: "URUS_SETIA_JK", district: "SPU", label: "urus-setia" },
   { role: "PEGAWAI_PENANDATANGAN", district: "SPU", label: "penandatangan" },
+  { role: "KEWANGAN", district: "SPU", label: "kewangan" },
+  { role: "REKOD", district: "SPU", label: "rekod" },
+] as const;
+
+// K10: a separate PPSK appointed in SPT accepts registered-case transfers
+// from the SPU PPSK (different authorised officers). Not part of the six
+// completion appointments.
+export const completionTransferPersonas = [
+  { role: "PPSK", district: "SPT", label: "ppsk-spt" },
+] as const;
+
+// K21/K22: synthetic authority officers pending formal MBSP delegation. The
+// senior finance officer approves waivers (separate from KEWANGAN, who
+// reviews); the Director decides exceptional reopening (separate from the
+// PPSK requester and the REKOD reviewer).
+export const completionAuthorityPersonas = [
+  { role: "PEGAWAI_KEWANGAN_KANAN", district: "SPU", label: "kewangan-kanan" },
+  { role: "PENGARAH_BANGUNAN", district: "SPU", label: "pengarah" },
 ] as const;
 
 export function completionBindings(
@@ -35,7 +53,7 @@ export function completionBindings(
     STAYLINK_SYNTHETIC_COMPLETION: "true",
     STAYLINK_SYNTHETIC_COMPLETION_ASSIGNMENTS: JSON.stringify(
       Object.fromEntries(
-        completionPersonas.map(({ role, label }) => [
+        [...completionPersonas, ...completionAuthorityPersonas].map(({ role, label }) => [
           role,
           accounts.find((item) => item.label === label)!.id,
         ]),
@@ -43,6 +61,26 @@ export function completionBindings(
     ),
   };
 }
+
+// K09 / Phase D: feature flags a Completion demo needs to reach decision,
+// letters, stage-2 billing, closure, records and refunds without operator-only
+// configuration. Written to demo.env, separate from the verified portal.env.
+// BKT attachments (needs the scan worker) and e-mail reminders (needs SMTP and
+// the outbox worker) stay off; enable them only where those services run.
+export const completionDemoFlags = {
+  STAYLINK_SYNTHETIC_BKT: "true",
+  STAYLINK_SYNTHETIC_BKT_ATTACHMENTS: "false",
+  STAYLINK_SYNTHETIC_RECORDS: "true",
+  STAYLINK_SYNTHETIC_REOPEN: "true",
+  STAYLINK_SYNTHETIC_FINANCIAL_ADJUSTMENTS: "true",
+  STAYLINK_SYNTHETIC_CASE_TRANSFERS: "true",
+  // K10: registered cases may move between districts (source PPSK requests,
+  // destination PPSK accepts).
+  STAYLINK_SYNTHETIC_REGISTERED_TRANSFERS: "true",
+  STAYLINK_SYNTHETIC_REMINDERS: "false",
+  // Simulated stage-2 fee in sen. Not an MBSP tariff and never a real charge.
+  STAYLINK_SYNTHETIC_SECOND_UNIT_FEE_SEN: "5000",
+} as const;
 
 export function kitBindingLine(key: string, value: string | undefined) {
   return `export ${key}=${key === "STAYLINK_SYNTHETIC_COMPLETION_ASSIGNMENTS" ? "'" + value + "'" : value}
@@ -63,7 +101,9 @@ export const trainingPersonas = (database: string) =>
               { role: "PIC_KAWASAN", district: "SPS", label: "pic-sps" },
             ] as const)
           : []),
-        ...(isCompletionFixture(database) ? completionPersonas : []),
+        ...(isCompletionFixture(database)
+          ? [...completionPersonas, ...completionTransferPersonas, ...completionAuthorityPersonas]
+          : []),
       ] as const)
     : personas;
 
@@ -131,6 +171,8 @@ const account = z.object({
     "pic-spt",
     "pic-sps",
     ...completionPersonas.map(({ label }) => label),
+    "ppsk-spt",
+    ...completionAuthorityPersonas.map(({ label }) => label),
     "wakil",
     "pentadbir",
   ]),
@@ -141,12 +183,13 @@ const account = z.object({
     "WAKIL_SYARIKAT",
     "PENTADBIR_ICT",
     ...completionPersonas.map(({ role }) => role),
+    ...completionAuthorityPersonas.map(({ role }) => role),
   ]),
   id: z.uuid(),
   email: z
     .string()
     .regex(
-      /^uat-[a-f0-9]{12}-(?:pemohon|pic-spu|ppsk|pic-spt|pic-sps|wakil|pentadbir|perancang|kejuruteraan|urus-setia|penandatangan)@example\.test$/,
+      /^uat-[a-f0-9]{12}-(?:pemohon|pic-spu|ppsk|pic-spt|pic-sps|ppsk-spt|kewangan-kanan|pengarah|wakil|pentadbir|perancang|kejuruteraan|urus-setia|penandatangan|kewangan|rekod)@example\.test$/,
     ),
   password: z.string().regex(/^Aa1![a-f0-9]{36}$/),
   mfaSecretBase32: z
@@ -161,7 +204,7 @@ const manifestSchema = z.strictObject({
 });
 const kitSchema = z.object({
   loginUrl: z.url().optional(),
-  accounts: z.array(account).max(11),
+  accounts: z.array(account).max(16),
   scenarios: z
     .array(
       z.object({

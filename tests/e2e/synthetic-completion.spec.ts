@@ -91,24 +91,36 @@ test("PPSK filters and downloads the district summary via HTTPS", async ({ page 
   const queue = page.getByRole("heading", {name:"Tugasan keputusan latihan"}).locator("..");
   await expect(queue).toBeVisible();
   await queue.getByLabel("Status kes latihan").selectOption("closed");
-  await expect(queue.getByText(/1 ditutup/)).toBeVisible();
+  // The API journey also closes synthetic clone cases (K13/K14 fixtures), so
+  // the UI must agree with the district-wide closed total from the API.
+  const summary = (await (await page.request.get("/api/synthetic-portal/completion/queue?view=closed")).json()) as
+    { summary: { closed: number } };
+  expect(summary.summary.closed).toBeGreaterThanOrEqual(1);
+  await expect(queue.getByText(`${summary.summary.closed} ditutup`, { exact: true })).toBeVisible();
   const download = page.waitForEvent("download");
   await queue.getByRole("link", {name:"Muat turun ringkasan daerah CSV"}).click();
   expect((await download).suggestedFilename()).toBe("staylink-latihan-SPU-closed.csv");
   await page.getByText("Arkib kes latihan ditutup",{exact:true}).click();
   await expect(page.getByText("SPU · Halaman 1",{exact:true})).toBeVisible();
-  await page.getByText("Lejar kewangan latihan",{exact:true}).click();
-  await expect(page.getByText(/Peringkat 1 · Resit · 5000 sen/)).toBeVisible();
-  await expect(page.getByText(/Catatan belum dipindah: 0. Percanggahan: 0/)).toBeVisible();
+  // The API journey also leaves closed clone fixtures (K10/K13/K14) in SPU;
+  // scope the archive checks to the journey case, the only one with BKT files.
+  const archived = page.getByRole("article", { name: /^Serahan sintetik / });
+  const journey = process.env.STAYLINK_SYNTHETIC_BKT_ATTACHMENTS === "true"
+    ? archived.filter({ hasText: "Versi-ganti.pdf" })
+    : archived.first();
+  await expect(journey).toHaveCount(1);
+  await journey.getByText("Lejar kewangan latihan",{exact:true}).click();
+  await expect(journey.getByText(/Peringkat 1 · Resit · 5000 sen/)).toBeVisible();
+  await expect(journey.getByText(/Catatan belum dipindah: 0. Percanggahan: 0/)).toBeVisible();
   if (process.env.STAYLINK_SYNTHETIC_FINANCIAL_ADJUSTMENTS === "true") {
-    await page.getByRole("button", { name: "Buka butiran invois" }).click();
-    await page.getByText("Permintaan dan penyata pelarasan latihan", { exact: true }).click();
+    await journey.getByRole("button", { name: "Buka butiran invois" }).click();
+    await journey.getByText("Permintaan dan penyata pelarasan latihan", { exact: true }).click();
     const financeExport = page.waitForEvent("download");
-    await page.getByRole("link", { name: "Muat turun penyata CSV pelarasan" }).click();
+    await journey.getByRole("link", { name: "Muat turun penyata CSV pelarasan" }).click();
     expect((await financeExport).suggestedFilename()).toBe("penyata-pelarasan-latihan.csv");
   }
   if (process.env.STAYLINK_SYNTHETIC_BKT_ATTACHMENTS === "true") {
-    const bkt = page.getByRole("region", { name:"Lampiran BKT latihan" });
+    const bkt = journey.getByRole("region", { name:"Lampiran BKT latihan" });
     const replaced = bkt.getByRole("listitem").filter({hasText:"Latihan.pdf"});
     const current = bkt.getByRole("listitem").filter({hasText:"Versi-ganti.pdf"});
     await expect(replaced).toContainText("Diganti");
@@ -119,12 +131,12 @@ test("PPSK filters and downloads the district summary via HTTPS", async ({ page 
     await current.getByRole("link",{name:"Muat turun PDF"}).click();
     expect((await bktPdf).suggestedFilename()).toBe("lampiran-bkt-latihan.pdf");
   }
-  await page.getByText("Jadual konsolidasi teknikal latihan", { exact: true }).click();
-  await expect(page.getByText(/Snapshot Kertas Pertimbangan v/)).toBeVisible();
+  await journey.getByText("Jadual konsolidasi teknikal latihan", { exact: true }).click();
+  await expect(journey.getByText(/Snapshot Kertas Pertimbangan v/)).toBeVisible();
   if (process.env.STAYLINK_SYNTHETIC_RECORDS === "true") {
-    await page.getByText("Daftar kawalan rekod latihan",{exact:true}).click();
-    await expect(page.getByText("Rekod ditahan",{exact:true})).toBeVisible();
-    await expect(page.getByText("Draf susulan tersedia kepada pemohon. Rekod asal kekal ditutup.")).toBeVisible();
+    await journey.getByText("Daftar kawalan rekod latihan",{exact:true}).click();
+    await expect(journey.getByText("Rekod ditahan",{exact:true})).toBeVisible();
+    await expect(journey.getByText("Draf susulan tersedia kepada pemohon. Rekod asal kekal ditutup.")).toBeVisible();
   }
 
 

@@ -1,5 +1,7 @@
 # Kelengkapan Fasa 1 untuk penerimaan Personal Demo
 
+> **Kemas kini Team 4 (2026-12-15):** Halaman ini mencerminkan keadaan lebih awal. Keadaan semasa cawangan Team 4 (rujukan, SK/SKB/Tangguh/Tolak, surat LATIHAN, penutupan, had jurnal 5,000 acara dan 8 MiB) direkodkan dalam [docs/team4/HANDOVER-STATUS.md](../team4/HANDOVER-STATUS.md). Personal Demo kekal DITANGGUHKAN; Complete Release dan Go Live kekal NO-GO.
+
 Penilaian berasaskan Demo Release 1.0, PR #65 dan aliran yang dapat dikesan dalam kod aplikasi. “Lengkap untuk latihan” bermaksud fungsi boleh diuji dengan data sintetik. Penerimaan pegawai, status operasi dan kelulusan JTIK ditentukan berasingan. [Pelan Fasa 1](../STAYLINK-PHASE1-MULTIWORKSTREAM-ICT-HANDOVER.md) · [Keputusan pemilik MBSP-01 hingga MBSP-08](OWNER-DECISION-PACK.md)
 
 | Fungsi | Status | Bukti atau jurang |

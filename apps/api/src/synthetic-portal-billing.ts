@@ -1,21 +1,31 @@
 import { enqueueCaseReminder } from "./training-case-reminders.js";
 import { trainingRemindersEnabled } from "./training-reminders.js";
 import { recordSyntheticFinancialEntry } from "./synthetic-financial-journal.js";
+import { recordInvoiceVersion, voidInvoiceVersion } from "./synthetic-invoice-versions.js";
 import { createHmac, randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { applicant } from "./application-drafts.js";
 import { requireSyntheticSnapshotAuthority } from "./synthetic-submissions.js";
-import { fail } from "./auth.js";
+import { fail, session } from "./auth.js";
+import {
+  lockFinanceCase,
+  syntheticFinanceAssignment,
+  syntheticFinanceOfficer,
+} from "./synthetic-finance-officer.js";
 import { db } from "./core.js";
 import { authorizedDraft } from "./premise-floors.js";
 import {
+  activeMockInvoice,
   callbackSchema,
   issueMockInvoice,
+  maxMockReissues,
   mockInvoiceSchema,
+  mockVoidSchema,
   reconcileMockCallback,
   verifyMockCallback,
+  voidMockInvoice,
   type MockLedger,
 } from "./synthetic-billing.js";
 import {
@@ -28,13 +38,27 @@ import {
 
 const issued = "SYNTHETIC_PORTAL_INVOICE_ISSUED";
 const settled = "SYNTHETIC_PORTAL_INVOICE_SETTLED";
+const voided = "SYNTHETIC_PORTAL_INVOICE_VOIDED";
 const params = z.strictObject({ id: z.uuid() });
-const billingBody = z.strictObject({
-  action: z.enum(["ISSUE", "SIMULATE_SETTLEMENT"]),
-});
+const billingBody = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.enum(["ISSUE", "SIMULATE_SETTLEMENT"]) }),
+  z.strictObject({
+    action: z.literal("VOID"),
+    reason: z.string().trim().min(5).max(500),
+  }),
+]);
 const callbackBody = z.strictObject({ payload: z.string().max(4096) });
 const minute = 60_000;
+// Original + reissues, one void per superseded invoice, one receipt.
+const maxEvents = 2 * (maxMockReissues + 1) + 1;
 
+/**
+ * Rebuilds the stage-1 ledger from the immutable audit log, oldest first.
+ * K05: every invoice except the latest must have been voided after expiry,
+ * and at most one receipt may exist, for the latest (non-voided) invoice.
+ * The reminder worker's scoped view (outboxId) cannot read void events, so
+ * there the chain is only checked for receipt placement.
+ */
 export async function legacyFirstPayment(
   tx: Prisma.TransactionClient,
   id: string,
@@ -44,43 +68,74 @@ export async function legacyFirstPayment(
     ? await tx.$queryRaw<{ action: string; metadata: Prisma.JsonValue; createdAt: Date }[]>`
         SELECT action, metadata, "createdAt"
         FROM public.staylink_outbox_claimed_events(${outboxId}::text)
-        WHERE action IN (${issued}, ${settled}) LIMIT 3`
+        WHERE action IN (${issued}, ${settled})
+        ORDER BY "createdAt", id LIMIT ${maxEvents + 1}`
     : await tx.auditLog.findMany({
-    where: {
-      target: id,
-      outcome: "SUCCESS",
-      action: { in: [issued, settled] },
-    },
-    select: { action: true, metadata: true, createdAt: true },
-    take: 3,
-  });
+        where: {
+          target: id,
+          outcome: "SUCCESS",
+          action: { in: [issued, settled, voided] },
+        },
+        select: { action: true, metadata: true, createdAt: true },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+        take: maxEvents + 1,
+      });
   const invoices = events
     .filter((row) => row.action === issued)
     .map((row) => mockInvoiceSchema.safeParse(row.metadata));
   const receipts = events
     .filter((row) => row.action === settled)
     .map((row) => callbackSchema.safeParse(row.metadata));
+  const voids = events
+    .filter((row) => row.action === voided)
+    .map((row) => mockVoidSchema.safeParse(row.metadata));
   if (
-    invoices.length > 1 ||
+    events.length > maxEvents ||
+    invoices.length > maxMockReissues + 1 ||
     receipts.length > 1 ||
     invoices.some((item) => !item.success || item.data.submissionId !== id) ||
-    receipts.some((item) => !item.success)
+    receipts.some((item) => !item.success) ||
+    voids.some((item) => !item.success)
   )
     fail(409, "Sejarah lejar sintetik tidak konsisten.");
-  const invoice = invoices[0]?.data;
+  const issuedRows = invoices.map((item) => item.data!);
+  const voidRows = voids.map((item) => item.data!);
+  const ids = issuedRows.map((row) => row.id);
+  const last = issuedRows.at(-1);
+  if (
+    new Set(ids).size !== ids.length ||
+    issuedRows.some(
+      (row) =>
+        row.caseId !== issuedRows[0].caseId ||
+        row.unitIds.join() !== issuedRows[0].unitIds.join() ||
+        row.amountSen !== issuedRows[0].amountSen,
+    ) ||
+    new Set(voidRows.map((row) => row.invoiceId)).size !== voidRows.length ||
+    voidRows.some((row) => {
+      const invoice = issuedRows.find((item) => item.id === row.invoiceId);
+      return !invoice || row.voidedAt < invoice.expiresAt;
+    }) ||
+    (!outboxId &&
+      issuedRows
+        .slice(0, -1)
+        .some((row) => !voidRows.some((item) => item.invoiceId === row.id)))
+  )
+    fail(409, "Rantaian pembatalan invois sintetik tidak konsisten.");
   const receipt = receipts[0]?.data;
   if (
     receipt &&
-    (!invoice ||
-      receipt.invoiceId !== invoice.id ||
-      receipt.eventId !== invoice.id ||
-      receipt.amountSen !== invoice.amountSen ||
-      receipt.providerReference !== `SYNTHETIC-${invoice.id}`)
+    (!last ||
+      receipt.invoiceId !== last.id ||
+      receipt.eventId !== last.id ||
+      receipt.amountSen !== last.amountSen ||
+      receipt.providerReference !== `SYNTHETIC-${last.id}` ||
+      voidRows.some((row) => row.invoiceId === last.id))
   )
     fail(409, "Padanan lejar sintetik tidak konsisten.");
   return {
-    invoices: invoice ? [invoice] : [],
+    invoices: issuedRows,
     settlements: receipt ? [receipt] : [],
+    voids: voidRows,
     issuedAt: events.find((event) => event.action === issued)?.createdAt,
     settledAt: events.find((event) => event.action === settled)?.createdAt,
   };
@@ -93,10 +148,25 @@ export async function firstPaymentSettled(
   return (await legacyFirstPayment(tx, id)).settlements.length === 1;
 }
 
+function invoiceStatus(
+  ledger: MockLedger,
+  invoice: MockLedger["invoices"][number],
+  now: number,
+) {
+  return ledger.settlements.some((row) => row.invoiceId === invoice.id)
+    ? ("SETTLED" as const)
+    : (ledger.voids ?? []).some((row) => row.invoiceId === invoice.id)
+      ? ("VOIDED" as const)
+      : now >= invoice.expiresAt
+        ? ("EXPIRED" as const)
+        : ("ISSUED" as const);
+}
+
 function invoiceView(ledger: MockLedger) {
-  const invoice = ledger.invoices[0];
-  if (!invoice) return { invoice: null };
-  const receipt = ledger.settlements[0];
+  const invoice = ledger.invoices.at(-1);
+  if (!invoice) return { invoice: null, history: [] };
+  const now = Date.now();
+  const receipt = ledger.settlements.find((row) => row.invoiceId === invoice.id);
   return {
     invoice: {
       id: invoice.id,
@@ -104,13 +174,18 @@ function invoiceView(ledger: MockLedger) {
       amountSen: invoice.amountSen,
       currency: invoice.currency,
       expiresAt: invoice.expiresAt,
-      status: receipt
-        ? "SETTLED"
-        : Date.now() >= invoice.expiresAt
-          ? "EXPIRED"
-          : "ISSUED",
+      status: invoiceStatus(ledger, invoice, now),
       providerReference: receipt?.providerReference ?? null,
     },
+    history: ledger.invoices.map((row) => ({
+      id: row.id,
+      amountSen: row.amountSen,
+      expiresAt: row.expiresAt,
+      status: invoiceStatus(ledger, row, now),
+      voidReason:
+        (ledger.voids ?? []).find((item) => item.invoiceId === row.id)
+          ?.reason ?? null,
+    })),
   };
 }
 
@@ -122,10 +197,13 @@ async function storeReconciliation(
   signature: string,
   secret: Buffer,
   actorId: string | null,
+  activeRole: string | null = actorId ? "PPSK" : null,
 ) {
-  const invoice = ledger.invoices[0];
   const verified = verifyMockCallback(payload, signature, secret);
   if (verified.status !== "VERIFIED") fail(401, "Callback sintetik tidak sah.");
+  const invoice = ledger.invoices.find(
+    (row) => row.id === verified.event.invoiceId,
+  );
   if (
     !invoice ||
     verified.event.eventId !== invoice.id ||
@@ -140,17 +218,30 @@ async function storeReconciliation(
     secret,
     Date.now(),
   );
+  if (result.status === "VOIDED")
+    fail(409, "Invois sintetik telah dibatalkan. Gunakan invois ganti.");
+  if (result.status === "DUPLICATE_PAYMENT")
+    fail(409, "Bayaran peringkat pertama telah direkodkan. Bayaran berganda ditolak.");
   if (result.status !== "REPLAY" && result.status !== "SETTLED")
     fail(409, "Padanan atau tempoh invois sintetik tidak sah.");
   if (result.status === "SETTLED") {
-    const receipt = result.ledger.settlements[0];
-    await recordSyntheticFinancialEntry(tx, {
-      submissionId:id, invoiceId:receipt.invoiceId, stage:1, event:"RECEIPT", amountSen:receipt.amountSen,
-    });
+    const receipt = result.ledger.settlements.at(-1)!;
+    const original = ledger.invoices[0].id;
+    await recordSyntheticFinancialEntry(
+      tx,
+      {
+        submissionId: id,
+        invoiceId: receipt.invoiceId,
+        stage: 1,
+        event: "RECEIPT",
+        amountSen: receipt.amountSen,
+      },
+      receipt.invoiceId === original ? undefined : original,
+    );
     await tx.auditLog.create({
       data: {
         actorId,
-        activeRole: actorId ? "PPSK" : null,
+        activeRole,
         action: settled,
         target: id,
         metadata: receipt,
@@ -167,6 +258,65 @@ export async function syntheticBillingRoutes(
   const configured = process.env.STAYLINK_SYNTHETIC_CALLBACK_KEY;
   if (!configured || !/^[a-f0-9]{64}$/.test(configured)) return;
   const secret = Buffer.from(configured, "hex");
+
+
+  async function collect(
+    tx: Prisma.TransactionClient,
+    id: string,
+    ledger: MockLedger,
+    body: z.infer<typeof billingBody>,
+    actor: { userId: string; role: string },
+  ) {
+    if (body.action === "VOID") {
+      const output = voidMockInvoice(true, ledger, body.reason, Date.now());
+      if (output.status === "NOT_EXPIRED")
+        fail(409, "Hanya invois yang telah tamat tempoh boleh dibatalkan.");
+      if (output.status === "ALREADY_SETTLED")
+        fail(409, "Invois yang telah dijelaskan tidak boleh dibatalkan.");
+      if (output.status !== "VOIDED")
+        fail(409, "Tiada invois aktif untuk dibatalkan.");
+      // K11: the structured version is voided (one-way) before the audit event.
+      await voidInvoiceVersion(tx, id, {
+        invoiceId: output.void.invoiceId,
+        voidedBy: actor.userId,
+        voidReason: output.void.reason,
+      });
+      await tx.auditLog.create({
+        data: {
+          actorId: actor.userId,
+          activeRole: actor.role,
+          action: voided,
+          target: id,
+          metadata: output.void,
+        },
+      });
+      return { ...invoiceView(output.ledger), result: output.status };
+    }
+    const invoice = activeMockInvoice(ledger);
+    if (!invoice) fail(409, "Jana invois sintetik dahulu.");
+    const payload = JSON.stringify({
+      invoiceId: invoice.id,
+      eventId: invoice.id,
+      providerReference: `SYNTHETIC-${invoice.id}`,
+      currency: invoice.currency,
+      amountSen: invoice.amountSen,
+      outcome: "SETTLED",
+    });
+    const signature = createHmac("sha256", secret)
+      .update(payload)
+      .digest("hex");
+    const reconciled = await storeReconciliation(
+      tx,
+      id,
+      ledger,
+      payload,
+      signature,
+      secret,
+      actor.userId,
+      actor.role,
+    );
+    return reconciled;
+  }
 
   portal.get("/drafts/:id/billing", async (req) => {
     const { userId } = await applicant(req);
@@ -188,20 +338,58 @@ export async function syntheticBillingRoutes(
   });
 
   portal.get("/reviews/:id/billing", async (req) => {
-    const officer = await syntheticReviewOfficer(req);
     const { id } = params.parse(req.params);
+    if ((await session(req)).activeRole === "KEWANGAN") {
+      const finance = await syntheticFinanceOfficer(req);
+      return db.$transaction(async (tx) => {
+        const { state } = await lockFinanceCase(tx, id, finance, {
+          forWrite: false,
+        });
+        if (state.status !== "REGISTERED")
+          fail(404, "Tugasan sintetik tidak ditemui.");
+        return {
+          ...invoiceView(await legacyFirstPayment(tx, id)),
+          collector: "KEWANGAN",
+        };
+      });
+    }
+    const officer = await syntheticReviewOfficer(req);
     return db.$transaction(async (tx) => {
       await lockSyntheticReview(tx, id, officer);
-      return invoiceView(await legacyFirstPayment(tx, id));
+      return {
+        ...invoiceView(await legacyFirstPayment(tx, id)),
+        collector: syntheticFinanceAssignment() ? "KEWANGAN" : "PPSK",
+      };
     });
   });
 
   portal.post("/reviews/:id/billing", { bodyLimit: 1024 }, async (req) => {
+    const { id } = params.parse(req.params);
+    const body = billingBody.parse(req.body);
+    const { action } = body;
+    // K06: with a Finance appointment, PPSK only issues; Finance collects
+    // and voids. Without one (non-sandbox hosts) PPSK keeps every action.
+    const segregated = syntheticFinanceAssignment() !== null;
+    if (segregated && action !== "ISSUE") {
+      if ((await session(req)).activeRole !== "KEWANGAN")
+        fail(403, "Tindakan kutipan latihan memerlukan Pegawai Kewangan.");
+      const finance = await syntheticFinanceOfficer(req);
+      return db.$transaction(async (tx) => {
+        const { state } = await lockFinanceCase(tx, id, finance);
+        if (state.status !== "REGISTERED")
+          fail(409, "Daftar keputusan sintetik dahulu.");
+        const ledger = await legacyFirstPayment(tx, id);
+        const result = await collect(tx, id, ledger, body, {
+          userId: finance.operator.userId,
+          role: finance.role,
+        });
+        await lockFinanceCase(tx, id, finance, { forWrite: false });
+        return result;
+      });
+    }
     const officer = await syntheticReviewOfficer(req);
     if (officer.role !== "PPSK")
       fail(403, "Tindakan kewangan latihan memerlukan PPSK.");
-    const { id } = params.parse(req.params);
-    const { action } = billingBody.parse(req.body);
     return db.$transaction(async (tx) => {
       const { state, snapshot } = await lockSyntheticReview(tx, id, officer);
       const ledger = await legacyFirstPayment(tx, id);
@@ -224,11 +412,33 @@ export async function syntheticBillingRoutes(
           now + options.ttlMinutes * minute,
           now,
         );
+        if (output.status === "EXPIRED_NOT_VOIDED")
+          fail(409, "Invois sintetik telah tamat tempoh. Batalkan dengan sebab sebelum invois ganti dijana.");
+        if (output.status === "ALREADY_SETTLED")
+          fail(409, "Bayaran peringkat pertama telah direkodkan. Invois baharu tidak dijana.");
+        if (output.status === "REISSUE_LIMIT")
+          fail(409, "Had penjanaan semula invois sintetik telah dicapai.");
         if (output.status !== "ISSUED" && output.status !== "REPLAY")
           fail(409, "Invois sintetik tidak dapat dijana.");
-        if (output.status === "ISSUED") {
+        const reissue = ledger.invoices.length > 0;
+        if (output.status === "ISSUED" && !reissue) {
+          // The journal keeps one immutable INVOICE row per stage; a reissue
+          // is recorded only in the append-only audit log (K05).
           await recordSyntheticFinancialEntry(tx, {
             submissionId:id, invoiceId:output.invoice.id, stage:1, event:"INVOICE", amountSen:output.invoice.amountSen,
+          });
+        }
+        if (output.status === "ISSUED") {
+          // K11: durable version row (original or replacement of the voided
+          // version) before the audit event it is projected from.
+          await recordInvoiceVersion(tx, {
+            submissionId: id,
+            invoiceId: output.invoice.id,
+            stage: 1,
+            amountSen: output.invoice.amountSen,
+            expiresAt: new Date(output.invoice.expiresAt),
+            issuedBy: officer.operator.userId,
+            issuingDistrict: officer.district,
           });
           await tx.auditLog.create({
             data: {
@@ -246,6 +456,7 @@ export async function syntheticBillingRoutes(
         }
         if (output.status === "ISSUED" && trainingRemindersEnabled()) {
           await enqueueCaseReminder(tx, id, "CASE_FIRST_PAYMENT", {
+            ...(reissue ? { key: output.invoice.id } : {}),
             context: { reference: output.invoice.id },
             availableAt: new Date(output.invoice.expiresAt),
           });
@@ -253,28 +464,10 @@ export async function syntheticBillingRoutes(
         await lockSyntheticOfficer(tx, officer);
         return { ...invoiceView(output.ledger), result: output.status };
       }
-      const invoice = ledger.invoices[0];
-      if (!invoice) fail(409, "Jana invois sintetik dahulu.");
-      const payload = JSON.stringify({
-        invoiceId: invoice.id,
-        eventId: invoice.id,
-        providerReference: `SYNTHETIC-${invoice.id}`,
-        currency: invoice.currency,
-        amountSen: invoice.amountSen,
-        outcome: "SETTLED",
+      const reconciled = await collect(tx, id, ledger, body, {
+        userId: officer.operator.userId,
+        role: officer.role,
       });
-      const signature = createHmac("sha256", secret)
-        .update(payload)
-        .digest("hex");
-      const reconciled = await storeReconciliation(
-        tx,
-        id,
-        ledger,
-        payload,
-        signature,
-        secret,
-        officer.operator.userId,
-      );
       await lockSyntheticOfficer(tx, officer);
       return reconciled;
     });

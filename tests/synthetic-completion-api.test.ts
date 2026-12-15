@@ -4,10 +4,13 @@ import { deliverTrainingReminders } from "../apps/api/src/training-reminders";
 import { afterAll, expect, it, vi } from "vitest";
 import { readFile } from "node:fs/promises";
 import { reconcileSyntheticLedger } from "../apps/api/src/synthetic-financial-reconciliation";
+import { reconcileInvoiceVersions } from "../apps/api/src/synthetic-invoice-versions";
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { buildApp } from "../apps/api/src/app";
 import { totp } from "../apps/api/src/auth";
 import { db } from "../apps/api/src/core";
+import { caseDistrict } from "../apps/api/src/synthetic-review-routing";
+import { technicalReferralDeadline } from "../packages/shared/src/synthetic-completion";
 import { inspectDemoHost } from "../apps/api/src/demo-host-config.mjs";
 
 const kitFile = process.env.STAYLINK_COMPLETION_KIT_FILE;
@@ -43,7 +46,7 @@ it.runIf(Boolean(kitFile))(
     for (const key of flags) process.env[key]="true";
     const app = await buildApp();
     try {
-      expect(kit.accounts).toHaveLength(11);
+      expect(kit.accounts).toHaveLength(16);
       let sequence = 0;
       const signIn = async (label: string) => {
         const account = kit.accounts.find((item) => item.label === label)!;
@@ -105,6 +108,8 @@ it.runIf(Boolean(kitFile))(
         engineering,
         council,
         signer,
+        finance,
+        recordsOfficer,
       ] = await Promise.all(
         [
           "pemohon",
@@ -116,8 +121,12 @@ it.runIf(Boolean(kitFile))(
           "kejuruteraan",
           "urus-setia",
           "penandatangan",
+          "kewangan",
+          "rekod",
         ].map(signIn),
       );
+      // K21/K22 synthetic authority officers.
+      const [director, seniorFinance] = await Promise.all(["pengarah", "kewangan-kanan"].map(signIn));
       const draft = kit.scenarios
         .find(({ id }) => id === "single-unit")!
         .draftPath.split("/")[3];
@@ -191,7 +200,9 @@ it.runIf(Boolean(kitFile))(
         await db.$executeRaw`CREATE TRIGGER finance_fixture_abort BEFORE INSERT ON synthetic_financial_entries
           FOR EACH ROW EXECUTE FUNCTION finance_fixture_abort()`;
         try {
-          const failed=await post(review+"/billing",ppsk,{action:"SIMULATE_SETTLEMENT"});
+          // K06: PPSK issues the invoice; only Finance may collect it.
+          expect((await post(review+"/billing",ppsk,{action:"SIMULATE_SETTLEMENT"})).statusCode).toBe(403);
+          const failed=await post(review+"/billing",finance,{action:"SIMULATE_SETTLEMENT"});
           expect(failed.statusCode).toBe(500);
           expect(await db.syntheticFinancialEntry.count({where:{submissionId:id}})).toBe(1);
           expect(await db.auditLog.count({where:{target:id,action:"SYNTHETIC_PORTAL_INVOICE_SETTLED"}})).toBe(0);
@@ -201,9 +212,71 @@ it.runIf(Boolean(kitFile))(
       } finally {
         await db.$executeRaw`DROP FUNCTION finance_fixture_abort()`;
       }
+      {
+        // K06 authorization matrix for Finance and Records (synthetic accounts only).
+        const label = (l: string) => kit.accounts.find((a) => a.label === l)!.id;
+        const financeId = label("kewangan"), recordsId = label("rekod");
+        const grant = (userId: string, roleId: string) =>
+          db.userRoleAssignment.findFirstOrThrow({ where: { userId, roleId, districtId: "SPU" } });
+        const financeGrant = await grant(financeId, "KEWANGAN");
+        const recordsGrant = await grant(recordsId, "REKOD");
+        const billingRead = (headers: typeof owner) => app.inject({ url: review + "/billing", headers, remoteAddress: "192.0.2.245" });
+        expect((await billingRead(finance)).json()).toMatchObject({ collector: "KEWANGAN", invoice: { status: "ISSUED" } });
+        // Separation of duties.
+        expect((await post(review + "/billing", finance, { action: "ISSUE" })).statusCode).toBe(403);
+        expect((await post(review + "/billing", recordsOfficer, { action: "SIMULATE_SETTLEMENT" })).statusCode).toBe(403);
+        expect((await command(finance, 0, "CLOSE")).statusCode).toBe(403);
+        expect((await command(recordsOfficer, 0, "SETTLE_SECOND")).statusCode).toBe(403);
+        expect((await command(recordsOfficer, 0, "CLOSE")).statusCode).toBe(409);
+        expect((await command(ppsk, 0, "SETTLE_SECOND")).statusCode).toBe(404);
+        // Cross-district appointment: the same officer appointed to SPT only has no SPU authority.
+        for (const [g, check] of [
+          [financeGrant, async () => (await billingRead(finance)).statusCode],
+          [recordsGrant, async () => (await command(recordsOfficer, 0, "CLOSE")).statusCode],
+        ] as const) {
+          await db.userRoleAssignment.update({ where: { id: g.id }, data: { districtId: "SPT" } });
+          try { expect(await check()).toBe(404); }
+          finally { await db.userRoleAssignment.update({ where: { id: g.id }, data: { districtId: "SPU" } }); }
+          // Expired appointment.
+          await db.userRoleAssignment.update({ where: { id: g.id }, data: { endsAt: new Date(Date.now() - 60_000) } });
+          try { expect([403, 404]).toContain(await check()); }
+          finally { await db.userRoleAssignment.update({ where: { id: g.id }, data: { endsAt: g.endsAt } }); }
+        }
+        expect((await billingRead(finance)).statusCode).toBe(200);
+        // Revoked session: a second Finance session is revoked; the original keeps working.
+        const before = new Set((await db.session.findMany({ where: { userId: financeId }, select: { id: true } })).map((r) => r.id));
+        // TOTP codes are single-use per 30 s step; wait for the next step.
+        await new Promise((done) => setTimeout(done, 30_000 - (Date.now() % 30_000) + 250));
+        const second = await signIn("kewangan");
+        const added = (await db.session.findMany({ where: { userId: financeId }, select: { id: true } })).filter((r) => !before.has(r.id));
+        expect(added).toHaveLength(1);
+        expect((await billingRead(second)).statusCode).toBe(200);
+        await db.session.update({ where: { id: added[0].id }, data: { expiresAt: new Date(Date.now() - 1000) } });
+        expect((await billingRead(second)).statusCode).toBe(401);
+        expect((await post(review + "/billing", second, { action: "SIMULATE_SETTLEMENT" })).statusCode).toBe(401);
+        expect((await billingRead(finance)).statusCode).toBe(200);
+        // Final database-time authority gate: the appointment ends during the write,
+        // so the closing recheck refuses and the whole settlement rolls back.
+        await db.$executeRawUnsafe(`CREATE FUNCTION team4_finance_revoke() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN IF NEW.event = 'RECEIPT' THEN
+            UPDATE user_role_assignments SET "endsAt" = clock_timestamp() AT TIME ZONE 'UTC' WHERE id = '${financeGrant.id}';
+          END IF; RETURN NEW; END $$`);
+        try {
+          await db.$executeRaw`CREATE TRIGGER team4_finance_revoke AFTER INSERT ON synthetic_financial_entries
+            FOR EACH ROW EXECUTE FUNCTION team4_finance_revoke()`;
+          const revoked = await post(review + "/billing", finance, { action: "SIMULATE_SETTLEMENT" });
+          expect(revoked.statusCode).toBe(403);
+        } finally {
+          await db.$executeRaw`DROP TRIGGER IF EXISTS team4_finance_revoke ON synthetic_financial_entries`;
+          await db.$executeRaw`DROP FUNCTION team4_finance_revoke()`;
+        }
+        expect(await db.syntheticFinancialEntry.count({ where: { submissionId: id } })).toBe(1);
+        expect(await db.auditLog.count({ where: { target: id, action: "SYNTHETIC_PORTAL_INVOICE_SETTLED" } })).toBe(0);
+        expect((await db.userRoleAssignment.findUniqueOrThrow({ where: { id: financeGrant.id } })).endsAt).toEqual(financeGrant.endsAt);
+      }
       expect(
         (
-          await post(review + "/billing", ppsk, {
+          await post(review + "/billing", finance, {
             action: "SIMULATE_SETTLEMENT",
           })
         ).statusCode,
@@ -353,8 +426,9 @@ it.runIf(Boolean(kitFile))(
       })).statusCode).toBe(200);
       phaseOffset++;
       try {
-        const deadline = openedAt + 7 * 86_400_000;
-        for (const [timestamp, expected] of [[deadline-1,0],[deadline,1],[deadline+1,1]]) {
+        // K07: due at 23:59:59.999 Malaysia time on day seven after the referral date.
+        const deadline = technicalReferralDeadline(openedAt);
+        for (const [timestamp, expected] of [[deadline-1,0],[deadline,0],[deadline+1,1]]) {
           const clock = vi.spyOn(Date,"now").mockReturnValue(timestamp);
           try {
             const detail = await app.inject({url:completion,headers:pic});
@@ -498,6 +572,8 @@ it.runIf(Boolean(kitFile))(
       });
       const exerciseSkb = process.env.STAYLINK_SKB_MAIL_FIXTURE === "true";
       const skbDate = new Date(Date.now() + 24 * 3_600_000).toISOString().slice(0,10);
+      // K03: the committee sets the Tangguh period.
+      const tangguhUntil = new Date(Date.now() + 14 * 86_400_000).toISOString().slice(0,10);
       const outcomes = scopes.map(
         (
           { unitId, floorId }: { unitId: string; floorId: string },
@@ -507,6 +583,7 @@ it.runIf(Boolean(kitFile))(
           floorId,
           outcome: i ? "TANGGUH" : exerciseSkb ? "SKB" : "SK",
           ...(!i && exerciseSkb ? { conditionUntil: skbDate } : {}),
+          ...(i ? { followUpBy: tangguhUntil } : {}),
           reason: "Keputusan mesyuarat latihan",
         }),
       );
@@ -518,6 +595,30 @@ it.runIf(Boolean(kitFile))(
         (await command(council, 6, "DECIDE", { decisions: outcomes }))
           .statusCode,
       ).toBe(200);
+      // K04 (F-01): the signatory returns the unsigned decision, JK corrects it and a
+      // substantive correction needs a recorded committee re-endorsement before signing.
+      expect((await command(council, 7, "RETURN_DECISION", { reason: "Bukan peranan" })).statusCode).toBe(403);
+      expect((await command(signer, 7, "RETURN_DECISION", { reason: "Semak tempoh Tangguh unit kedua." })).statusCode).toBe(200);
+      expect((await command(signer, 8, "SIGN")).statusCode).toBe(409);
+      const correctedUntil = new Date(Date.now() + 21 * 86_400_000).toISOString().slice(0,10);
+      const amendedOutcomes = outcomes.map((item: { followUpBy?: string }) =>
+        item.followUpBy ? { ...item, followUpBy: correctedUntil } : item);
+      expect((await command(signer, 8, "AMEND_DECISION", { reason: "Bukan peranan", decisions: amendedOutcomes })).statusCode).toBe(403);
+      const amendedDetail = await command(council, 8, "AMEND_DECISION", {
+        reason: "Tempoh Tangguh dibetulkan mengikut minit.", decisions: amendedOutcomes,
+      });
+      expect(amendedDetail.statusCode, amendedDetail.body).toBe(200);
+      expect(amendedDetail.json()).toMatchObject({
+        decisionReturn: null,
+        endorsement: { required: true, minute: null },
+        decisionAmendments: [{ substantive: true, returnReason: "Semak tempoh Tangguh unit kedua." }],
+      });
+      expect((await command(signer, 9, "SIGN")).statusCode).toBe(409);
+      expect((await command(council, 9, "ENDORSE_DECISION", { minute: "Minit JK latihan 2/2026 perkara 4." })).statusCode).toBe(200);
+      phaseOffset += 3;
+      expect(await db.notification.count({
+        where: { message: { contains: "dikembalikan oleh Pegawai Penandatangan" } },
+      })).toBeGreaterThan(0);
       expect((await command(signer, 7, "SIGN")).statusCode).toBe(200);
       if (exerciseSkb) {
         const outbox = await db.trainingReminderOutbox.findFirstOrThrow({
@@ -584,7 +685,8 @@ it.runIf(Boolean(kitFile))(
           })
         ).statusCode,
       ).toBe(404);
-      expect((await command(ppsk, 8, "CLOSE")).statusCode).toBe(409);
+      expect((await command(ppsk, 8, "CLOSE")).statusCode).toBe(404);
+      expect((await command(recordsOfficer, 8, "CLOSE")).statusCode).toBe(409);
       expect(
         (
           await post(appUrl + "/completion", owner, {
@@ -659,7 +761,7 @@ it.runIf(Boolean(kitFile))(
         (r) => r.json().invoice,
       );
       expect(invoice.amountSen).toBe(1234);
-      expect((await command(ppsk, 17, "CLOSE")).statusCode).toBe(409);
+      expect((await command(recordsOfficer, 17, "CLOSE")).statusCode).toBe(409);
       const callback = (
         amountSen: number,
         key = process.env.STAYLINK_SYNTHETIC_CALLBACK_KEY!,
@@ -693,7 +795,59 @@ it.runIf(Boolean(kitFile))(
         "REPLAY",
         "SETTLED",
       ]);
-      expect((await command(ppsk, 18, "CLOSE")).statusCode).toBe(200);
+      expect((await command(ppsk, 18, "CLOSE")).statusCode).toBe(404);
+      {
+        // F-10 / K06: an unresolved adjustment blocks closure; a resolved one
+        // (rejected, or an approved reversal) does not block it permanently.
+        const preAddress = "192.0.2.244";
+        const prePost = (url: string, headers: typeof owner, payload: object) =>
+          app.inject({ method: "POST", url, headers, payload, remoteAddress: preAddress });
+        const preAdjust = root + "/reviews/" + id + "/financial-adjustments";
+        const preOwner = appUrl + "/financial-adjustments";
+        const pending = { requestId: randomUUID(), stage: 2, kind: "ADJUSTMENT", amountSen: 100,
+          reason: "Pelarasan sebelum penutupan latihan" };
+        expect((await prePost(preOwner, owner, pending)).statusCode).toBe(200);
+        expect((await command(recordsOfficer, 18, "CLOSE")).statusCode).toBe(409);
+        const review = { requestId: pending.requestId, action: "REVIEW", reason: "Semakan Kewangan latihan" };
+        expect((await prePost(preAdjust, finance, review)).statusCode).toBe(200);
+        expect((await command(recordsOfficer, 18, "CLOSE")).statusCode).toBe(409);
+        // Separation of duties: Records cannot resolve, Finance cannot approve its own review.
+        expect((await prePost(preAdjust, recordsOfficer, {...review, action: "REJECT"})).statusCode).toBe(403);
+        expect((await prePost(preAdjust, finance, {...review, action: "APPROVE"})).statusCode).toBe(403);
+        expect((await prePost(preAdjust, ppsk, {...review, action: "REJECT", reason: "Tiada asas pelarasan"})).statusCode).toBe(200);
+        const refund = { requestId: randomUUID(), stage: 2, kind: "REFUND", amountSen: 100,
+          reason: "Bayaran balik sebahagian latihan" };
+        expect((await prePost(preOwner, owner, refund)).statusCode).toBe(200);
+        expect((await command(recordsOfficer, 18, "CLOSE")).statusCode).toBe(409);
+        expect((await prePost(preAdjust, finance, {...review, requestId: refund.requestId})).statusCode).toBe(200);
+        const approved = await prePost(preAdjust, ppsk, {...review, requestId: refund.requestId, action: "APPROVE", reason: "Lulus bayaran balik latihan"});
+        expect(approved.statusCode).toBe(200);
+        expect(approved.json().balances.find((row: {stage:number}) => row.stage === 2))
+          .toMatchObject({ reversedSen: 100, reservedSen: 0, netSettledSen: 1134 });
+        expect(await db.syntheticFinancialAdjustment.count({ where: { submissionId: id } })).toBe(6);
+      }
+      {
+        // Final database-time gate for Records: the appointment ends during CLOSE,
+        // the closing recheck refuses and the closure rolls back.
+        const recordsGrant = await db.userRoleAssignment.findFirstOrThrow({ where: {
+          userId: kit.accounts.find((a) => a.label === "rekod")!.id, roleId: "REKOD", districtId: "SPU" } });
+        await db.$executeRawUnsafe(`CREATE FUNCTION team4_records_revoke() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN IF NEW.action = 'SYNTHETIC_PORTAL_COMPLETION' AND NEW.metadata->'command'->>'action' = 'CLOSE' THEN
+            UPDATE user_role_assignments SET "endsAt" = clock_timestamp() AT TIME ZONE 'UTC' WHERE id = '${recordsGrant.id}';
+          END IF; RETURN NEW; END $$`);
+        try {
+          await db.$executeRaw`CREATE TRIGGER team4_records_revoke AFTER INSERT ON audit_logs
+            FOR EACH ROW EXECUTE FUNCTION team4_records_revoke()`;
+          expect((await command(recordsOfficer, 18, "CLOSE")).statusCode).toBe(403);
+        } finally {
+          await db.$executeRaw`DROP TRIGGER IF EXISTS team4_records_revoke ON audit_logs`;
+          await db.$executeRaw`DROP FUNCTION team4_records_revoke()`;
+        }
+        expect(await db.auditLog.count({ where: { target: id, action: "SYNTHETIC_PORTAL_COMPLETION",
+          metadata: { path: ["command", "action"], equals: "CLOSE" } } })).toBe(0);
+        expect((await app.inject({ url: appUrl + "/completion", headers: owner })).json().closed).toBe(false);
+      }
+      expect((await command(recordsOfficer, 18, "CLOSE")).statusCode).toBe(200);
       expect(
         (
           await app.inject({ url: appUrl + "/completion", headers: owner })
@@ -756,7 +910,8 @@ it.runIf(Boolean(kitFile))(
         ]);
         expect(created.map((r)=>r.statusCode).sort()).toEqual([200,409]);
         const accepted = created.find((response)=>response.statusCode === 200)!.json();
-        const requestId = accepted.requests[0].requestId as string;
+        const requestId = (accepted.requests as {requestId:string;status:string;amountSen:number}[])
+          .find((row) => row.status === "REQUESTED" && row.amountSen === 4000)!.requestId;
         expect(accepted.balances[0]).toMatchObject({reservedSen:4000,availableSen:1000,netSettledSen:5000});
         expect((await financePost(ownerAdjust, owner, {...refund,requestId})).json()).toEqual(accepted);
         expect((await financePost(ownerAdjust, owner, {...refund,requestId,amountSen:1})).statusCode).toBe(409);
@@ -765,7 +920,10 @@ it.runIf(Boolean(kitFile))(
         const approval = {requestId, action:"APPROVE", reason:"Kelulusan latihan berasingan"};
         expect((await financePost(adjust, ppsk, approval)).statusCode).toBe(409);
         expect((await financePost(adjust, owner, adjustmentReview)).statusCode).toBe(403);
-        expect((await financePost(adjust, pic, adjustmentReview)).statusCode).toBe(200);
+        expect((await financePost(adjust, pic, adjustmentReview)).statusCode).toBe(403);
+        expect((await financePost(adjust, ppsk, adjustmentReview)).statusCode).toBe(403);
+        expect((await financePost(adjust, finance, adjustmentReview)).statusCode).toBe(200);
+        expect((await financePost(adjust, finance, approval)).statusCode).toBe(403);
         expect((await financePost(adjust, pic, approval)).statusCode).toBe(403);
 
         await db.$executeRaw`CREATE FUNCTION training_fixture_finance_abort() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -786,13 +944,17 @@ it.runIf(Boolean(kitFile))(
         const approvals = await Promise.all([financePost(adjust, ppsk, approval), financePost(adjust, ppsk, approval)]);
         expect(approvals.map((r)=>r.statusCode)).toEqual([200,200]);
         expect(approvals[0].json().balances[0]).toMatchObject({netSettledSen:1000,reversedSen:4000,reservedSen:0});
+        // K08: a post-closure refund does not reopen the case.
+        const afterRefund = (await app.inject({ url: appUrl + "/completion", headers: owner })).json();
+        expect(afterRefund.closed).toBe(true);
+        expect(await db.auditLog.count({where:{target:id,action:{in:["SYNTHETIC_ARCHIVE_CONTROL","SYNTHETIC_REOPEN_SUCCESSOR_CREATED"]}}})).toBe(0);
         expect(await db.syntheticFinancialAdjustment.count({where:{requestId}})).toBe(3);
         await expect(db.syntheticFinancialAdjustment.deleteMany({where:{requestId}})).rejects.toThrow();
         expect(await db.syntheticFinancialEntry.count({where:{submissionId:id}})).toBe(4);
         expect((await financePost(ownerAdjust, owner, {...refund,requestId:randomUUID(),amountSen:1001})).statusCode).toBe(409);
         const disputes = { ...refund, requestId: randomUUID(), kind: "DISPUTE", amountSen: 1000 };
         expect((await financePost(ownerAdjust, owner, disputes)).statusCode).toBe(200);
-        expect((await financePost(adjust, pic, {...adjustmentReview, requestId: disputes.requestId})).statusCode).toBe(200);
+        expect((await financePost(adjust, finance, {...adjustmentReview, requestId: disputes.requestId})).statusCode).toBe(200);
         const rejected = await financePost(adjust, ppsk, {...approval,requestId:disputes.requestId,action:"REJECT"});
         expect(rejected.json().balances[0]).toMatchObject({availableSen:1000,reversedSen:4000,reservedSen:0});
         expect((await financePost(ownerAdjust, owner, {...disputes,requestId:randomUUID(),kind:"ADJUSTMENT"})).statusCode).toBe(200);
@@ -810,6 +972,7 @@ it.runIf(Boolean(kitFile))(
         source: { invoicedSen: 6234, settledSen: 6234, outstandingSen: 0 },
         ledger: { invoicedSen: 6234, settledSen: 6234, outstandingSen: 0 },
         missing: [], conflicts: [], added: 0,
+        versions: { missing: [], voidsMissing: [], conflicts: [], added: 0, voided: 0 },
       });
       expect((await app.inject({ url: reconciliation, headers: pic })).statusCode).toBe(404);
       expect((await app.inject({ url: reconciliation, headers: spt })).statusCode).toBe(404);
@@ -897,10 +1060,12 @@ it.runIf(Boolean(kitFile))(
         expect((await app.inject({remoteAddress:"192.0.2.85",url:retentionPath,headers:pic})).statusCode).toBe(404);
         expect((await app.inject({remoteAddress:"192.0.2.85",url:retentionPath,headers:spt})).statusCode).toBe(404);
         expect(await db.auditLog.count({where:{target:"SPU",action:"SYNTHETIC_RETENTION_REVIEW_ACCESSED"}})).toBe(1);
-        const held = await recordsPost(completion+"/records",ppsk,{version:0,action:"PLACE_HOLD",reason:"Semak fail untuk retensi"});
+        // K12: Records owns legal holds; PPSK may no longer place them.
+        expect((await recordsPost(completion+"/records",ppsk,{version:0,action:"PLACE_HOLD",reason:"Semak fail untuk retensi"})).statusCode).toBe(403);
+        const held = await recordsPost(completion+"/records",recordsOfficer,{version:0,action:"PLACE_HOLD",reason:"Semak fail untuk retensi"});
         expect(held.statusCode,held.body).toBe(200);
         expect((await app.inject({remoteAddress:"192.0.2.85",url:retentionPath,headers:ppsk})).json().items).toEqual([]);
-        const released = await recordsPost(completion+"/records",ppsk,{version:1,action:"RELEASE_HOLD",reason:"Selesai semakan fail"});
+        const released = await recordsPost(completion+"/records",recordsOfficer,{version:1,action:"RELEASE_HOLD",reason:"Selesai semakan fail"});
         expect(released.statusCode,released.body).toBe(200);
         expect((await app.inject({remoteAddress:"192.0.2.85",url:retentionPath,headers:ppsk})).json().items).toHaveLength(1);
       } finally {
@@ -911,7 +1076,7 @@ it.runIf(Boolean(kitFile))(
 
       const records=completion+"/records";
       expect((await recordsPost(records, spt, {version:0,action:"PLACE_HOLD",reason:"Semak fail latihan"})).statusCode).toBe(404);
-      const hold=await recordsPost(records,ppsk,{version:2,action:"PLACE_HOLD",reason:"Semak fail latihan"});
+      const hold=await recordsPost(records,recordsOfficer,{version:2,action:"PLACE_HOLD",reason:"Semak fail latihan"});
       expect(hold.json()).toMatchObject({legalHold:true,disposalEnabled:false});
       expect((await recordsPost(records,ppsk,{version:0,action:"REQUEST_REOPEN",reason:"Permintaan lapuk"})).statusCode).toBe(409);
       const reopen=await recordsPost(records,ppsk,{version:3,action:"REQUEST_REOPEN",reason:"Rujukan permohonan latihan"});
@@ -919,8 +1084,11 @@ it.runIf(Boolean(kitFile))(
       const reopenApproval = { version: 4, action: "APPROVE_REOPEN", reason: "Persetujuan pegawai rekod latihan." };
       expect((await recordsPost(records, ppsk, reopenApproval)).statusCode).toBe(403);
       expect((await recordsPost(records, spt, reopenApproval)).statusCode).toBe(404);
-      expect((await recordsPost(records, pic, reopenApproval)).statusCode).toBe(409);
-      const released = await recordsPost(records, ppsk, {version:4,action:"RELEASE_HOLD",reason:"Tahanan selesai untuk semakan latihan."});
+      // K12: PIC no longer decides; Records may not approve while the hold stands.
+      expect((await recordsPost(records, pic, reopenApproval)).statusCode).toBe(403);
+      expect((await recordsPost(records, recordsOfficer, reopenApproval)).statusCode).toBe(409);
+      expect((await recordsPost(records, recordsOfficer, {...reopenApproval, action:"REQUEST_REOPEN"})).statusCode).toBe(403);
+      const released = await recordsPost(records, recordsOfficer, {version:4,action:"RELEASE_HOLD",reason:"Tahanan selesai untuk semakan latihan."});
       expect(released.statusCode,released.body).toBe(200);
       const originalSnapshot = await db.syntheticSubmission.findUniqueOrThrow({ where: { id } });
       const countBefore = await db.applicationDraft.count({ where: { initiatedByUserId: originalSnapshot.actorId } });
@@ -934,15 +1102,15 @@ it.runIf(Boolean(kitFile))(
       try {
         await db.$executeRaw`CREATE TRIGGER training_reopen_abort BEFORE INSERT ON audit_logs
           FOR EACH ROW EXECUTE FUNCTION training_reopen_abort()`;
-        expect((await recordsPost(records, pic, { ...reopenApproval, version: 5 })).statusCode).toBe(500);
+        expect((await recordsPost(records, recordsOfficer, { ...reopenApproval, version: 5 })).statusCode).toBe(500);
         expect(await db.applicationDraft.count({ where: { initiatedByUserId: originalSnapshot.actorId } })).toBe(countBefore);
       } finally {
         await db.$executeRaw`DROP TRIGGER IF EXISTS training_reopen_abort ON audit_logs`;
         await db.$executeRaw`DROP FUNCTION training_reopen_abort()`;
       }
       const decisions = await Promise.all([
-        recordsPost(records, pic, { ...reopenApproval, version: 5 }),
-        recordsPost(records, pic, { ...reopenApproval, version: 5 }),
+        recordsPost(records, recordsOfficer, { ...reopenApproval, version: 5 }),
+        recordsPost(records, recordsOfficer, { ...reopenApproval, version: 5 }),
       ]);
       expect(decisions.map(({ statusCode }) => statusCode).sort()).toEqual([200,409]);
       const approved = decisions.find(({ statusCode }) => statusCode === 200)!.json();
@@ -961,7 +1129,7 @@ it.runIf(Boolean(kitFile))(
       const successorPath = `/api/application-drafts/${approved.successorDraftId}`;
       expect((await app.inject({remoteAddress:"192.0.2.85", url: successorPath, headers: owner })).statusCode).toBe(200);
       expect((await app.inject({remoteAddress:"192.0.2.85", url: successorPath, headers: other })).statusCode).toBe(404);
-      expect((await recordsPost(records, ppsk, {version:6,action:"PLACE_HOLD",reason:"Tahanan arkib latihan selepas keputusan."})).statusCode).toBe(200);
+      expect((await recordsPost(records, recordsOfficer, {version:6,action:"PLACE_HOLD",reason:"Tahanan arkib latihan selepas keputusan."})).statusCode).toBe(200);
       expect((await app.inject({remoteAddress:"192.0.2.85",url:appUrl+"/completion",headers:owner})).json().closed).toBe(true);
       const archivePath = root + "/reports/archive";
       const archive = await app.inject({remoteAddress:"192.0.2.85",url:archivePath,headers:ppsk});
@@ -978,14 +1146,14 @@ it.runIf(Boolean(kitFile))(
       expect(csv.statusCode).toBe(200);
       expect(csv.headers["cache-control"]).toContain("no-store");
       expect(csv.headers["content-type"]).toContain("text/csv");
-      expect(csv.body).toContain("SPU,closed,1,0,1,0");
+      expect(csv.body).toContain("SPU,closed,1,0,1,0,ya");
       expect(csv.body).not.toContain(id);
       expect((await app.inject({remoteAddress:"192.0.2.85",url:csvPath,headers:spt})).statusCode).toBe(404);
       expect((await app.inject({remoteAddress:"192.0.2.85",url:csvPath,headers:planning})).statusCode).toBe(403);
       expect(aggregate.statusCode).toBe(200);
       expect(aggregate.json()).toEqual({
         cases: [],
-        summary: { sampled: 1, overdue: 0, closed: 1, paymentPending: 0 },
+        summary: { sampled: 1, overdue: 0, closed: 1, paymentPending: 0, listed: 0, complete: true },
       });
       expect(
         (await app.inject({remoteAddress:"192.0.2.85", url: root + "/completion/queue", headers: spt }))
@@ -1071,6 +1239,642 @@ it.runIf(Boolean(kitFile))(
           else process.env.STAYLINK_SYNTHETIC_RETENTION_DAYS=previousRetention;
         }
       }
+      {
+        // Priority 1 item 8: downstream acceptance of a cross-district transfer.
+        // Transfers stay limited to cases that are not yet registered, so the
+        // fixture records an ACCEPTED SPU->SPT transfer resolved before the
+        // registration event. The same case is checked before and after the
+        // transfer row exists, in the SPU sandbox and in a separately built SPT
+        // sandbox, so it is its own control and no extra SPU case is left for
+        // the browser suite that follows. It has its own application draft
+        // (transfers follow the draft lineage); evidence is bound to the
+        // journey's draft, so scope is proven by 404 (out of scope) versus
+        // 200/409 (in scope; refused only for case state), not by new writes.
+        const accountId = (l: string) => kit.accounts.find((a) => a.label === l)!.id;
+        const original = await db.syntheticSubmission.findUniqueOrThrow({where:{id}});
+        const movedId = randomUUID();
+        const ownDraft = await db.applicationDraft.create({data:{
+          initiatedByUserId:accountId("pemohon"), capacity:"INDIVIDUAL",
+          officialApplicantUserId:accountId("pemohon"), initiatorSnapshot:{}, applicantSnapshot:{},
+        }});
+        await db.syntheticSubmission.create({data:{
+          ...original, id:movedId, key:movedId, previousId:null, draftId:ownDraft.id,
+          snapshot:original.snapshot as Prisma.InputJsonValue,
+        }});
+        const intake = await db.auditLog.findMany({
+          where:{target:id,action:{in:["SYNTHETIC_PORTAL_COMPLETE","SYNTHETIC_PORTAL_REGISTERED"]}},
+          select:{action:true,actorId:true,activeRole:true,metadata:true,createdAt:true},
+          orderBy:{createdAt:"asc"},
+        });
+        expect(intake.map(({action})=>action)).toEqual(["SYNTHETIC_PORTAL_COMPLETE","SYNTHETIC_PORTAL_REGISTERED"]);
+        await db.auditLog.createMany({data:intake.map((event)=>({
+          ...event, target:movedId,
+          metadata:event.metadata===null ? undefined : event.metadata as Prisma.InputJsonValue,
+        }))});
+        const movedReview = root + "/reviews/" + movedId;
+        const movedCompletion = root + "/completion/" + movedId;
+        const close = {version:0,command:{action:"CLOSE"}}, settle = {version:0,command:{action:"SETTLE_SECOND"}};
+        const call = (server: typeof app, url: string, headers: typeof owner, payload?: object) =>
+          server.inject(payload ? {method:"POST",url,headers,payload} : {url,headers}).then((r)=>r.statusCode);
+        const scope = async (server: typeof app) => [
+          await call(server,movedCompletion,ppsk),
+          await call(server,movedReview+"/billing",ppsk),
+          await call(server,movedReview+"/billing",finance),
+          await call(server,movedCompletion,recordsOfficer,close),
+          await call(server,movedCompletion,finance,settle),
+        ];
+        const inScope = [200,200,200,409,409], outOfScope = [404,404,404,404,404];
+        // The synthetic PPSK, Finance and Records appointments move with the sandbox district.
+        const moves = [["ppsk","PPSK"],["kewangan","KEWANGAN"],["rekod","REKOD"]] as const;
+        const assignments = await Promise.all(moves.map(([l,roleId])=>
+          db.userRoleAssignment.findFirstOrThrow({where:{userId:accountId(l),roleId,districtId:"SPU"}})));
+        const previous = {district:process.env.STAYLINK_SYNTHETIC_DISTRICT,
+          transfers:process.env.STAYLINK_SYNTHETIC_CASE_TRANSFERS};
+        const sandbox = async (districtId: "SPU" | "SPT") => {
+          process.env.STAYLINK_SYNTHETIC_DISTRICT = districtId;
+          await db.userRoleAssignment.updateMany({where:{id:{in:assignments.map((a)=>a.id)}},data:{districtId}});
+        };
+        process.env.STAYLINK_SYNTHETIC_CASE_TRANSFERS="true"; // as in the kit's demo.env
+        process.env.STAYLINK_SYNTHETIC_DISTRICT="SPT";
+        const target = await buildApp();
+        try {
+          // Before the transfer: in scope for SPU, out of scope for SPT.
+          await sandbox("SPU");
+          expect(await db.$transaction((tx)=>caseDistrict(tx,movedId))).toBe("SPU");
+          expect(await scope(app)).toEqual(inScope);
+          await sandbox("SPT");
+          expect(await scope(target)).toEqual(outOfScope);
+          const registeredAt = intake[1].createdAt;
+          await db.$executeRaw`INSERT INTO synthetic_case_transfers
+            (id,submission_id,version,source_district,target_district,source_officer_id,target_officer_id,
+             requested_by,status,requested_at,resolved_at,reason,decision_reason)
+            VALUES (${randomUUID()},${movedId},1,'SPU','SPT',${accountId("pic-spu")},${accountId("pic-spt")},
+             ${accountId("ppsk")},'ACCEPTED',${new Date(registeredAt.getTime()-120_000)},
+             ${new Date(registeredAt.getTime()-60_000)},'Serah tugas latihan sebelum pendaftaran','Diterima oleh daerah sasaran')`;
+          expect(await db.$transaction((tx)=>caseDistrict(tx,movedId))).toBe("SPT");
+          // The closed journey case is not affected by another case's transfer.
+          expect(await db.$transaction((tx)=>caseDistrict(tx,id))).toBe("SPU");
+          // After the transfer: the target district proceeds, the source is refused.
+          expect(await scope(target)).toEqual(inScope);
+          const bill = await target.inject({url:movedReview+"/billing",headers:finance});
+          expect(bill.json()).toMatchObject({collector:"KEWANGAN"});
+          // Segregation of duties still applies in the target district.
+          expect(await call(target,movedReview+"/billing",ppsk,{action:"SIMULATE_SETTLEMENT"})).toBe(403);
+          await sandbox("SPU");
+          expect(await scope(app)).toEqual(outOfScope);
+          expect(await call(app,movedReview+"/billing",ppsk,{action:"ISSUE"})).toBe(404);
+          expect(await call(app,movedCompletion,ppsk,{version:0,command:{action:"REFER"}})).toBe(404);
+          expect(await db.auditLog.count({where:{target:movedId,action:{startsWith:"SYNTHETIC_PORTAL_INVOICE"}}})).toBe(0);
+          expect(await db.auditLog.count({where:{target:movedId,action:"SYNTHETIC_PORTAL_COMPLETION"}})).toBe(0);
+        } finally {
+          await db.userRoleAssignment.updateMany({where:{id:{in:assignments.map((a)=>a.id)}},data:{districtId:"SPU"}});
+          await target.close();
+          for (const [key, value] of [["STAYLINK_SYNTHETIC_DISTRICT",previous.district],
+            ["STAYLINK_SYNTHETIC_CASE_TRANSFERS",previous.transfers]] as const)
+            if (value===undefined) delete process.env[key]; else process.env[key]=value;
+        }
+      }
+      // Clones get their own draft so the applicant's journey draft keeps
+      // pointing at the closed case (the HTTPS completion suite opens it).
+      const applicantId = kit.accounts.find((a) => a.label === "pemohon")!.id;
+      const ownDraft = async () => (await db.applicationDraft.create({data:{
+        initiatedByUserId:applicantId, capacity:"INDIVIDUAL",
+        officialApplicantUserId:applicantId, initiatorSnapshot:{}, applicantSnapshot:{},
+      }})).id;
+      const reversedClone = async (offset: number) => {
+        const accountId = (l: string) => kit.accounts.find((a) => a.label === l)!.id;
+        const original = await db.syntheticSubmission.findUniqueOrThrow({where:{id}});
+        const cloneId = randomUUID();
+        await db.syntheticSubmission.create({data:{
+          ...original, id:cloneId, key:cloneId, previousId:null, draftId:await ownDraft(), draftVersion:original.draftVersion+offset,
+          snapshot:original.snapshot as Prisma.InputJsonValue,
+        }});
+        const events = await db.auditLog.findMany({
+          where:{target:id,action:{in:["SYNTHETIC_PORTAL_COMPLETION","SYNTHETIC_PORTAL_COMPLETE","SYNTHETIC_PORTAL_REGISTERED"]}},
+          select:{action:true,actorId:true,activeRole:true,metadata:true,createdAt:true},
+        });
+        const isClose = (metadata: unknown) => (metadata as {command?:{action?:string}})?.command?.action === "CLOSE";
+        const closeVersion = (events.find(({metadata})=>isClose(metadata))!.metadata as {version:number}).version;
+        await db.auditLog.createMany({data:events.filter(({metadata})=>!isClose(metadata)).map((event)=>({
+          ...event,target:cloneId,metadata:event.metadata===null ? undefined : event.metadata as Prisma.InputJsonValue}))});
+        const entries = await db.syntheticFinancialEntry.findMany({where:{submissionId:id},orderBy:{createdAt:"asc"}});
+        const invoiceIds = new Map<string,string>();
+        for (const entry of entries) {
+          if (!invoiceIds.has(entry.invoiceId)) invoiceIds.set(entry.invoiceId, randomUUID());
+          await db.syntheticFinancialEntry.create({data:{...entry,id:randomUUID(),submissionId:cloneId,invoiceId:invoiceIds.get(entry.invoiceId)!}});
+        }
+        const receipt = await db.syntheticFinancialEntry.findFirstOrThrow({where:{submissionId:cloneId,stage:2,event:"RECEIPT"}});
+        const requestId = randomUUID();
+        for (const [step, actor, event] of [[1,"pemohon","REQUESTED"],[2,"kewangan","REVIEWED"],[3,"ppsk","REVERSAL"]] as const)
+          await db.syntheticFinancialAdjustment.create({data:{receiptId:receipt.id,submissionId:cloneId,requestId,step,
+            actorId:accountId(actor),kind:"REFUND",event,amountSen:receipt.amountSen,reason:"Bayaran balik penuh latihan"}});
+        const close = () => app.inject({method:"POST",url:root+"/completion/"+cloneId,headers:recordsOfficer,
+          payload:{version:closeVersion-1,command:{action:"CLOSE"}}});
+        return { cloneId, receipt, close };
+      };
+      {
+        // K13: exceptional reopening on a clone of the closed journey case.
+        // Three ordinary requests are used up through the live endpoints, then
+        // an exceptional request needs a written justification and the
+        // configured higher-level officer (default: PEGAWAI_PENANDATANGAN).
+        const original = await db.syntheticSubmission.findUniqueOrThrow({where:{id}});
+        const cloneId = randomUUID();
+        await db.syntheticSubmission.create({data:{
+          ...original, id:cloneId, key:cloneId, previousId:null, draftId:await ownDraft(), draftVersion:original.draftVersion+1000,
+          snapshot:original.snapshot as Prisma.InputJsonValue,
+        }});
+        const history = await db.auditLog.findMany({
+          where:{target:id,action:{in:["SYNTHETIC_PORTAL_COMPLETION","SYNTHETIC_PORTAL_COMPLETE","SYNTHETIC_PORTAL_REGISTERED"]}},
+          select:{action:true,actorId:true,activeRole:true,metadata:true,createdAt:true},
+        });
+        await db.auditLog.createMany({data:history.map((event)=>({...event,target:cloneId,
+          metadata:event.metadata===null ? undefined : event.metadata as Prisma.InputJsonValue}))});
+        const register = root + "/completion/" + cloneId + "/records";
+        const post = (headers: typeof owner, payload: object) =>
+          app.inject({ method:"POST", remoteAddress:"192.0.2.86", url:register, headers, payload });
+        let version = 0;
+        for (let round = 0; round < 3; round++) {
+          expect((await post(ppsk,{version:version++,action:"REQUEST_REOPEN",reason:"Permohonan biasa latihan."})).statusCode).toBe(200);
+          expect((await post(recordsOfficer,{version:version++,action:"REJECT_REOPEN",reason:"Ditolak oleh Pegawai Rekod."})).statusCode).toBe(200);
+        }
+        const viewPpsk = await app.inject({remoteAddress:"192.0.2.86",url:register,headers:ppsk});
+        expect(viewPpsk.json()).toMatchObject({reopenRequests:3,reopenRequestsExhausted:true,
+          allowedActions:["REQUEST_EXCEPTIONAL_REOPEN"],exceptionApproverRole:"PENGARAH_BANGUNAN"});
+        // A fourth ordinary request is refused; a short justification is invalid.
+        expect((await post(ppsk,{version,action:"REQUEST_REOPEN",reason:"Permohonan keempat."})).statusCode).toBe(409);
+        expect((await post(ppsk,{version,action:"REQUEST_EXCEPTIONAL_REOPEN",reason:"Terlalu ringkas."})).statusCode).toBe(400);
+        // Only PPSK requests.
+        const justification = {version,action:"REQUEST_EXCEPTIONAL_REOPEN",
+          reason:"Bukti baharu daripada jabatan teknikal memerlukan pertimbangan semula luar biasa."};
+        expect((await post(recordsOfficer,justification)).statusCode).toBe(403);
+        const asked = await post(ppsk,justification);
+        expect(asked.statusCode,asked.body).toBe(200);
+        expect(asked.json()).toMatchObject({reopenStatus:"PENDING",reopenKind:"EXCEPTIONAL",exceptionalRequests:1,allowedActions:[]});
+        version++;
+        // K22: the Director cannot decide before the Records review; the
+        // requester cannot review; the signing officer is not the configured
+        // approver.
+        const early = {version,action:"APPROVE_EXCEPTIONAL_REOPEN",reason:"Diluluskan oleh pegawai kanan latihan."};
+        expect((await post(director,early)).statusCode).toBe(409);
+        expect((await post(signer,early)).statusCode).toBe(403);
+        const review = {version,action:"REVIEW_EXCEPTIONAL_REOPEN",recommendation:"SUPPORT",
+          reason:"Disemak oleh Pegawai Rekod: justifikasi lengkap."};
+        expect((await post(ppsk,review)).statusCode).toBe(403);
+        expect((await post(director,review)).statusCode).toBe(403);
+        const reviewed = await post(recordsOfficer,review);
+        expect(reviewed.statusCode,reviewed.body).toBe(200);
+        expect(reviewed.json()).toMatchObject({exceptionalReviewed:true,exceptionalRecommendation:"SUPPORT",allowedActions:["PLACE_HOLD"]});
+        expect((await post(recordsOfficer,{...review,version:version+1})).statusCode).toBe(403);
+        version++;
+        const queue = await app.inject({remoteAddress:"192.0.2.86",url:root+"/completion/authority/queue",headers:director});
+        expect(queue.statusCode,queue.body).toBe(200);
+        expect(queue.json().items).toContainEqual({id:cloneId,kind:"EXCEPTIONAL_REOPEN"});
+        expect((await app.inject({remoteAddress:"192.0.2.86",url:root+"/completion/authority/queue",headers:ppsk})).statusCode).toBe(404);
+        const decision = {version,action:"APPROVE_EXCEPTIONAL_REOPEN",reason:"Diluluskan oleh Pengarah latihan."};
+        // Records cannot decide an exceptional request, nor use an ordinary decision for it.
+        expect((await post(recordsOfficer,decision)).statusCode).toBe(403);
+        expect((await post(recordsOfficer,{...decision,action:"APPROVE_REOPEN"})).statusCode).toBe(403); // the reviewer is not independent
+        // Other completion officers have no register access.
+        expect((await post(council,decision)).statusCode).toBe(403);
+        expect((await post(signer,decision)).statusCode).toBe(403);
+        // Final database-time authority: revoking the approver during the write rolls everything back.
+        const signerGrant = await db.userRoleAssignment.findFirstOrThrow({ where: {
+          userId: kit.accounts.find((a) => a.label === "pengarah")!.id, roleId: "PENGARAH_BANGUNAN", districtId: "SPU" } });
+        const draftsBefore = await db.applicationDraft.count();
+        await db.$executeRawUnsafe(`CREATE FUNCTION team4_exception_revoke() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN IF NEW.action = 'SYNTHETIC_ARCHIVE_CONTROL' AND NEW.metadata->>'action' = 'APPROVE_EXCEPTIONAL_REOPEN' THEN
+            UPDATE user_role_assignments SET "endsAt" = clock_timestamp() AT TIME ZONE 'UTC' WHERE id = '${signerGrant.id}';
+          END IF; RETURN NEW; END $$`);
+        try {
+          await db.$executeRaw`CREATE TRIGGER team4_exception_revoke AFTER INSERT ON audit_logs
+            FOR EACH ROW EXECUTE FUNCTION team4_exception_revoke()`;
+          expect((await post(director,decision)).statusCode).toBe(403);
+        } finally {
+          await db.$executeRaw`DROP TRIGGER IF EXISTS team4_exception_revoke ON audit_logs`;
+          await db.$executeRaw`DROP FUNCTION team4_exception_revoke()`;
+        }
+        expect(await db.applicationDraft.count()).toBe(draftsBefore);
+        expect((await db.userRoleAssignment.findUniqueOrThrow({where:{id:signerGrant.id}})).endsAt).toBeNull();
+        const approved = await post(director,decision);
+        expect(approved.statusCode,approved.body).toBe(200);
+        expect(approved.json()).toMatchObject({reopenStatus:"APPROVED",exceptionalDecisions:1,successorDraftId:expect.any(String)});
+        // Immutable history: requester, reviewer and approver are recorded with their roles.
+        expect(approved.json().history.slice(-3).map(({action,role}:{action:string;role:string})=>[action,role])).toEqual([
+          ["REQUEST_EXCEPTIONAL_REOPEN","PPSK"],["REVIEW_EXCEPTIONAL_REOPEN","REKOD"],["APPROVE_EXCEPTIONAL_REOPEN","PENGARAH_BANGUNAN"]]);
+        expect(await db.applicationDraft.count()).toBe(draftsBefore+1);
+        // The closed record itself is unchanged and stays closed.
+        expect(await db.syntheticSubmission.findUniqueOrThrow({where:{id:cloneId}}))
+          .toMatchObject({snapshot:original.snapshot});
+        const summary = await app.inject({remoteAddress:"192.0.2.86",url:root+"/reports/archive",headers:ppsk});
+        expect(summary.json().register).toMatchObject({exceptionalRequests:1,exceptionalReviewed:1,exceptionalApproved:1,exceptionalRejected:0});
+        expect(summary.json().register.reopenRejected).toBeGreaterThanOrEqual(3);
+      }
+      {
+        // K14/K21: a fully reversed stage blocks closure until it is cleared by
+        // recollection and/or an approved waiver (PPSK proposes, KEWANGAN
+        // reviews, the authorised financial officer decides); the closure
+        // event keeps the net, reversed, waived and recollected amounts.
+        // Fixture: a clone of the journey case just before CLOSE, with its own
+        // journal rows and an approved full refund of stage 2.
+        const { cloneId, receipt, close } = await reversedClone(2000);
+        const blocked = await close();
+        expect(blocked.statusCode).toBe(409);
+        expect(blocked.body).toContain("dibalikkan sepenuhnya");
+        const waivers = root + "/reviews/" + cloneId + "/financial-waivers";
+        const waive = (headers: typeof owner, payload: object) => app.inject({method:"POST",url:waivers,headers,payload});
+        const reasonText = "Pengecualian baki latihan selepas bayaran balik penuh.";
+        // PPSK proposes only; stage 1 is not fully reversed.
+        expect((await waive(finance,{action:"PROPOSE",stage:2,reason:reasonText})).statusCode).toBe(403);
+        expect((await waive(seniorFinance,{action:"PROPOSE",stage:2,reason:reasonText})).statusCode).toBe(403);
+        expect((await waive(ppsk,{action:"PROPOSE",stage:1,reason:reasonText})).statusCode).toBe(409);
+        const proposed = await waive(ppsk,{action:"PROPOSE",stage:2,reason:reasonText});
+        expect(proposed.statusCode,proposed.body).toBe(200);
+        const first = proposed.json().waivers[0];
+        expect(first).toMatchObject({stage:2,amountSen:receipt.amountSen,status:"PROPOSED"});
+        expect((await close()).statusCode).toBe(409); // a pending waiver also blocks closure
+        expect((await waive(ppsk,{action:"APPROVE",waiverId:first.waiverId,reason:reasonText})).statusCode).toBe(403);
+        expect((await waive(ppsk,{action:"PROPOSE",stage:2,reason:reasonText})).statusCode).toBe(409);
+        // The authorised officer cannot decide before the KEWANGAN review.
+        expect((await waive(seniorFinance,{action:"APPROVE",waiverId:first.waiverId,reason:reasonText})).statusCode).toBe(409);
+        expect((await waive(finance,{action:"REJECT",waiverId:first.waiverId,reason:"Perlu kutipan semula dahulu."})).statusCode).toBe(200);
+        expect((await close()).statusCode).toBe(409); // rejected waiver: still fully reversed
+        const again = await waive(ppsk,{action:"PROPOSE",stage:2,reason:reasonText});
+        const second = again.json().waivers.find(({status}:{status:string})=>status==="PROPOSED");
+        // KEWANGAN reviews but may not approve (K21: authorised financial officer only).
+        expect((await waive(finance,{action:"APPROVE",waiverId:second.waiverId,reason:"Cubaan lulus."})).statusCode).toBe(403);
+        expect((await waive(seniorFinance,{action:"REVIEW",waiverId:second.waiverId,reason:"Cubaan semak."})).statusCode).toBe(403);
+        const checked = await waive(finance,{action:"REVIEW",waiverId:second.waiverId,reason:"Amaun dan bukti disemak."});
+        expect(checked.statusCode,checked.body).toBe(200);
+        expect(checked.json().waivers.find(({waiverId}:{waiverId:string})=>waiverId===second.waiverId).status).toBe("REVIEWED");
+        const pendingQueue = await app.inject({url:root+"/completion/authority/queue",headers:seniorFinance});
+        expect(pendingQueue.statusCode,pendingQueue.body).toBe(200);
+        expect(pendingQueue.json().items).toContainEqual({id:cloneId,kind:"WAIVER"});
+        const approved = await waive(seniorFinance,{action:"APPROVE",waiverId:second.waiverId,reason:"Diluluskan oleh pegawai kewangan berkuasa."});
+        expect(approved.statusCode,approved.body).toBe(200);
+        expect(approved.json().balances.find(({stage}:{stage:number})=>stage===2))
+          .toMatchObject({reversedSen:receipt.amountSen,netSettledSen:0,waivedSen:receipt.amountSen,fullyReversed:false});
+        // A decided waiver cannot be decided again.
+        expect((await waive(seniorFinance,{action:"APPROVE",waiverId:second.waiverId,reason:"Ulangan keputusan."})).statusCode).toBe(403); // already decided by this officer
+        const closed = await close();
+        expect(closed.statusCode,closed.body).toBe(200);
+        const closure = await db.auditLog.findFirstOrThrow({where:{target:cloneId,action:"SYNTHETIC_PORTAL_COMPLETION",
+          metadata:{path:["command","action"],equals:"CLOSE"}}});
+        expect((closure.metadata as {financialStanding:unknown}).financialStanding).toEqual(expect.arrayContaining([
+          {stage:2,receiptSen:receipt.amountSen,reversedSen:receipt.amountSen,netSettledSen:0,waivedSen:receipt.amountSen,recollectedSen:0},
+        ]));
+      }
+      {
+        // K21: recollection after a full-stage reversal. PPSK issues a
+        // replacement obligation (partial or full); a different KEWANGAN
+        // officer records the simulated settlement or cancels it. Original
+        // invoice, receipt and adjustment rows are untouched.
+        const { cloneId, receipt, close } = await reversedClone(3000);
+        const amount = receipt.amountSen;
+        const half = Math.floor(amount / 2);
+        const before = {
+          entries: await db.syntheticFinancialEntry.count({where:{submissionId:cloneId}}),
+          adjustments: await db.syntheticFinancialAdjustment.count({where:{submissionId:cloneId}}),
+        };
+        const recollect = (headers: typeof owner, payload: object) =>
+          app.inject({method:"POST",url:root+"/reviews/"+cloneId+"/financial-recollections",headers,payload});
+        const statementOf = async () => (await app.inject({url:root+"/reviews/"+cloneId+"/financial-adjustments",headers:ppsk})).json();
+        expect((await close()).statusCode).toBe(409);
+        const first = {action:"ISSUE",recollectionId:randomUUID(),stage:2,amountSen:half,reason:"Kutipan semula sebahagian latihan."};
+        expect((await recollect(finance,first)).statusCode).toBe(403);
+        expect((await recollect(seniorFinance,first)).statusCode).toBe(403);
+        expect((await recollect(ppsk,{...first,amountSen:amount+1})).statusCode).toBe(409);
+        expect((await recollect(ppsk,{...first,stage:1})).statusCode).toBe(409);
+        const issued = await recollect(ppsk,first);
+        expect(issued.statusCode,issued.body).toBe(200);
+        expect(issued.json().recollections).toEqual([expect.objectContaining({stage:2,amountSen:half,status:"ISSUED",issuingDistrict:"SPU"})]);
+        // Idempotent repeat; a conflicting repeat is refused; one open obligation per stage.
+        expect((await recollect(ppsk,first)).json().recollections).toHaveLength(1);
+        expect((await recollect(ppsk,{...first,amountSen:half-1})).statusCode).toBe(409);
+        expect((await recollect(ppsk,{...first,recollectionId:randomUUID()})).statusCode).toBe(409);
+        // An open recollection blocks closure and a waiver proposal.
+        expect((await close()).statusCode).toBe(409);
+        expect((await app.inject({method:"POST",url:root+"/reviews/"+cloneId+"/financial-waivers",headers:ppsk,
+          payload:{action:"PROPOSE",stage:2,reason:"Cubaan semasa kutipan dibuka."}})).statusCode).toBe(409);
+        // Settlement: KEWANGAN only, idempotent, no duplicate settlement.
+        expect((await recollect(ppsk,{action:"SETTLE",recollectionId:first.recollectionId})).statusCode).toBe(403);
+        const settled = await recollect(finance,{action:"SETTLE",recollectionId:first.recollectionId});
+        expect(settled.statusCode,settled.body).toBe(200);
+        expect((await recollect(finance,{action:"SETTLE",recollectionId:first.recollectionId})).statusCode).toBe(200);
+        expect(await db.syntheticRecollectionEntry.count({where:{recollectionId:first.recollectionId,event:"SETTLED"}})).toBe(1);
+        expect(settled.json().balances.find(({stage}:{stage:number})=>stage===2))
+          .toMatchObject({recollectedSen:half,outstandingSen:amount-half,fullyReversed:true});
+        expect((await close()).statusCode).toBe(409); // partial recollection: still owed
+        // Database guards: append-only, no duplicate settlement, bounded by the reversed amount.
+        const settledRow = await db.syntheticRecollectionEntry.findFirstOrThrow({where:{recollectionId:first.recollectionId,event:"SETTLED"}});
+        await expect(db.$executeRaw`UPDATE synthetic_recollection_entries SET "amountSen" = 1 WHERE id = ${settledRow.id}`).rejects.toThrow(/append-only/);
+        await expect(db.$executeRaw`DELETE FROM synthetic_recollection_entries WHERE id = ${settledRow.id}`).rejects.toThrow(/append-only/);
+        await expect(db.$executeRaw`TRUNCATE synthetic_recollection_entries`).rejects.toThrow();
+        await expect(db.syntheticRecollectionEntry.create({data:{...settledRow,id:randomUUID(),actorId:kit.accounts.find((a)=>a.label==="rekod")!.id}}))
+          .rejects.toThrow();
+        await expect(db.syntheticRecollectionEntry.create({data:{id:randomUUID(),recollectionId:randomUUID(),submissionId:cloneId,stage:2,
+          receiptId:receipt.id,event:"ISSUED",amountSen:amount,actorId:kit.accounts.find((a)=>a.label==="ppsk")!.id,activeRole:"PPSK",
+          reason:"Melebihi baki",issuingDistrict:"SPU",expiresAt:new Date(Date.now()+60_000)}})).rejects.toThrow(/exceeds/);
+        // Concurrent issuance of the remainder: exactly one obligation is created.
+        const race = await Promise.all([0,1].map(()=>recollect(ppsk,{action:"ISSUE",recollectionId:randomUUID(),stage:2,
+          amountSen:amount-half,reason:"Kutipan semula baki latihan."})));
+        expect(race.map(({statusCode})=>statusCode).sort()).toEqual([200,409]);
+        const open = (await statementOf()).recollections.find(({status}:{status:string})=>status==="ISSUED");
+        // Cancellation needs a reason and frees the stage for a new obligation.
+        expect((await recollect(finance,{action:"CANCEL",recollectionId:open.recollectionId,reason:"Pemohon minta kaedah lain."})).statusCode).toBe(200);
+        // An expired obligation cannot be settled; it must be cancelled and reissued.
+        const expiredId = randomUUID();
+        await db.syntheticRecollectionEntry.create({data:{id:randomUUID(),recollectionId:expiredId,submissionId:cloneId,stage:2,
+          receiptId:receipt.id,event:"ISSUED",amountSen:amount-half,actorId:kit.accounts.find((a)=>a.label==="ppsk")!.id,
+          activeRole:"PPSK",reason:"Obligasi tamat tempoh latihan.",issuingDistrict:"SPU",expiresAt:new Date(Date.now()-60_000)}});
+        const late = await recollect(finance,{action:"SETTLE",recollectionId:expiredId});
+        expect(late.statusCode).toBe(409);
+        expect(late.body).toContain("tamat tempoh");
+        expect((await recollect(finance,{action:"CANCEL",recollectionId:expiredId,reason:"Tamat tempoh; keluarkan semula."})).statusCode).toBe(200);
+        const finalId = randomUUID();
+        expect((await recollect(ppsk,{action:"ISSUE",recollectionId:finalId,stage:2,amountSen:amount-half,
+          reason:"Kutipan semula baki akhir latihan."})).statusCode).toBe(200);
+        // Final database-time authority: revoking KEWANGAN during settlement rolls it back.
+        const financeGrant = await db.userRoleAssignment.findFirstOrThrow({ where: {
+          userId: kit.accounts.find((a) => a.label === "kewangan")!.id, roleId: "KEWANGAN", districtId: "SPU" } });
+        await db.$executeRawUnsafe(`CREATE FUNCTION team4_k21_revoke() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN IF NEW.event = 'SETTLED' THEN
+            UPDATE user_role_assignments SET "endsAt" = clock_timestamp() AT TIME ZONE 'UTC' WHERE id = '${financeGrant.id}';
+          END IF; RETURN NEW; END $$`);
+        try {
+          await db.$executeRaw`CREATE TRIGGER team4_k21_revoke AFTER INSERT ON synthetic_recollection_entries
+            FOR EACH ROW EXECUTE FUNCTION team4_k21_revoke()`;
+          expect((await recollect(finance,{action:"SETTLE",recollectionId:finalId})).statusCode).toBe(403);
+        } finally {
+          await db.$executeRaw`DROP TRIGGER IF EXISTS team4_k21_revoke ON synthetic_recollection_entries`;
+          await db.$executeRaw`DROP FUNCTION team4_k21_revoke()`;
+        }
+        expect(await db.syntheticRecollectionEntry.count({where:{recollectionId:finalId,event:"SETTLED"}})).toBe(0);
+        expect((await db.userRoleAssignment.findUniqueOrThrow({where:{id:financeGrant.id}})).endsAt).toBeNull();
+        const cleared = await recollect(finance,{action:"SETTLE",recollectionId:finalId});
+        expect(cleared.statusCode,cleared.body).toBe(200);
+        expect(cleared.json().balances.find(({stage}:{stage:number})=>stage===2))
+          .toMatchObject({recollectedSen:amount,outstandingSen:0,fullyReversed:false});
+        const closed = await close();
+        expect(closed.statusCode,closed.body).toBe(200);
+        const closure = await db.auditLog.findFirstOrThrow({where:{target:cloneId,action:"SYNTHETIC_PORTAL_COMPLETION",
+          metadata:{path:["command","action"],equals:"CLOSE"}}});
+        expect((closure.metadata as {financialStanding:unknown}).financialStanding).toEqual(expect.arrayContaining([
+          {stage:2,receiptSen:amount,reversedSen:amount,netSettledSen:0,waivedSen:0,recollectedSen:amount},
+        ]));
+        // Original journal rows are preserved; the CSV statement carries the new columns.
+        expect(await db.syntheticFinancialEntry.count({where:{submissionId:cloneId}})).toBe(before.entries);
+        expect(await db.syntheticFinancialAdjustment.count({where:{submissionId:cloneId}})).toBe(before.adjustments);
+        const csv = await app.inject({url:root+"/reviews/"+cloneId+"/financial-adjustments?format=csv",headers:finance});
+        expect(csv.body.split("\r\n")[0]).toBe("stage,invoiceId,receiptSen,reversedSen,netSettledSen,reservedSen,availableSen,waivedSen,recollectedSen,outstandingSen");
+        const archive = await app.inject({url:root+"/reports/archive",headers:ppsk});
+        expect(archive.json().register).toMatchObject({recollectionsIssued:expect.any(Number),recollectionsSettled:expect.any(Number)});
+        expect(archive.json().register.recollectionsSettled).toBeGreaterThanOrEqual(2);
+      }
+
+      {
+        const accountIdOf = (l: string) => kit.accounts.find((a) => a.label === l)!.id;
+        // K11: durable invoice versions. The journey case has LIVE versions for
+        // both stages, guarded against modification, deletion and settled voids.
+        const versions = await db.syntheticInvoiceVersion.findMany({where:{submissionId:id},orderBy:[{stage:"asc"},{version:"asc"}]});
+        expect(versions.map(({stage,version,source,voidedAt})=>({stage,version,source,voided:Boolean(voidedAt)})))
+          .toEqual([{stage:1,version:1,source:"LIVE",voided:false},{stage:2,version:1,source:"LIVE",voided:false}]);
+        const reconciliation = await app.inject({method:"GET",url:root+"/completion/"+id+"/financial-ledger/reconciliation",headers:ppsk});
+        expect(reconciliation.statusCode,reconciliation.body).toBe(200);
+        expect(reconciliation.json().versions).toMatchObject({missing:[],voidsMissing:[],conflicts:[]});
+        const [stageOne] = versions;
+        await expect(db.$executeRaw`UPDATE synthetic_invoice_versions SET "amountSen" = 1 WHERE "invoiceId" = ${stageOne.invoiceId}`).rejects.toThrow(/append-only/);
+        await expect(db.$executeRaw`DELETE FROM synthetic_invoice_versions WHERE "invoiceId" = ${stageOne.invoiceId}`).rejects.toThrow(/append-only/);
+        await expect(db.$executeRaw`UPDATE synthetic_invoice_versions SET "voidedAt" = now(), "voidReason" = 'Cubaan batal selepas bayaran' WHERE "invoiceId" = ${stageOne.invoiceId}`).rejects.toThrow(/settled/);
+
+        // Guards and concurrency on an isolated clone without events.
+        const original = await db.syntheticSubmission.findUniqueOrThrow({where:{id}});
+        const clone = async (offset: number) => {
+          const cloneId = randomUUID();
+          await db.syntheticSubmission.create({data:{...original,id:cloneId,key:cloneId,previousId:null,draftId:await ownDraft(),
+            draftVersion:original.draftVersion+offset,snapshot:original.snapshot as Prisma.InputJsonValue}});
+          return cloneId;
+        };
+        const sub = await clone(3000);
+        const amount = stageOne.amountSen;
+        const version = (invoiceId: string, n: number, replaces: string | null, extra: Partial<Prisma.SyntheticInvoiceVersionUncheckedCreateInput> = {}) =>
+          db.syntheticInvoiceVersion.create({data:{invoiceId,submissionId:sub,stage:1,version:n,amountSen:amount,
+            replacesInvoiceId:replaces,issuedAt:new Date(),source:"LIVE",...extra}});
+        const receiptFor = (invoiceId: string, tx: Prisma.TransactionClient = db) =>
+          tx.syntheticFinancialEntry.create({data:{submissionId:sub,invoiceId,stage:1,event:"RECEIPT",amountSen:amount}});
+        const outcomes = (results: PromiseSettledResult<unknown>[]) => results.map(({status})=>status).sort();
+        // Concurrent duplicate issuance: one original only.
+        const [a, b] = [randomUUID(), randomUUID()];
+        expect(outcomes(await Promise.allSettled([version(a,1,null), version(b,1,null)]))).toEqual(["fulfilled","rejected"]);
+        const v1 = (await db.syntheticInvoiceVersion.findFirstOrThrow({where:{submissionId:sub,stage:1,version:1}})).invoiceId;
+        // A replacement needs a voided predecessor with the same amount.
+        await expect(version(randomUUID(),2,v1)).rejects.toThrow(/supersede/);
+        await expect(version(randomUUID(),1,null,{stage:2,voidedAt:new Date(),voidReason:"Batal semasa dijana"})).rejects.toThrow(/void/);
+        await expect(receiptFor(randomUUID())).rejects.toThrow(/unknown invoice version/);
+        await db.syntheticInvoiceVersion.update({where:{invoiceId:v1},data:{voidedAt:new Date(),voidedBy:"fixture",voidReason:"Tamat tempoh latihan"}});
+        await expect(db.syntheticInvoiceVersion.update({where:{invoiceId:v1},data:{voidReason:"Sebab dipinda kemudian"}})).rejects.toThrow(/append-only/);
+        await expect(db.syntheticInvoiceVersion.update({where:{invoiceId:v1},data:{voidedAt:null,voidReason:null}})).rejects.toThrow(/append-only/);
+        await expect(receiptFor(v1)).rejects.toThrow(/active invoice version/);
+        await expect(version(randomUUID(),2,v1,{amountSen:amount+1})).rejects.toThrow(/supersede/);
+        expect(outcomes(await Promise.allSettled([version(randomUUID(),2,v1), version(randomUUID(),2,v1)]))).toEqual(["fulfilled","rejected"]);
+        const v2 = (await db.syntheticInvoiceVersion.findFirstOrThrow({where:{submissionId:sub,version:2}})).invoiceId;
+        // Void wins the race: the waiting receipt sees the void and fails.
+        const pause = () => new Promise((resolve)=>setTimeout(resolve,300));
+        const voidFirst = db.$transaction(async (tx)=>{
+          await tx.syntheticInvoiceVersion.update({where:{invoiceId:v2},data:{voidedAt:new Date(),voidedBy:"fixture",voidReason:"Tamat tempoh latihan"}});
+          await pause();
+        });
+        await pause();
+        const lateReceipt = receiptFor(v2);
+        await voidFirst;
+        await expect(lateReceipt).rejects.toThrow(/active invoice version/);
+        const v3 = randomUUID();
+        await version(v3,3,v2);
+        // Receipt wins the race: the waiting void sees the settlement and fails.
+        const receiptFirst = db.$transaction(async (tx)=>{ await receiptFor(v3,tx); await pause(); });
+        await pause();
+        const lateVoid = db.syntheticInvoiceVersion.update({where:{invoiceId:v3},data:{voidedAt:new Date(),voidReason:"Batal lewat latihan"}});
+        await receiptFirst;
+        await expect(lateVoid).rejects.toThrow(/settled/);
+        await expect(receiptFor(v3)).rejects.toThrow(); // one receipt per stage
+        expect(await db.syntheticInvoiceVersion.count({where:{submissionId:sub,voidedAt:null}})).toBe(1);
+
+        // Idempotent backfill from the audit chain: original voided, then reissued.
+        const legacy = await clone(4000);
+        const issuedMeta = (await db.auditLog.findFirstOrThrow({where:{target:id,action:"SYNTHETIC_PORTAL_INVOICE_ISSUED"}})).metadata as Record<string,unknown>;
+        const [old, next] = [randomUUID(), randomUUID()];
+        const at = (ms: number) => new Date(Date.UTC(2026,10,1) + ms);
+        await db.auditLog.createMany({data:[
+          {target:legacy,action:"SYNTHETIC_PORTAL_INVOICE_ISSUED",actorId:accountIdOf("ppsk"),activeRole:"PPSK",createdAt:at(0),
+            metadata:{...issuedMeta,id:old,submissionId:legacy,expiresAt:at(60_000).getTime()}},
+          {target:legacy,action:"SYNTHETIC_PORTAL_INVOICE_VOIDED",actorId:accountIdOf("ppsk"),activeRole:"PPSK",createdAt:at(120_000),
+            metadata:{invoiceId:old,reason:"Tamat tempoh latihan",voidedAt:at(120_000).getTime()}},
+          {target:legacy,action:"SYNTHETIC_PORTAL_INVOICE_ISSUED",actorId:accountIdOf("ppsk"),activeRole:"PPSK",createdAt:at(180_000),
+            metadata:{...issuedMeta,id:next,submissionId:legacy,expiresAt:at(240_000).getTime()}},
+        ]});
+        const dry = await db.$transaction((tx)=>reconcileInvoiceVersions(tx,legacy,false));
+        expect(dry).toMatchObject({missing:[{stage:1,version:1},{stage:1,version:2}],conflicts:[],added:0});
+        const applied = await db.$transaction((tx)=>reconcileInvoiceVersions(tx,legacy,true));
+        expect(applied.added).toBe(2);
+        const rerun = await db.$transaction((tx)=>reconcileInvoiceVersions(tx,legacy,true));
+        expect(rerun).toMatchObject({missing:[],voidsMissing:[],conflicts:[],added:0,voided:0});
+        const rows = await db.syntheticInvoiceVersion.findMany({where:{submissionId:legacy},orderBy:{version:"asc"}});
+        expect(rows.map(({invoiceId,replacesInvoiceId,source,voidReason})=>({invoiceId,replacesInvoiceId,source,voidReason}))).toEqual([
+          {invoiceId:old,replacesInvoiceId:null,source:"BACKFILL",voidReason:"Tamat tempoh latihan"},
+          {invoiceId:next,replacesInvoiceId:old,source:"BACKFILL",voidReason:null},
+        ]);
+        // A later void in the audit chain is reconciled; a row without source is reported.
+        await db.auditLog.create({data:{target:legacy,action:"SYNTHETIC_PORTAL_INVOICE_VOIDED",actorId:accountIdOf("ppsk"),activeRole:"PPSK",
+          metadata:{invoiceId:next,reason:"Tamat tempoh latihan kedua",voidedAt:Date.now()}}});
+        expect((await db.$transaction((tx)=>reconcileInvoiceVersions(tx,legacy,true))).voided).toBe(1);
+        await db.syntheticInvoiceVersion.create({data:{invoiceId:randomUUID(),submissionId:legacy,stage:2,version:1,amountSen:amount,issuedAt:new Date(),source:"LIVE"}});
+        expect((await db.$transaction((tx)=>reconcileInvoiceVersions(tx,legacy,false))).conflicts).toEqual([{stage:2,version:1,reason:"NO_SOURCE"}]);
+      }
+
+      {
+        // K10: transfer of a registered case. The source PPSK requests; a
+        // different PPSK appointed in the destination district (with MFA)
+        // accepts. The reference number, journal and SLA clocks are kept; the
+        // invoice keeps its issuing district; blocked states are refused.
+        const accountOf = (l: string) => kit.accounts.find((a) => a.label === l)!.id;
+        const ppskSpt = await signIn("ppsk-spt");
+        const original = await db.syntheticSubmission.findUniqueOrThrow({where:{id}});
+        const completionEvents = await db.auditLog.findMany({where:{target:id,action:"SYNTHETIC_PORTAL_COMPLETION"},
+          select:{action:true,actorId:true,activeRole:true,metadata:true,createdAt:true},orderBy:{createdAt:"asc"}});
+        const intake = await db.auditLog.findMany({where:{target:id,action:{in:["SYNTHETIC_PORTAL_COMPLETE","SYNTHETIC_PORTAL_REGISTERED"]}},
+          select:{action:true,actorId:true,activeRole:true,metadata:true,createdAt:true},orderBy:{createdAt:"asc"}});
+        const versionOf = (action: string) => (completionEvents.find(({metadata})=>
+          (metadata as {command:{action:string}}).command.action===action)!.metadata as {version:number}).version;
+        // Each fixture case has its own draft: transfers follow the draft lineage.
+        const fixture = async (upTo: number) => {
+          const draftRow = await db.applicationDraft.create({data:{initiatedByUserId:accountOf("pemohon"),capacity:"INDIVIDUAL",
+            officialApplicantUserId:accountOf("pemohon"),initiatorSnapshot:{},applicantSnapshot:{}}});
+          const caseId = randomUUID();
+          await db.syntheticSubmission.create({data:{...original,id:caseId,key:caseId,previousId:null,draftId:draftRow.id,
+            snapshot:original.snapshot as Prisma.InputJsonValue}});
+          await db.auditLog.createMany({data:[...intake,...completionEvents.filter(({metadata})=>
+            (metadata as {version:number}).version<=upTo)].map((event)=>({...event,target:caseId,
+            metadata:event.metadata===null ? undefined : event.metadata as Prisma.InputJsonValue}))});
+          return caseId;
+        };
+        const offer = (caseId: string, headers: typeof owner, targetOfficerId = accountOf("ppsk-spt"), expectedVersion = 0) =>
+          app.inject({method:"POST",url:root+"/case-transfers",headers,payload:{submissionId:caseId,expectedVersion,
+            sourceDistrict:"SPU",targetDistrict:"SPT",targetOfficerId,reason:"Serah tugas kes berdaftar latihan"}});
+        const moving = await fixture(0);
+        // Stage-1 invoice issued and settled in SPU before the transfer.
+        const invoiceId = randomUUID();
+        await db.syntheticInvoiceVersion.create({data:{invoiceId,submissionId:moving,stage:1,version:1,amountSen:5000,
+          issuedAt:new Date(),source:"LIVE",issuingDistrict:"SPU",issuedBy:accountOf("ppsk")}});
+        await db.syntheticFinancialEntry.createMany({data:[
+          {submissionId:moving,invoiceId,stage:1,event:"INVOICE",amountSen:5000},
+          {submissionId:moving,invoiceId,stage:1,event:"RECEIPT",amountSen:5000}]});
+        const flag = process.env.STAYLINK_SYNTHETIC_REGISTERED_TRANSFERS;
+        process.env.STAYLINK_SYNTHETIC_CASE_TRANSFERS = "true";
+        delete process.env.STAYLINK_SYNTHETIC_REGISTERED_TRANSFERS;
+        try {
+          const disabled = await offer(moving, ppsk);
+          expect(disabled.statusCode).toBe(409);
+          expect(disabled.body).toContain("berdaftar kekal");
+          process.env.STAYLINK_SYNTHETIC_REGISTERED_TRANSFERS = "true";
+          const recipients = await app.inject({url:root+"/case-transfers/officers?source=SPU&target=SPT&role=PPSK",headers:ppsk});
+          expect(recipients.json().map(({id}:{id:string})=>id)).toEqual([accountOf("ppsk-spt")]);
+          // Blocked states: closed, technical referral awaiting comments,
+          // unsigned decision, pending financial adjustment.
+          const blocked = async (caseId: string, text: string) => {
+            const response = await offer(caseId, ppsk);
+            expect(response.statusCode, response.body).toBe(409);
+            expect(response.body).toContain(text);
+          };
+          await blocked(await fixture(Number.MAX_SAFE_INTEGER), "Gunakan proses buka semula");
+          await blocked(await fixture(versionOf("REFER")), "Rujukan teknikal");
+          await blocked(await fixture(versionOf("DECIDE")), "Keputusan belum");
+          const receipt = await db.syntheticFinancialEntry.findFirstOrThrow({where:{submissionId:moving,event:"RECEIPT"}});
+          const requestId = randomUUID();
+          const adjustment = (step: 1 | 2 | 3, actor: string, event: string) => db.syntheticFinancialAdjustment.create({data:{
+            receiptId:receipt.id,submissionId:moving,requestId,step,actorId:accountOf(actor),kind:"REFUND",event,amountSen:1000,reason:"Bayaran balik latihan"}});
+          await adjustment(1,"pemohon","REQUESTED");
+          await blocked(moving, "Pelarasan atau pengecualian");
+          await adjustment(2,"kewangan","REVIEWED");
+          await adjustment(3,"ppsk","REJECTED");
+          // Recipient rules: a PIC, the requester, or a PPSK without verified MFA is refused.
+          expect((await offer(moving, ppsk, accountOf("pic-spt"))).statusCode).toBe(409);
+          expect((await offer(moving, ppsk, accountOf("ppsk"))).statusCode).toBe(403);
+          await db.mfaFactor.update({where:{userId:accountOf("ppsk-spt")},data:{verified:false}});
+          try { expect((await offer(moving, ppsk)).statusCode).toBe(409); }
+          finally { await db.mfaFactor.update({where:{userId:accountOf("ppsk-spt")},data:{verified:true}}); }
+          expect((await offer(moving, ppskSpt)).statusCode).toBe(403); // not appointed in the holding district
+          const offered = await offer(moving, ppsk);
+          expect(offered.statusCode, offered.body).toBe(200);
+          expect(offered.json()).toMatchObject({phase:"REGISTERED",status:"PENDING",source_officer_id:accountOf("ppsk"),
+            target_officer_id:accountOf("ppsk-spt"),requested_by:accountOf("ppsk")});
+          const transferId = offered.json().id;
+          const decision = root + "/case-transfers/" + transferId + "/decision";
+          const accept = (headers: typeof owner) => app.inject({method:"POST",url:decision,headers,
+            payload:{version:1,action:"ACCEPT",reason:"Diterima oleh PPSK daerah sasaran"}});
+          expect((await accept(spt)).statusCode).toBe(404);   // destination PIC cannot accept
+          expect((await accept(ppsk)).statusCode).toBe(404);  // requester cannot accept
+          // Authority revoked mid-transaction: the acceptance rolls back.
+          const assignment = await db.userRoleAssignment.findFirstOrThrow({where:{userId:accountOf("ppsk-spt"),roleId:"PPSK",districtId:"SPT"}});
+          expect(assignment.id).toMatch(/^[0-9a-f-]{36}$/);
+          await db.$executeRawUnsafe(`CREATE FUNCTION team4_k10_revoke() RETURNS trigger LANGUAGE plpgsql AS $fn$
+            BEGIN IF NEW.action = 'SYNTHETIC_CASE_TRANSFER_ACCEPTED' THEN
+              UPDATE user_role_assignments SET "endsAt" = now() - interval '1 second' WHERE id = '${assignment.id}';
+            END IF; RETURN NEW; END $fn$`);
+          try {
+            await db.$executeRaw`CREATE TRIGGER team4_k10_revoke AFTER INSERT ON audit_logs FOR EACH ROW EXECUTE FUNCTION team4_k10_revoke()`;
+            // The database-time recheck after the write refuses and rolls back.
+            const revoked = await accept(ppskSpt);
+            expect(revoked.statusCode).toBe(409);
+            expect(revoked.body).toContain("PPSK penerima tiada pelantikan");
+          } finally {
+            await db.$executeRaw`DROP TRIGGER IF EXISTS team4_k10_revoke ON audit_logs`;
+            await db.$executeRaw`DROP FUNCTION IF EXISTS team4_k10_revoke()`;
+          }
+          expect(await db.$queryRaw`SELECT status FROM synthetic_case_transfers WHERE id=${transferId}`).toEqual([{status:"PENDING"}]);
+          expect((await db.userRoleAssignment.findUniqueOrThrow({where:{id:assignment.id}})).endsAt).toBeNull();
+          const before = await db.$transaction(async (tx)=>({
+            reference: (await tx.auditLog.findFirstOrThrow({where:{target:moving,action:"SYNTHETIC_PORTAL_REGISTERED"}})).metadata,
+            journal: await tx.auditLog.count({where:{target:moving,action:"SYNTHETIC_PORTAL_COMPLETION"}}),
+          }));
+          const accepted = await accept(ppskSpt);
+          expect(accepted.statusCode, accepted.body).toBe(200);
+          expect(accepted.json()).toMatchObject({status:"ACCEPTED",phase:"REGISTERED"});
+          expect(await db.$transaction((tx)=>caseDistrict(tx,moving))).toBe("SPT");
+          expect(await db.$transaction((tx)=>caseDistrict(tx,id))).toBe("SPU");
+          // Reference, journal (and so the SLA clocks it carries) are unchanged.
+          expect((await db.auditLog.findFirstOrThrow({where:{target:moving,action:"SYNTHETIC_PORTAL_REGISTERED"}})).metadata).toEqual(before.reference);
+          expect(await db.auditLog.count({where:{target:moving,action:"SYNTHETIC_PORTAL_COMPLETION"}})).toBe(before.journal);
+          // The invoice keeps its issuing district.
+          expect((await db.syntheticInvoiceVersion.findUniqueOrThrow({where:{invoiceId}})).issuingDistrict).toBe("SPU");
+          await expect(db.$executeRaw`UPDATE synthetic_case_transfers SET phase='PRE_REGISTRATION' WHERE id=${transferId}`).rejects.toThrow();
+          const inbox = await app.inject({url:root+"/case-transfers?area=SPT",headers:ppskSpt});
+          expect(inbox.json().rows.find(({id:row}:{id:string})=>row===transferId)).toMatchObject({phase:"REGISTERED",current_owner:true});
+          // Downstream: the SPU sandbox loses the case; the SPT sandbox serves it.
+          const movingCompletion = root + "/completion/" + moving;
+          expect((await app.inject({url:movingCompletion,headers:ppsk})).statusCode).toBe(404);
+          expect((await app.inject({url:root+"/reviews/"+moving+"/billing",headers:ppsk})).statusCode).toBe(404);
+          const previousDistrict = process.env.STAYLINK_SYNTHETIC_DISTRICT;
+          process.env.STAYLINK_SYNTHETIC_DISTRICT = "SPT";
+          const target = await buildApp();
+          try {
+            expect((await target.inject({url:movingCompletion,headers:ppskSpt})).statusCode).toBe(200);
+            expect((await target.inject({url:movingCompletion,headers:spt})).statusCode).toBe(200);
+            const bill = await target.inject({url:root+"/reviews/"+moving+"/billing",headers:ppskSpt});
+            expect(bill.statusCode, bill.body).toBe(200);
+            expect((await target.inject({url:movingCompletion,headers:ppsk})).statusCode).toBe(404);
+            // A second registered transfer needs the current holder (SPT PPSK).
+            const back = await target.inject({method:"POST",url:root+"/case-transfers",headers:ppsk,payload:{submissionId:moving,
+              expectedVersion:1,sourceDistrict:"SPT",targetDistrict:"SPU",targetOfficerId:accountOf("ppsk-spt"),reason:"Cubaan tanpa kuasa"}});
+            expect(back.statusCode).toBe(403);
+          } finally {
+            await target.close();
+            if (previousDistrict === undefined) delete process.env.STAYLINK_SYNTHETIC_DISTRICT;
+            else process.env.STAYLINK_SYNTHETIC_DISTRICT = previousDistrict;
+          }
+        } finally {
+          if (flag === undefined) delete process.env.STAYLINK_SYNTHETIC_REGISTERED_TRANSFERS;
+          else process.env.STAYLINK_SYNTHETIC_REGISTERED_TRANSFERS = flag;
+        }
+      }
     } finally {
       await app.close();
       flags.forEach((key,index)=>{
@@ -1079,7 +1883,7 @@ it.runIf(Boolean(kitFile))(
       });
     }
   },
-  90_000,
+  150_000,
 );
 
 afterAll(async () => {

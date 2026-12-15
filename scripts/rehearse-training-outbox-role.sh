@@ -30,5 +30,13 @@ SQL
 }
 trap cleanup EXIT
 psql -v worker_role="$worker" < scripts/postgresql/grant-training-outbox.sql >/dev/null
+# K15 (from PR #88): PostgreSQL grants TEMPORARY to PUBLIC by default and an
+# inherited grant cannot be revoked per role. The fixture database is
+# dedicated to this proof, so revoke it from PUBLIC here.
+psql >/dev/null <<SQL
+REVOKE TEMPORARY, CREATE ON DATABASE $database FROM PUBLIC;
+REVOKE TEMPORARY, CREATE ON DATABASE $database FROM $worker;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+SQL
 export STAYLINK_OUTBOX_ROLE_TEST_URL="postgresql://$worker:$password@127.0.0.1:5432/$database"
 node node_modules/vitest/vitest.mjs run tests/training-outbox-role.test.ts

@@ -1,6 +1,7 @@
 import type { z } from "zod";
 import {
   canActOnCompletion,
+  completionProvider,
   trainingLetterTemplate,
   type TrainingLetterVersion,
   departments,
@@ -35,13 +36,37 @@ type Determination = z.infer<typeof determination>;
 type Scope = Pick<Determination, "unitId" | "floorId">;
 type Comment = Extract<CompletionCommand, { action: "COMMENT" }>;
 const day = 86_400_000;
-export const technicalReferralSlaMs = 7 * day;
+const mytOffset = 8 * 3_600_000;
+export const technicalReferralSlaDays = 7;
+
+// K07 (owner decision 15 Dec 2026): the technical referral SLA is seven calendar
+// days. Day 0 is the Malaysia (UTC+8, no DST) calendar date on which REFER or
+// REREFER is recorded; day 1 is the following calendar date. The SLA ends at
+// 23:59:59.999 Malaysia time on day seven, so a referral at any time on
+// Monday 1 June is due by the end of Monday 8 June.
+export function startOfMalaysiaDay(timestamp: number) {
+  return Math.floor((timestamp + mytOffset) / day) * day - mytOffset;
+}
+export function technicalReferralDeadline(referredAt: number) {
+  return startOfMalaysiaDay(referredAt) + (technicalReferralSlaDays + 1) * day - 1;
+}
+// Referrals recorded strictly before this instant are past their deadline at `now`.
+export function technicalReferralOverdueBefore(now: number) {
+  return startOfMalaysiaDay(now) - technicalReferralSlaDays * day;
+}
+export function malaysiaDate(timestamp: number) {
+  return new Date(timestamp + mytOffset).toISOString().slice(0, 10);
+}
 export const noTechnicalComment =
   "Tiada ulasan diterima daripada jabatan berkenaan dalam tempoh tujuh (7) hari kalendar yang ditetapkan. Sehubungan itu, jabatan berkenaan hendaklah mengemukakan ulasan semasa mesyuarat pertimbangan.";
+export function returnedTechnicalComment(reason: string) {
+  return `Ulasan jabatan telah dikembalikan untuk pembetulan dan ulasan pindaan belum diterima sebelum Kertas Pertimbangan diserahkan. Sebab pemulangan: ${reason}. Jabatan berkenaan hendaklah mengemukakan ulasan pindaan semasa mesyuarat pertimbangan.`;
+}
+export type TechnicalCommentStatus = "RECEIVED" | "RETURNED" | "NOT_RECEIVED";
 const key = (item: Scope) => item.unitId + "/" + item.floorId;
 
 export function sixMonthLimit(timestamp: number) {
-  const myt = new Date(timestamp + 8 * 3_600_000);
+  const myt = new Date(timestamp + mytOffset);
   const month = myt.getUTCMonth() + 6;
   const lastDate = new Date(
     Date.UTC(myt.getUTCFullYear(), month + 1, 0),
@@ -60,8 +85,10 @@ type Paper = {
     department: TechnicalDepartment;
     text: string;
     details: Comment["details"];
+    status?: TechnicalCommentStatus;
   }[];
 };
+type StoredDecision = Determination & { firstConditionAt?: number };
 
 export function completionState() {
   return {
@@ -75,10 +102,27 @@ export function completionState() {
       departments: TechnicalDepartment[];
       acknowledged: TechnicalDepartment[];
       comments: Partial<Record<TechnicalDepartment, Omit<Comment, "action">>>;
+      returned?: Partial<Record<TechnicalDepartment, string>>;
     },
     papers: [] as Paper[],
     returnedPapers: [] as { paper: Paper; reason: string; returnedVersion: number }[],
-    decisions: [] as (Determination & { firstConditionAt?: number })[],
+    decisions: [] as StoredDecision[],
+    // The decisions in force before the current unsigned round, and when that
+    // round was decided (the original approval date for an SKB in the round).
+    priorDecisions: [] as StoredDecision[],
+    decidedAt: null as number | null,
+    decisionReturn: null as null | { reason: string; version: number },
+    endorsement: null as null | {
+      required: boolean;
+      minute: string | null;
+      version: number | null;
+    },
+    decisionAmendments: [] as {
+      version: number;
+      reason: string;
+      substantive: boolean;
+      returnReason: string | null;
+    }[],
     letters: [] as {
       number: number;
       decisions: Determination[];
@@ -93,6 +137,7 @@ export function completionState() {
       lateScopes: Scope[];
       allowed: boolean;
       referred: boolean;
+      origin?: "APPLICANT" | "EXPIRY";
     },
     invoice: null as null | { id: string; amountSen: number; settled: boolean },
     closed: false,
@@ -110,6 +155,65 @@ type CompletionContext = {
   feeSen: number | null;
   invoiceId?: string;
 };
+
+// K03: a signed SKB whose condition date, or a signed Tangguh whose committee
+// period, has passed (Malaysia date) awaits an authorised officer's referral.
+// The engine never closes or rejects such a scope automatically.
+export function expiredDecisionScopes(state: CompletionState, now: number): Scope[] {
+  if (!state.decisionSigned || state.closed) return [];
+  const today = malaysiaDate(now);
+  return state.decisions
+    .filter(
+      (item) =>
+        (item.outcome === "SKB" && !!item.conditionUntil && item.conditionUntil < today) ||
+        (item.outcome === "TANGGUH" && !!item.followUpBy && item.followUpBy < today),
+    )
+    .map(({ unitId, floorId }) => ({ unitId, floorId }));
+}
+
+const substantiveFields = ["outcome", "conditionUntil", "followUpBy"] as const;
+
+// Validates one decision round against the scopes it must cover. `start`
+// returns the SKB condition clock for a scope: the original approval of the
+// first SKB for that scope, kept across renewals and corrections.
+function determine(
+  decisions: Determination[],
+  required: Scope[],
+  scopeKeys: Set<string>,
+  firstConditionAt: (item: Scope) => number | undefined,
+  approvedAt: number,
+  now: number,
+  enforceCurrentRules: boolean,
+): StoredDecision[] {
+  if (
+    new Set(decisions.map(key)).size !== decisions.length ||
+    !decisions.every((item) => scopeKeys.has(key(item))) ||
+    decisions.length !== required.length ||
+    required.some((item) => !decisions.some((d) => key(d) === key(item)))
+  )
+    throw Error("Keputusan mesti meliputi tepat semua skop yang menunggu keputusan.");
+  const today = malaysiaDate(now);
+  return decisions.map((item) => {
+    const first = firstConditionAt(item);
+    if (item.followUpBy && (item.outcome !== "TANGGUH" || item.followUpBy < today))
+      throw Error("Tarikh susulan mesti untuk keputusan TANGGUH dan belum berlalu.");
+    // K03: the committee sets the Tangguh period. Older journals may omit it.
+    if (enforceCurrentRules && item.outcome === "TANGGUH" && !item.followUpBy)
+      throw Error("Tempoh Tangguh mesti ditetapkan oleh Jawatankuasa.");
+    if (item.outcome === "SKB") {
+      const start = first ?? approvedAt;
+      if (
+        !item.conditionUntil ||
+        item.conditionUntil < today ||
+        item.conditionUntil > sixMonthLimit(start)
+      )
+        throw Error("Tempoh keseluruhan SKB tidak boleh melebihi enam bulan dari kelulusan asal.");
+      return { ...item, firstConditionAt: start };
+    }
+    if (item.conditionUntil) throw Error("Tarikh syarat hanya terpakai kepada SKB.");
+    return { ...item, ...(first !== undefined && { firstConditionAt: first }) };
+  });
+}
 
 export function applyCompletion(
   state: CompletionState,
@@ -136,7 +240,13 @@ function evolveCompletion(
 ): { state: CompletionState; changed: boolean } {
   const { role, actorId, now, scopes } = context;
   const { action } = command;
-  if (!canActOnCompletion(role, action))
+  if (
+    !canActOnCompletion(
+      role,
+      action,
+      replay || (actorId === completionProvider && action === "SETTLE_SECOND"),
+    )
+  )
     throw Error("Peranan tidak dibenarkan.");
   if (action === "SETTLE_SECOND" && state.invoice?.settled)
     return { state, changed: false };
@@ -169,6 +279,7 @@ function evolveCompletion(
       if (!next.bkt || !referral || referral.paperSubmitted || !referral.comments[command.department])
         throw Error("Ulasan tiada atau telah dimasukkan dalam snapshot Kertas Pertimbangan.");
       delete referral.comments[command.department];
+      referral.returned = { ...referral.returned, [command.department]: command.reason };
       next.technicalHistory.push({
         department:command.department,version:state.version+1,action:"RETURNED",comment:null,reason:command.reason,
       });
@@ -186,7 +297,7 @@ function evolveCompletion(
         departments: [...departments],
         comments: {},
         acknowledged: [],
-        deadline: now + technicalReferralSlaMs,
+        deadline: technicalReferralDeadline(now),
         version: state.version + 1,
         paperSubmitted: false,
       };
@@ -198,7 +309,11 @@ function evolveCompletion(
         !next.decisionSigned ||
         !pending.length ||
         new Set(command.departments).size !== command.departments.length ||
-        next.papers.length < next.letters.length
+        // F-08: a follow-up paper already submitted for this round must be
+        // decided or returned before the case can be referred again.
+        (replay
+          ? next.papers.length < next.letters.length
+          : next.papers.length !== next.letters.length)
       )
         throw Error(
           "Rujukan semula memerlukan semakan dan pengesahan susulan.",
@@ -208,7 +323,7 @@ function evolveCompletion(
         departments: command.departments,
         comments: {},
         acknowledged: [],
-        deadline: now + technicalReferralSlaMs,
+        deadline: technicalReferralDeadline(now),
         version: state.version + 1,
         paperSubmitted: false,
       };
@@ -226,6 +341,7 @@ function evolveCompletion(
         general: command.general,
         details: command.details,
       };
+      if (referral.returned?.[department]) delete referral.returned[department];
       if (next.bkt) next.technicalHistory.push({
         department,version:state.version+1,action:"SUBMITTED",
         comment:referral.comments[department],reason:null,
@@ -237,7 +353,9 @@ function evolveCompletion(
         !referral ||
         next.papers.length !== next.letters.length ||
         (next.letters.length > 0 && !response?.allowed) ||
-        (now < referral.deadline &&
+        // Journals recorded under the earlier 168-hour clock stay replayable.
+        (!replay &&
+          now <= referral.deadline &&
           referral.departments.some((d) => !referral.comments[d]))
       )
         throw Error("Kertas Pertimbangan belum sedia diserah.");
@@ -245,11 +363,18 @@ function evolveCompletion(
       next.papers.push({
         submittedVersion: state.version + 1,
         summary: command.summary,
-        comments: referral.departments.map((department) => ({
-          department,
-          text: referral.comments[department]?.general ?? noTechnicalComment,
-          details: referral.comments[department]?.details ?? [],
-        })),
+        comments: referral.departments.map((department) => {
+          const received = referral.comments[department];
+          const returnReason = referral.returned?.[department];
+          // F-06: a comment returned for correction is not "no comment received".
+          return {
+            department,
+            text: received?.general ??
+              (returnReason ? returnedTechnicalComment(returnReason) : noTechnicalComment),
+            details: received?.details ?? [],
+            status: received ? "RECEIVED" : returnReason ? "RETURNED" : "NOT_RECEIVED",
+          };
+        }),
       });
       break;
     case "RETURN_PAPER": {
@@ -269,55 +394,105 @@ function evolveCompletion(
       if (
         next.papers.length !== next.letters.length + 1 ||
         (next.decisions.length > 0 &&
-          (!next.decisionSigned || !response?.allowed)) ||
-        !uniqueValid(command.decisions) ||
-        command.decisions.length !== required.length ||
-        required.some(
-          (item) => !command.decisions.some((d) => key(d) === key(item)),
-        )
+          (!next.decisionSigned || !response?.allowed))
       )
         throw Error(
           "Keputusan mesti meliputi tepat semua skop yang menunggu keputusan.",
         );
       const previous = new Map(next.decisions.map((item) => [key(item), item]));
-      const changed = command.decisions.map((item) => {
-        const firstConditionAt = previous.get(key(item))?.firstConditionAt;
-        const today = new Date(now + 8 * 3_600_000).toISOString().slice(0, 10);
-        if (
-          item.followUpBy &&
-          (item.outcome !== "TANGGUH" || item.followUpBy < today)
-        )
-          throw Error(
-            "Tarikh susulan mesti untuk keputusan TANGGUH dan belum berlalu.",
-          );
-
-        if (item.outcome === "SKB") {
-          const start = firstConditionAt ?? now;
-          if (
-            !item.conditionUntil ||
-            item.conditionUntil < today ||
-            item.conditionUntil > sixMonthLimit(start)
-          )
-            throw Error(
-              "Tempoh keseluruhan SKB tidak boleh melebihi enam bulan.",
-            );
-          return { ...item, firstConditionAt: start };
-        }
-        if (item.conditionUntil)
-          throw Error("Tarikh syarat hanya terpakai kepada SKB.");
-        return {
-          ...item,
-          ...(firstConditionAt !== undefined && { firstConditionAt }),
-        };
-      });
+      const changed = determine(
+        command.decisions,
+        required,
+        scopeKeys,
+        (item) => previous.get(key(item))?.firstConditionAt,
+        now,
+        now,
+        !replay,
+      );
       const changedKeys = new Set(changed.map(key));
+      next.priorDecisions = next.decisions;
       next.decisions = [
         ...next.decisions.filter((item) => !changedKeys.has(key(item))),
         ...changed,
       ];
       next.decisionScope = [...changedKeys];
+      next.decidedAt = now;
+      next.decisionReturn = null;
+      next.endorsement = null;
       next.decisionSigned = false;
       next.response = null;
+      break;
+    }
+    case "RETURN_DECISION":
+      if (!next.decisions.length || next.decisionSigned || next.decisionReturn)
+        throw Error("Tiada keputusan belum bertandatangan untuk dikembalikan.");
+      next.decisionReturn = { reason: command.reason, version: state.version + 1 };
+      break;
+    case "AMEND_DECISION": {
+      if (!next.decisions.length || next.decisionSigned || next.decidedAt === null)
+        throw Error("Hanya keputusan belum bertandatangan boleh dipinda.");
+      const current = new Map(next.decisions.map((item) => [key(item), item]));
+      const prior = new Map(next.priorDecisions.map((item) => [key(item), item]));
+      const required = next.decisionScope.map((value) => current.get(value)!);
+      const decidedAt = next.decidedAt;
+      const amended = determine(
+        command.decisions,
+        required,
+        scopeKeys,
+        (item) => prior.get(key(item))?.firstConditionAt,
+        decidedAt,
+        now,
+        !replay,
+      );
+      // K04: a change of outcome, SKB condition date or Tangguh period is
+      // substantive and needs the committee to re-endorse the corrected decision.
+      const substantive = amended.some((item) => {
+        const before = current.get(key(item))!;
+        return substantiveFields.some((field) => before[field] !== item[field]);
+      });
+      if (!substantive && amended.every((item) => current.get(key(item))!.reason === item.reason))
+        throw Error("Pindaan tidak mengubah keputusan.");
+      next.decisions = [
+        ...next.decisions.filter((item) => !next.decisionScope.includes(key(item))),
+        ...amended,
+      ];
+      next.decisionAmendments.push({
+        version: state.version + 1,
+        reason: command.reason,
+        substantive,
+        returnReason: next.decisionReturn?.reason ?? null,
+      });
+      next.decisionReturn = null;
+      // A wording-only correction keeps any endorsement already recorded.
+      if (substantive) next.endorsement = { required: true, minute: null, version: null };
+      break;
+    }
+    case "ENDORSE_DECISION":
+      if (
+        next.decisionSigned ||
+        next.decisionReturn ||
+        !next.endorsement?.required ||
+        next.endorsement.minute
+      )
+        throw Error("Tiada pindaan substantif menunggu pengesahan Jawatankuasa.");
+      next.endorsement = {
+        required: true,
+        minute: command.minute,
+        version: state.version + 1,
+      };
+      break;
+    case "REFER_EXPIRED": {
+      const expired = expiredDecisionScopes(next, now);
+      if (response || !expired.length)
+        throw Error("Tiada SKB atau Tangguh tamat tempoh untuk dirujuk.");
+      next.response = {
+        note: command.note,
+        lateScopes: expired,
+        checkedBy: actorId,
+        allowed: false,
+        referred: false,
+        origin: "EXPIRY",
+      };
       break;
     }
     case "SIGN":
@@ -327,6 +502,10 @@ function evolveCompletion(
         next.papers.length !== next.letters.length + 1
       )
         throw Error("Tiada keputusan untuk dipertandatangani.");
+      if (next.decisionReturn)
+        throw Error("Keputusan telah dikembalikan kepada Urus Setia JK untuk pembetulan.");
+      if (next.endorsement?.required && !next.endorsement.minute)
+        throw Error("Pindaan substantif memerlukan pengesahan semula Jawatankuasa.");
       next.letters.push({
         number: next.letters.length + 1,
         decisions: next.decisions
@@ -353,6 +532,7 @@ function evolveCompletion(
         checkedBy: null,
         allowed: false,
         referred: false,
+        origin: "APPLICANT",
       };
       break;
     case "CHECK_RESPONSE":

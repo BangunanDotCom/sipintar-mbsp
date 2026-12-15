@@ -11,13 +11,24 @@ export const syntheticReviewStatus = {
 export type SyntheticReviewStatus = keyof typeof syntheticReviewStatus;
 export type ActionFeedback = { text: string; error?: boolean };
 
+// 404 means "not enabled / not assigned to you" and keeps the panel hidden so
+// training features stay invisible elsewhere. 401 and 403 are explained (F-12).
 export function syntheticUnavailable(error: unknown) {
-  return error instanceof ApiError && [401, 403, 404].includes(error.status);
+  return error instanceof ApiError && error.status === 404;
 }
 
 export function syntheticErrorMessage(error: unknown) {
   if (!(error instanceof ApiError) || error.status >= 500)
-    return "Perkhidmatan latihan tidak dapat dimuatkan. Cuba lagi.";
+    return (
+      "Perkhidmatan latihan tidak dapat dimuatkan. Cuba lagi." +
+      (error instanceof ApiError && error.requestId
+        ? ` Rujukan sokongan: ${error.requestId}.`
+        : "")
+    );
+  if (error.status === 401)
+    return "Sesi anda telah tamat. Sila log masuk semula.";
+  if (error.status === 403)
+    return `${error.message} Tukar kepada peranan yang ditugaskan atau hubungi pentadbir.`;
   if (error.status === 429)
     return error.retryAfterSeconds
       ? `Had permintaan dicapai. Cuba lagi dalam ${error.retryAfterSeconds} saat.`

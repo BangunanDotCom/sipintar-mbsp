@@ -62,6 +62,15 @@ async function main() {
         AND NOT has_column_privilege(current_user, 'public.bkt_attachments', 'content', 'SELECT')
         AND NOT has_column_privilege(current_user, 'public.audit_logs', 'metadata', 'SELECT,INSERT')
         AND NOT has_column_privilege(current_user, 'public.users', 'passwordHash', 'SELECT')
+        -- K15 (from PR #88): no temporary objects, no database or schema DDL,
+        -- no role membership to switch into, no elevated role attributes.
+        AND NOT has_database_privilege(current_database(), 'CREATE')
+        AND NOT has_database_privilege(current_database(), 'TEMPORARY')
+        AND NOT has_schema_privilege('public', 'CREATE')
+        AND NOT EXISTS (SELECT 1 FROM pg_auth_members
+          WHERE member = (SELECT oid FROM pg_roles WHERE rolname = current_user))
+        AND NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = current_user
+          AND (rolsuper OR rolcreaterole OR rolcreatedb OR rolbypassrls))
         AS scoped`;
     if (name !== database || !scoped)
       throw Error("Keistimewaan outbox latihan tidak sepadan.");

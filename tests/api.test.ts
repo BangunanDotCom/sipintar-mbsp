@@ -1,10 +1,11 @@
 import { scanDelegationDocument } from "../apps/api/src/delegation-scan-worker";
 import type { Prisma } from "@prisma/client";
 import { syntheticPortalDatabase } from "../apps/api/src/synthetic-portal-gate";
+import { caseDistrict } from "../apps/api/src/synthetic-review-routing";
 import { emptyPremises } from "../packages/shared/src/premises";
 import { protectIdentification } from "../apps/api/src/identity";
 import argon2 from "argon2";
-import { beforeAll, afterAll, describe, it, expect } from "vitest";
+import { beforeAll, afterAll, describe, it, expect, vi } from "vitest";
 import { buildApp } from "../apps/api/src/app";
 import { db, hash, token, decrypt, encrypt } from "../apps/api/src/core";
 import { totp } from "../apps/api/src/auth";
@@ -2920,6 +2921,8 @@ describe("Issue 31 integrated synthetic portal", () => {
         const inbox=(await request(newPic,transferPath+"?area=SPT")).json();
         expect(inbox.rows).toMatchObject([{id:transferId,status:"ACCEPTED",source_district:"SPU",target_district:"SPT"}]);
         expect(await db.auditLog.count({where:{target:transferId,action:"SYNTHETIC_CASE_TRANSFER_ACCEPTED"}})).toBe(1);
+        // Downstream stages (completion, finance) follow the accepted district.
+        expect(await db.$transaction((tx)=>caseDistrict(tx,movable.id))).toBe("SPT");
         expect((await request(pic,movedReview+"/precheck")).statusCode).toBe(404);
         expect((await request(ppsk,movedReview+"/precheck")).statusCode).toBe(404);
         expect((await request(unrelatedPic,movedReview+"/precheck")).statusCode).toBe(404);
@@ -3150,13 +3153,66 @@ describe("Issue 31 integrated synthetic portal", () => {
       const billed = await Promise.all(
         [0, 1].map(() => request(ppsk, billPath, "POST", { action: "ISSUE" })),
       );
-      const invoice = billed[0].json().invoice;
-      expect(invoice).toMatchObject({
+      const original = billed[0].json().invoice;
+      expect(original).toMatchObject({
         unitCount: 1,
         amountSen: 5000,
         status: "ISSUED",
       });
-      expect(billed[1].json().invoice.id).toBe(invoice.id);
+      expect(billed[1].json().invoice.id).toBe(original.id);
+      // K05 / F-04: an expired invoice is voided with a reason and reissued.
+      const voidBody = { action: "VOID", reason: "Invois tamat tempoh bayaran" };
+      expect(
+        (await request(ppsk, billPath, "POST", voidBody)).statusCode,
+      ).toBe(409);
+      // Only the billing clock (Date.now) moves; session checks use new Date().
+      const clock = vi
+        .spyOn(Date, "now")
+        .mockReturnValue(original.expiresAt + 60_000);
+      let invoice!: { id: string };
+      try {
+        expect(
+          (await request(ppsk, billPath, "POST", { action: "ISSUE" })).statusCode,
+        ).toBe(409);
+        expect(
+          (await request(pic, billPath, "POST", voidBody)).statusCode,
+        ).toBe(403);
+        expect(
+          (await request(ppsk, billPath, "POST", { action: "VOID", reason: "x" }))
+            .statusCode,
+        ).toBe(400);
+        const cancelled = await request(ppsk, billPath, "POST", voidBody);
+        expect(cancelled.statusCode).toBe(200);
+        expect(cancelled.json().invoice.status).toBe("VOIDED");
+        expect(
+          (await request(ppsk, billPath, "POST", voidBody)).statusCode,
+        ).toBe(409);
+        const reissued = await request(ppsk, billPath, "POST", { action: "ISSUE" });
+        expect(reissued.statusCode).toBe(200);
+        invoice = reissued.json().invoice;
+        expect(reissued.json()).toMatchObject({
+          result: "ISSUED",
+          invoice: { amountSen: 5000, status: "ISSUED" },
+          history: [
+            { id: original.id, status: "VOIDED", voidReason: voidBody.reason },
+            { id: invoice.id, status: "ISSUED" },
+          ],
+        });
+        expect(invoice.id).not.toBe(original.id);
+      } finally {
+        clock.mockRestore();
+      }
+      expect(
+        await db.auditLog.count({
+          where: { action: "SYNTHETIC_PORTAL_INVOICE_VOIDED", target: second },
+        }),
+      ).toBe(1);
+      expect(
+        await db.syntheticFinancialEntry.findMany({
+          where: { submissionId: second },
+          select: { invoiceId: true, event: true },
+        }),
+      ).toEqual([{ invoiceId: original.id, event: "INVOICE" }]);
       expect((await request(other, `${path}/billing`)).statusCode).toBe(404);
       const applicantDashboard = await request(applicant, "/api/dashboard");
       expect(applicantDashboard.statusCode).toBe(200);
@@ -3194,6 +3250,28 @@ describe("Issue 31 integrated synthetic portal", () => {
         });
       };
       expect((await callback(5000, false)).statusCode).toBe(401);
+      {
+        // A late callback for the cancelled invoice is refused.
+        const payload = JSON.stringify({
+          ...message,
+          invoiceId: original.id,
+          eventId: original.id,
+          providerReference: `SYNTHETIC-${original.id}`,
+        });
+        const signature = createHmac(
+          "sha256",
+          Buffer.from(process.env.STAYLINK_SYNTHETIC_CALLBACK_KEY!, "hex"),
+        )
+          .update(payload)
+          .digest("hex");
+        const late = await app.inject({
+          url: `${root}/callbacks/payment/${second}`,
+          method: "POST",
+          headers: { "x-staylink-synthetic-signature": signature },
+          payload: { payload },
+        });
+        expect(late.statusCode).toBe(409);
+      }
       expect((await callback(1, true)).statusCode).toBe(409);
       expect((await request(outsider, billPath)).statusCode).toBe(404);
       expect(
@@ -3216,6 +3294,21 @@ describe("Issue 31 integrated synthetic portal", () => {
       expect(
         (await request(applicant, `${path}/billing`)).json().invoice.status,
       ).toBe("SETTLED");
+      expect(
+        (await request(ppsk, billPath, "POST", { action: "ISSUE" })).statusCode,
+      ).toBe(409);
+      expect(
+        (
+          await db.syntheticFinancialEntry.findMany({
+            where: { submissionId: second },
+            orderBy: { event: "asc" },
+            select: { invoiceId: true, event: true },
+          })
+        ),
+      ).toEqual([
+        { invoiceId: original.id, event: "INVOICE" },
+        { invoiceId: invoice.id, event: "RECEIPT" },
+      ]);
       expect(
         await db.auditLog.count({
           where: { action: "SYNTHETIC_PORTAL_INVOICE_SETTLED", target: second },
@@ -4043,6 +4136,29 @@ describe("Issue 31 integrated synthetic portal", () => {
         }
       } finally {
         await db.$executeRaw`DROP FUNCTION training_fixture_abort()`;
+      }
+      // FA-02 / K15: authority revoked after the reminder write (final gate)
+      // rolls the whole request back.
+      const ppskAssignment = await db.userRoleAssignment.findFirstOrThrow({where:{userId:ppsk.id,roleId:"PPSK"}});
+      expect(ppskAssignment.id).toMatch(/^[0-9a-f-]{36}$/);
+      await db.$executeRawUnsafe(`CREATE FUNCTION training_fixture_revoke() RETURNS trigger LANGUAGE plpgsql AS $fn$
+        BEGIN
+          UPDATE user_role_assignments SET "endsAt" = now() - interval '1 second' WHERE id = '${ppskAssignment.id}';
+          RETURN NEW;
+        END $fn$`);
+      try {
+        await db.$executeRaw`CREATE TRIGGER training_fixture_revoke AFTER INSERT ON training_reminder_outbox
+          FOR EACH ROW EXECUTE FUNCTION training_fixture_revoke()`;
+        try {
+          expect((await remind()).statusCode).toBe(403);
+          expect(await db.trainingReminderOutbox.count({where:{draftId:draft.id}})).toBe(0);
+          expect(await db.notification.count({where:{userId:owner.id,type:"TRAINING_DRAFT_REMINDER"}})).toBe(0);
+          expect((await db.userRoleAssignment.findUniqueOrThrow({where:{id:ppskAssignment.id}})).endsAt).toBeNull();
+        } finally {
+          await db.$executeRaw`DROP TRIGGER training_fixture_revoke ON training_reminder_outbox`;
+        }
+      } finally {
+        await db.$executeRaw`DROP FUNCTION training_fixture_revoke()`;
       }
       const [second,duplicate] = await Promise.all([remind(),remind()]);
       expect([second.json().queued,duplicate.json().queued].sort()).toEqual([false,true]);
