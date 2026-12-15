@@ -16,6 +16,7 @@ import { z } from "zod";
 import { postgresAuth, type AuthRepository } from "./auth-repository.js";
 import { authorize, fail } from "./auth.js";
 import { db } from "./core.js";
+import { withStaffAuthority } from "./staff-mutation-authority.js";
 import { loadSyntheticOwnerPolicy } from "./synthetic-owner-policy.js";
 import { syntheticPortalDatabase } from "./synthetic-portal-gate.js";
 import {
@@ -417,25 +418,33 @@ export async function trainingReminderRoutes(
         .strictObject({ version: z.number().int().positive() })
         .parse(req.body);
       if (repository) return repository.remind(officer, id, version);
-      return db.$transaction(async (tx) => {
-        await lockSyntheticOfficer(tx, officer);
-        await tx.$queryRaw`SELECT id FROM application_drafts WHERE id = ${id} FOR UPDATE`;
-        const [draft] = await readEligible(
+      return db.$transaction(async (tx) =>
+        withStaffAuthority(
           tx,
-          Prisma.sql`d.id = ${id} AND p."districtId" = ${officer.district}`,
-          1,
-        );
-        if (!draft) fail(404, "Draf latihan tidak tersedia.");
-        if (draft.version !== version) fail(409, "Versi draf telah berubah.");
-        return {
-          queued: await enqueue(
-            tx,
-            draft,
-            "SUPERVISOR",
-            officer.operator.userId,
-          ),
-        };
-      });
+          officer.operator,
+          "areas.read",
+          async () => {
+            await lockSyntheticOfficer(tx, officer);
+            await tx.$queryRaw`SELECT id FROM application_drafts WHERE id = ${id} FOR UPDATE`;
+            const [draft] = await readEligible(
+              tx,
+              Prisma.sql`d.id = ${id} AND p."districtId" = ${officer.district}`,
+              1,
+            );
+            if (!draft) fail(404, "Draf latihan tidak tersedia.");
+            if (draft.version !== version) fail(409, "Versi draf telah berubah.");
+            return {
+              queued: await enqueue(
+                tx,
+                draft,
+                "SUPERVISOR",
+                officer.operator.userId,
+              ),
+            };
+          },
+          { district: officer.district },
+        ),
+      );
     },
   );
   portal.get("/reminder-monitor", async (req) => {
