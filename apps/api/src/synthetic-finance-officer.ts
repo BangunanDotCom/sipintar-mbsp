@@ -3,7 +3,9 @@ import type { FastifyRequest } from "fastify";
 import { z } from "zod";
 import { authorize, fail } from "./auth.js";
 import { completionSandbox } from "./synthetic-completion-gate.js";
-import { lockSyntheticPortalSession } from "./synthetic-portal-session.js";
+import type { ObservedPortalSession } from "./synthetic-portal-session.js";
+import { asCore, requirePg } from "./synthetic-store/pg-only.js";
+import type { SyntheticCoreTx } from "./synthetic-store/types.js";
 import { caseDistrict, lockTrainingCaseDraft } from "./synthetic-review-routing.js";
 import { loadSyntheticReview } from "./synthetic-portal-review.js";
 import { requireSyntheticSnapshotAuthority } from "./synthetic-submissions.js";
@@ -54,22 +56,36 @@ export async function syntheticFinanceOfficer(req: FastifyRequest, role: Finance
 
 export type FinanceOfficer = Awaited<ReturnType<typeof syntheticFinanceOfficer>>;
 
+/**
+ * K15 database-time gate for a Finance officer (session, MFA, current
+ * appointment, district scope), on either provider.
+ */
+export async function lockFinanceActor(
+  tx: SyntheticCoreTx | Prisma.TransactionClient,
+  officer: { operator: ObservedPortalSession; role: FinanceRole; district: string },
+) {
+  // The session's active role must be the Finance role being exercised
+  // (syntheticFinanceOfficer checks the same before any transaction).
+  if (officer.operator.activeRole !== officer.role)
+    fail(403, "Tugasan atau sesi portal sudah berubah. Muat semula halaman.");
+  await asCore(tx).lockPortalSession(officer.operator, officer.role, officer.district);
+}
+
 /** Locks the officer's session and the case, as lockSyntheticReview does. */
 export async function lockFinanceCase(
-  tx: Prisma.TransactionClient,
+  transaction: SyntheticCoreTx | Prisma.TransactionClient,
   id: string,
   officer: FinanceOfficer,
   options: { forWrite: boolean } = { forWrite: true },
 ) {
-  await lockSyntheticPortalSession(
-    tx,
-    officer.operator,
-    officer.role,
-    officer.district,
-  );
+  const core = asCore(transaction);
+  await lockFinanceActor(core, officer);
+  // Case routing, the submission row, snapshot authority and review replay
+  // belong to the review/submission ports (PostgreSQL until ported).
+  const tx = requirePg(core, "kes kewangan latihan");
   if (options.forWrite) {
     await lockTrainingCaseDraft(tx, id);
-    await tx.$queryRaw`SELECT id FROM synthetic_submissions WHERE id = ${id} FOR UPDATE`;
+    await core.submissions.lock(id);
   }
   const row = await tx.syntheticSubmission.findFirst({
     where: {

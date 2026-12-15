@@ -1,6 +1,11 @@
 import type { Prisma } from "@prisma/client";
 import { fail } from "./auth.js";
 import { mockInvoiceSchema, mockVoidSchema } from "./synthetic-billing.js";
+import { financeData } from "./synthetic-store/finance.js";
+import { asCore } from "./synthetic-store/pg-only.js";
+import type { SyntheticCoreTx } from "./synthetic-store/types.js";
+
+type Tx = SyntheticCoreTx | Prisma.TransactionClient;
 
 /**
  * K11: durable invoice versions. The append-only audit log stays the source
@@ -29,19 +34,10 @@ type Expected = {
 };
 
 async function expectedVersions(
-  tx: Prisma.TransactionClient,
+  tx: SyntheticCoreTx,
   submissionId: string,
 ) {
-  const events = await tx.auditLog.findMany({
-    where: {
-      target: submissionId,
-      outcome: "SUCCESS",
-      action: { in: [issued, voided] },
-    },
-    select: { action: true, metadata: true, createdAt: true, actorId: true },
-    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-    take: 2 * maxVersions + 1,
-  });
+  const events = await tx.audit.list(submissionId, [issued, voided], 2 * maxVersions + 1);
   if (events.length > 2 * maxVersions)
     fail(409, "Sejarah versi invois melebihi had.");
   const voids = new Map<string, { at: Date; by: string | null; reason: string }>();
@@ -78,11 +74,7 @@ async function expectedVersions(
   }
   if (voids.size > 0 && [...voids.keys()].some((id) => !expected.some((row) => row.invoiceId === id)))
     fail(409, "Rantaian pembatalan invois sintetik tidak konsisten.");
-  const second = await tx.syntheticFinancialEntry.findUnique({
-    where: {
-      submissionId_stage_event: { submissionId, stage: 2, event: "INVOICE" },
-    },
-  });
+  const second = await financeData(tx).entries.slot(submissionId, 2, "INVOICE");
   if (second)
     expected.push({
       invoiceId: second.invoiceId,
@@ -114,15 +106,14 @@ export type InvoiceVersionReport = {
  * voids are applied; any conflict aborts before writing.
  */
 export async function reconcileInvoiceVersions(
-  tx: Prisma.TransactionClient,
+  transaction: Tx,
   submissionId: string,
   apply: boolean,
 ): Promise<InvoiceVersionReport> {
+  const tx = asCore(transaction);
+  const versions = financeData(tx).invoiceVersions;
   const expected = await expectedVersions(tx, submissionId);
-  const actual = await tx.syntheticInvoiceVersion.findMany({
-    where: { submissionId },
-    orderBy: [{ stage: "asc" }, { version: "asc" }],
-  });
+  const actual = await versions.list(submissionId);
   const report: InvoiceVersionReport = {
     missing: [],
     voidsMissing: [],
@@ -167,18 +158,13 @@ export async function reconcileInvoiceVersions(
     .sort((a, b) => a.item.stage - b.item.stage || a.item.version - b.item.version);
   for (const { item, insert } of work) {
     if (insert) {
-      await tx.syntheticInvoiceVersion.create({
-        data: { ...item, submissionId, source: "BACKFILL" },
-      });
+      await versions.insert({ ...item, submissionId, source: "BACKFILL" });
       report.added += 1;
     } else {
-      await tx.syntheticInvoiceVersion.update({
-        where: { invoiceId: item.invoiceId },
-        data: {
-          voidedAt: item.voidedAt,
-          voidedBy: item.voidedBy,
-          voidReason: item.voidReason,
-        },
+      await versions.void(item.invoiceId, {
+        voidedAt: item.voidedAt,
+        voidedBy: item.voidedBy,
+        voidReason: item.voidReason,
       });
       report.voided += 1;
     }
@@ -187,14 +173,14 @@ export async function reconcileInvoiceVersions(
 }
 
 /** Brings a case's versions up to date before a live issue or void. */
-async function current(tx: Prisma.TransactionClient, submissionId: string) {
+async function current(tx: SyntheticCoreTx, submissionId: string) {
   const report = await reconcileInvoiceVersions(tx, submissionId, true);
   if (report.conflicts.length)
     fail(409, "Versi invois bercanggah. Tindakan kewangan ditahan.");
 }
 
 export async function recordInvoiceVersion(
-  tx: Prisma.TransactionClient,
+  transaction: Tx,
   data: {
     submissionId: string;
     invoiceId: string;
@@ -206,30 +192,29 @@ export async function recordInvoiceVersion(
     issuingDistrict: string;
   },
 ) {
+  const tx = asCore(transaction);
+  const versions = financeData(tx).invoiceVersions;
   await current(tx, data.submissionId);
-  const latest = await tx.syntheticInvoiceVersion.findFirst({
-    where: { submissionId: data.submissionId, stage: data.stage },
-    orderBy: { version: "desc" },
-  });
-  await tx.syntheticInvoiceVersion.create({
-    data: {
-      ...data,
-      version: (latest?.version ?? 0) + 1,
-      replacesInvoiceId: latest?.invoiceId ?? null,
-      issuedAt: new Date(),
-      source: "LIVE",
-    },
+  const latest = await versions.latest(data.submissionId, data.stage);
+  await versions.insert({
+    ...data,
+    version: (latest?.version ?? 0) + 1,
+    replacesInvoiceId: latest?.invoiceId ?? null,
+    issuedAt: new Date(),
+    source: "LIVE",
   });
 }
 
 export async function voidInvoiceVersion(
-  tx: Prisma.TransactionClient,
+  transaction: Tx,
   submissionId: string,
   data: { invoiceId: string; voidedBy: string; voidReason: string },
 ) {
+  const tx = asCore(transaction);
   await current(tx, submissionId);
-  await tx.syntheticInvoiceVersion.update({
-    where: { invoiceId: data.invoiceId },
-    data: { voidedAt: new Date(), voidedBy: data.voidedBy, voidReason: data.voidReason },
+  await financeData(tx).invoiceVersions.void(data.invoiceId, {
+    voidedAt: new Date(),
+    voidedBy: data.voidedBy,
+    voidReason: data.voidReason,
   });
 }

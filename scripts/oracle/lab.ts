@@ -244,6 +244,16 @@ export async function prepareOracleLab(env: NodeJS.ProcessEnv) {
           `GRANT SELECT, INSERT, UPDATE (STATUS, RESOLVED_AT, DECISION_REASON)
             ON STL_SYNTH_CASE_TRANSFERS TO ${runtime.user}`,
         );
+        // K11 invoice versions: append, and only the one-way void columns
+        // are updatable (STL_TR_IV_GUARD enforces the rest). No DELETE.
+        await grantScopedInsert(
+          "STL_SYNTHETIC_INVOICE_VERSIONS",
+          "INVOICE_ID, SUBMISSION_ID, STAGE, VERSION, AMOUNT_SEN, REPLACES_INVOICE_ID, ISSUED_AT, EXPIRES_AT, ISSUED_BY, SOURCE, VOIDED_AT, VOIDED_BY, VOID_REASON, ISSUING_DISTRICT",
+          runtime.user,
+        );
+        await connection.execute(
+          `GRANT UPDATE (VOIDED_AT, VOIDED_BY, VOID_REASON) ON STL_SYNTHETIC_INVOICE_VERSIONS TO ${runtime.user}`,
+        );
       }
       if (env.ORACLE_LAB_ENABLE_COMPLETION === "true") {
         // 014 BKT attachments: append a version, supersede the previous one,
@@ -268,6 +278,12 @@ export async function prepareOracleLab(env: NodeJS.ProcessEnv) {
         await grantScopedInsert(
           "STL_SYNTH_FIN_ADJUSTMENTS",
           "ID, RECEIPT_ID, SUBMISSION_ID, REQUEST_ID, STEP, ACTOR_ID, KIND, EVENT, AMOUNT_SEN, REASON",
+          runtime.user,
+        );
+        // K21 recollections: append-only (STL_TR_RC_GUARD); no UPDATE/DELETE.
+        await grantScopedInsert(
+          "STL_SYNTH_RECOLLECTIONS",
+          "ID, RECOLLECTION_ID, SUBMISSION_ID, STAGE, RECEIPT_ID, EVENT, AMOUNT_SEN, ACTOR_ID, ACTIVE_ROLE, REASON, ISSUING_DISTRICT, EXPIRES_AT",
           runtime.user,
         );
       }

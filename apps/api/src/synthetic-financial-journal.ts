@@ -1,7 +1,10 @@
 import type { Prisma } from "@prisma/client";
+import { financeData } from "./synthetic-store/finance.js";
+import { asCore } from "./synthetic-store/pg-only.js";
+import type { SyntheticCoreTx } from "./synthetic-store/types.js";
 
 export async function recordSyntheticFinancialEntry(
-  tx: Prisma.TransactionClient,
+  tx: SyntheticCoreTx | Prisma.TransactionClient,
   data: {
     submissionId: string;
     invoiceId: string;
@@ -18,16 +21,9 @@ export async function recordSyntheticFinancialEntry(
 ) {
   if (!Number.isSafeInteger(data.amountSen) || data.amountSen <= 0)
     throw Error("Nilai transaksi latihan dalam sen tidak sah.");
+  const entries = financeData(asCore(tx)).entries;
   if (data.event === "RECEIPT") {
-    const invoice = await tx.syntheticFinancialEntry.findUnique({
-      where: {
-        submissionId_stage_event: {
-          submissionId: data.submissionId,
-          stage: data.stage,
-          event: "INVOICE",
-        },
-      },
-    });
+    const invoice = await entries.slot(data.submissionId, data.stage, "INVOICE");
     // A legacy invoice may predate the append-only journal. Its caller must
     // validate the receipt against the existing immutable workflow snapshot.
     if (
@@ -38,5 +34,5 @@ export async function recordSyntheticFinancialEntry(
     )
       throw Error("Padanan lejar latihan tidak sepadan.");
   }
-  await tx.syntheticFinancialEntry.create({ data });
+  await entries.append(data);
 }
