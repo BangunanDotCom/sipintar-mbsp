@@ -238,6 +238,24 @@ export async function prepareOracleLab(env: NodeJS.ProcessEnv) {
           outboxInsert,
           runtime.user,
         );
+        // 015 K10 district transfers: offers are inserted and resolved once;
+        // STL_TR_CT_HISTORY keeps resolved rows immutable (no DELETE grant).
+        await connection.execute(
+          `GRANT SELECT, INSERT, UPDATE (STATUS, RESOLVED_AT, DECISION_REASON)
+            ON STL_SYNTH_CASE_TRANSFERS TO ${runtime.user}`,
+        );
+      }
+      if (env.ORACLE_LAB_ENABLE_COMPLETION === "true") {
+        // 014 BKT attachments: append a version, supersede the previous one,
+        // bind immutable paper versions. Content and identity stay guarded.
+        const grants = [
+          ["STL_BKT_ATTACHMENTS", "SELECT, INSERT, UPDATE (SUPERSEDED_AT)"],
+          ["STL_BKT_PAPER_ATTACHMENTS", "SELECT, INSERT"],
+        ];
+        for (const [table, privileges] of grants)
+          await connection.execute(
+            `GRANT ${privileges} ON ${table} TO ${runtime.user}`,
+          );
       }
       if (env.ORACLE_LAB_ENABLE_FINANCIAL_ADJUSTMENTS === "true") {
         if (
