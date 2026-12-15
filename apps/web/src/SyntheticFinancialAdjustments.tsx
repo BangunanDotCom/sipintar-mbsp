@@ -44,7 +44,7 @@ export function SyntheticFinancialAdjustments({
 }: {
   path: string;
   identity: string;
-  role: "APPLICANT" | "PIC_KAWASAN" | "PPSK";
+  role: "APPLICANT" | "PIC_KAWASAN" | "PPSK" | "KEWANGAN";
 }) {
   const [stage, setStage] = useState("1");
   const [kind, setKind] = useState<Kind>("REFUND");
@@ -112,7 +112,7 @@ export function SyntheticFinancialAdjustments({
           </li>
         ))}
       </ul>
-      {role === "PPSK" && (
+      {(role === "PPSK" || role === "KEWANGAN") && (
         <a href={`/api${path}?format=csv`}>Muat turun penyata CSV pelarasan</a>
       )}
       {role === "APPLICANT" && (
@@ -172,7 +172,7 @@ export function SyntheticFinancialAdjustments({
       )}
       {query.data.requests.map((request) => {
         const actions =
-          request.status === "REQUESTED" && role === "PIC_KAWASAN"
+          request.status === "REQUESTED" && role === "KEWANGAN"
             ? ["REVIEW"]
             : request.status === "REVIEWED" && role === "PPSK"
               ? ["APPROVE", "REJECT"]

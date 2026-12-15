@@ -8,6 +8,8 @@ export const roles = {
   KEJURUTERAAN: "Kejuruteraan",
   URUS_SETIA_JK: "Urus Setia JK",
   PEGAWAI_PENANDATANGAN: "Pegawai Penandatangan",
+  KEWANGAN: "Pegawai Kewangan",
+  REKOD: "Pegawai Rekod",
   PENTADBIR_OPERASI: "Pentadbir Operasi",
   PENTADBIR_TEMPLAT: "Pentadbir Templat",
   PENTADBIR_ICT: "Pentadbir ICT",
@@ -22,6 +24,8 @@ export const permissions: Record<RoleId, string[]> = {
   KEJURUTERAAN: ["profile"],
   URUS_SETIA_JK: ["profile"],
   PEGAWAI_PENANDATANGAN: ["profile"],
+  KEWANGAN: ["profile"],
+  REKOD: ["profile"],
   PENTADBIR_OPERASI: [
     "profile",
     "areas.read",

@@ -26,6 +26,8 @@ export const completionPersonas = [
   { role: "KEJURUTERAAN", district: "SPU", label: "kejuruteraan" },
   { role: "URUS_SETIA_JK", district: "SPU", label: "urus-setia" },
   { role: "PEGAWAI_PENANDATANGAN", district: "SPU", label: "penandatangan" },
+  { role: "KEWANGAN", district: "SPU", label: "kewangan" },
+  { role: "REKOD", district: "SPU", label: "rekod" },
 ] as const;
 
 export function completionBindings(

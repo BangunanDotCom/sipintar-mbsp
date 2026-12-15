@@ -44,7 +44,7 @@ it.runIf(Boolean(kitFile))(
     for (const key of flags) process.env[key]="true";
     const app = await buildApp();
     try {
-      expect(kit.accounts).toHaveLength(11);
+      expect(kit.accounts).toHaveLength(13);
       let sequence = 0;
       const signIn = async (label: string) => {
         const account = kit.accounts.find((item) => item.label === label)!;
@@ -106,6 +106,8 @@ it.runIf(Boolean(kitFile))(
         engineering,
         council,
         signer,
+        finance,
+        recordsOfficer,
       ] = await Promise.all(
         [
           "pemohon",
@@ -117,6 +119,8 @@ it.runIf(Boolean(kitFile))(
           "kejuruteraan",
           "urus-setia",
           "penandatangan",
+          "kewangan",
+          "rekod",
         ].map(signIn),
       );
       const draft = kit.scenarios
@@ -192,7 +196,9 @@ it.runIf(Boolean(kitFile))(
         await db.$executeRaw`CREATE TRIGGER finance_fixture_abort BEFORE INSERT ON synthetic_financial_entries
           FOR EACH ROW EXECUTE FUNCTION finance_fixture_abort()`;
         try {
-          const failed=await post(review+"/billing",ppsk,{action:"SIMULATE_SETTLEMENT"});
+          // K06: PPSK issues the invoice; only Finance may collect it.
+          expect((await post(review+"/billing",ppsk,{action:"SIMULATE_SETTLEMENT"})).statusCode).toBe(403);
+          const failed=await post(review+"/billing",finance,{action:"SIMULATE_SETTLEMENT"});
           expect(failed.statusCode).toBe(500);
           expect(await db.syntheticFinancialEntry.count({where:{submissionId:id}})).toBe(1);
           expect(await db.auditLog.count({where:{target:id,action:"SYNTHETIC_PORTAL_INVOICE_SETTLED"}})).toBe(0);
@@ -204,7 +210,7 @@ it.runIf(Boolean(kitFile))(
       }
       expect(
         (
-          await post(review + "/billing", ppsk, {
+          await post(review + "/billing", finance, {
             action: "SIMULATE_SETTLEMENT",
           })
         ).statusCode,
@@ -613,7 +619,8 @@ it.runIf(Boolean(kitFile))(
           })
         ).statusCode,
       ).toBe(404);
-      expect((await command(ppsk, 8, "CLOSE")).statusCode).toBe(409);
+      expect((await command(ppsk, 8, "CLOSE")).statusCode).toBe(404);
+      expect((await command(recordsOfficer, 8, "CLOSE")).statusCode).toBe(409);
       expect(
         (
           await post(appUrl + "/completion", owner, {
@@ -688,7 +695,7 @@ it.runIf(Boolean(kitFile))(
         (r) => r.json().invoice,
       );
       expect(invoice.amountSen).toBe(1234);
-      expect((await command(ppsk, 17, "CLOSE")).statusCode).toBe(409);
+      expect((await command(recordsOfficer, 17, "CLOSE")).statusCode).toBe(409);
       const callback = (
         amountSen: number,
         key = process.env.STAYLINK_SYNTHETIC_CALLBACK_KEY!,
@@ -722,7 +729,8 @@ it.runIf(Boolean(kitFile))(
         "REPLAY",
         "SETTLED",
       ]);
-      expect((await command(ppsk, 18, "CLOSE")).statusCode).toBe(200);
+      expect((await command(ppsk, 18, "CLOSE")).statusCode).toBe(404);
+      expect((await command(recordsOfficer, 18, "CLOSE")).statusCode).toBe(200);
       expect(
         (
           await app.inject({ url: appUrl + "/completion", headers: owner })
@@ -794,7 +802,10 @@ it.runIf(Boolean(kitFile))(
         const approval = {requestId, action:"APPROVE", reason:"Kelulusan latihan berasingan"};
         expect((await financePost(adjust, ppsk, approval)).statusCode).toBe(409);
         expect((await financePost(adjust, owner, adjustmentReview)).statusCode).toBe(403);
-        expect((await financePost(adjust, pic, adjustmentReview)).statusCode).toBe(200);
+        expect((await financePost(adjust, pic, adjustmentReview)).statusCode).toBe(403);
+        expect((await financePost(adjust, ppsk, adjustmentReview)).statusCode).toBe(403);
+        expect((await financePost(adjust, finance, adjustmentReview)).statusCode).toBe(200);
+        expect((await financePost(adjust, finance, approval)).statusCode).toBe(403);
         expect((await financePost(adjust, pic, approval)).statusCode).toBe(403);
 
         await db.$executeRaw`CREATE FUNCTION training_fixture_finance_abort() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -815,13 +826,17 @@ it.runIf(Boolean(kitFile))(
         const approvals = await Promise.all([financePost(adjust, ppsk, approval), financePost(adjust, ppsk, approval)]);
         expect(approvals.map((r)=>r.statusCode)).toEqual([200,200]);
         expect(approvals[0].json().balances[0]).toMatchObject({netSettledSen:1000,reversedSen:4000,reservedSen:0});
+        // K08: a post-closure refund does not reopen the case.
+        const afterRefund = (await app.inject({ url: appUrl + "/completion", headers: owner })).json();
+        expect(afterRefund.closed).toBe(true);
+        expect(await db.auditLog.count({where:{target:id,action:{in:["SYNTHETIC_ARCHIVE_CONTROL","SYNTHETIC_REOPEN_SUCCESSOR_CREATED"]}}})).toBe(0);
         expect(await db.syntheticFinancialAdjustment.count({where:{requestId}})).toBe(3);
         await expect(db.syntheticFinancialAdjustment.deleteMany({where:{requestId}})).rejects.toThrow();
         expect(await db.syntheticFinancialEntry.count({where:{submissionId:id}})).toBe(4);
         expect((await financePost(ownerAdjust, owner, {...refund,requestId:randomUUID(),amountSen:1001})).statusCode).toBe(409);
         const disputes = { ...refund, requestId: randomUUID(), kind: "DISPUTE", amountSen: 1000 };
         expect((await financePost(ownerAdjust, owner, disputes)).statusCode).toBe(200);
-        expect((await financePost(adjust, pic, {...adjustmentReview, requestId: disputes.requestId})).statusCode).toBe(200);
+        expect((await financePost(adjust, finance, {...adjustmentReview, requestId: disputes.requestId})).statusCode).toBe(200);
         const rejected = await financePost(adjust, ppsk, {...approval,requestId:disputes.requestId,action:"REJECT"});
         expect(rejected.json().balances[0]).toMatchObject({availableSen:1000,reversedSen:4000,reservedSen:0});
         expect((await financePost(ownerAdjust, owner, {...disputes,requestId:randomUUID(),kind:"ADJUSTMENT"})).statusCode).toBe(200);

@@ -45,9 +45,13 @@ export function SyntheticInvoice({
   path: string;
   identity: string;
   manage?: boolean;
-  financeRole?: "APPLICANT" | "PIC_KAWASAN" | "PPSK";
+  financeRole?: "APPLICANT" | "PIC_KAWASAN" | "PPSK" | "KEWANGAN";
 }) {
-  const query = useQuery<{ invoice: Invoice | null; history?: HistoryRow[] }>({
+  const query = useQuery<{
+    invoice: Invoice | null;
+    history?: HistoryRow[];
+    collector?: "PPSK" | "KEWANGAN";
+  }>({
     queryKey: ["synthetic-invoice", identity, path],
     queryFn: () => api(path),
     retry: false,
@@ -68,6 +72,8 @@ export function SyntheticInvoice({
   if (!invoice && !manage) return null;
 
   const history = query.data.history ?? [];
+  // K06: PPSK issues; the collector (Finance where appointed) voids and settles.
+  const collect = manage && (query.data.collector ?? "PPSK") === financeRole;
 
   async function next(action: "ISSUE" | "SIMULATE_SETTLEMENT" | "VOID") {
     setPending(true);
@@ -133,7 +139,7 @@ export function SyntheticInvoice({
         </details>
       )}
       <p>Simulasi sahaja. Tiada bayaran perlu dibuat.</p>
-      {manage && invoice?.status === "EXPIRED" && (
+      {collect && invoice?.status === "EXPIRED" && (
         <form
           onSubmit={(event) => {
             event.preventDefault();
@@ -159,7 +165,7 @@ export function SyntheticInvoice({
           </button>
         </form>
       )}
-      {manage && (!invoice || invoice.status === "VOIDED") && (
+      {manage && financeRole === "PPSK" && (!invoice || invoice.status === "VOIDED") && (
         <button
           type="button"
           className="button secondary small"
@@ -169,7 +175,7 @@ export function SyntheticInvoice({
           {invoice ? "Jana invois ganti" : "Jana invois tiruan"}
         </button>
       )}
-      {manage && invoice?.status === "ISSUED" && (
+      {collect && invoice?.status === "ISSUED" && (
         <button
           type="button"
           className="button secondary small"

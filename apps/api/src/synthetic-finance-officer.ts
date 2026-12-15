@@ -1,0 +1,79 @@
+import type { Prisma } from "@prisma/client";
+import type { FastifyRequest } from "fastify";
+import { z } from "zod";
+import { authorize, fail } from "./auth.js";
+import { completionSandbox } from "./synthetic-completion-gate.js";
+import { lockSyntheticPortalSession } from "./synthetic-portal-session.js";
+import { lockTrainingCaseDraft } from "./synthetic-review-routing.js";
+import { loadSyntheticReview } from "./synthetic-portal-review.js";
+import { requireSyntheticSnapshotAuthority } from "./synthetic-submissions.js";
+
+const uuid = z.uuid();
+const district = z.enum(["SPU", "SPT", "SPS"]);
+
+/**
+ * K06: the appointed Finance officer of the completion sandbox, or null when
+ * the sandbox (and therefore role segregation) is not configured. Outside the
+ * sandbox stage-1 billing keeps its existing PPSK-only behaviour.
+ */
+export function syntheticFinanceAssignment(env = process.env) {
+  if (!completionSandbox(env) || env.STAYLINK_SYNTHETIC_COMPLETION !== "true")
+    return null;
+  try {
+    const raw = JSON.parse(env.STAYLINK_SYNTHETIC_COMPLETION_ASSIGNMENTS ?? "");
+    const userId = uuid.parse(raw?.KEWANGAN);
+    return { userId, district: district.parse(env.STAYLINK_SYNTHETIC_DISTRICT) };
+  } catch {
+    return null;
+  }
+}
+
+export async function syntheticFinanceOfficer(req: FastifyRequest) {
+  const assignment = syntheticFinanceAssignment();
+  if (!assignment) fail(404, "Tugasan kewangan latihan tidak tersedia.");
+  const operator = await authorize(req, "profile");
+  if (
+    operator.activeRole !== "KEWANGAN" ||
+    operator.user.kind !== "OFFICER" ||
+    !operator.mfaVerified ||
+    operator.userId !== assignment.userId ||
+    !operator.assignments.some(
+      (item) =>
+        item.roleId === "KEWANGAN" && item.districtId === assignment.district,
+    )
+  )
+    fail(404, "Tugasan kewangan latihan tidak tersedia.");
+  return { operator, role: "KEWANGAN" as const, district: assignment.district };
+}
+
+export type FinanceOfficer = Awaited<ReturnType<typeof syntheticFinanceOfficer>>;
+
+/** Locks the officer's session and the case, as lockSyntheticReview does. */
+export async function lockFinanceCase(
+  tx: Prisma.TransactionClient,
+  id: string,
+  officer: FinanceOfficer,
+  options: { forWrite: boolean } = { forWrite: true },
+) {
+  await lockSyntheticPortalSession(
+    tx,
+    officer.operator,
+    officer.role,
+    officer.district,
+  );
+  if (options.forWrite) {
+    await lockTrainingCaseDraft(tx, id);
+    await tx.$queryRaw`SELECT id FROM synthetic_submissions WHERE id = ${id} FOR UPDATE`;
+  }
+  const row = await tx.syntheticSubmission.findFirst({
+    where: {
+      id,
+      correction: null,
+      snapshot: { path: ["districtId"], equals: officer.district },
+    },
+  });
+  if (!row || row.actorId === officer.operator.userId)
+    fail(404, "Tugasan sintetik tidak ditemui.");
+  await requireSyntheticSnapshotAuthority(tx, row);
+  return loadSyntheticReview(tx, row);
+}

@@ -188,7 +188,7 @@ describe("K03 SKB and Tangguh lifecycle (F-05)", () => {
     const afterBoth = Date.UTC(2026, 10, 1, 1);
     expect(expiredDecisionScopes(flow.get(), afterBoth)).toHaveLength(2);
     expect(flow.get().closed).toBe(false);
-    expect(() => flow.apply({ action: "CLOSE" }, "PPSK", afterBoth)).toThrow("tertunggak");
+    expect(() => flow.apply({ action: "CLOSE" }, "REKOD", afterBoth)).toThrow("tertunggak");
     const referred = flow.apply({ action: "REFER_EXPIRED", note: "Tamat tempoh dirujuk" }, "PIC_KAWASAN", afterBoth, "pic-1");
     expect(referred.response).toMatchObject({ origin: "EXPIRY", checkedBy: "pic-1", allowed: false });
     expect(referred.response?.lateScopes).toHaveLength(2);
@@ -200,7 +200,7 @@ describe("K03 SKB and Tangguh lifecycle (F-05)", () => {
     flow.apply({ action: "SUBMIT_PAPER", summary: "KP tamat tempoh" }, "PIC_KAWASAN", afterBoth);
     flow.apply({ action: "DECIDE", decisions: [decision(unitA, "TOLAK"), decision(unitB, "TOLAK")] }, "URUS_SETIA_JK", afterBoth);
     flow.apply({ action: "SIGN" }, "PEGAWAI_PENANDATANGAN", afterBoth);
-    expect(flow.apply({ action: "CLOSE" }, "PPSK", afterBoth).closed).toBe(true);
+    expect(flow.apply({ action: "CLOSE" }, "REKOD", afterBoth).closed).toBe(true);
   });
 
   it("F-08 blocks a re-referral after a follow-up paper has been submitted", () => {

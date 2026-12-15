@@ -1,6 +1,7 @@
 import type { z } from "zod";
 import {
   canActOnCompletion,
+  completionProvider,
   trainingLetterTemplate,
   type TrainingLetterVersion,
   departments,
@@ -239,7 +240,13 @@ function evolveCompletion(
 ): { state: CompletionState; changed: boolean } {
   const { role, actorId, now, scopes } = context;
   const { action } = command;
-  if (!canActOnCompletion(role, action))
+  if (
+    !canActOnCompletion(
+      role,
+      action,
+      replay || (actorId === completionProvider && action === "SETTLE_SECOND"),
+    )
+  )
     throw Error("Peranan tidak dibenarkan.");
   if (action === "SETTLE_SECOND" && state.invoice?.settled)
     return { state, changed: false };

@@ -537,7 +537,7 @@ export default function Dashboard() {
                 {dash.data?.training?.reminders === true && me.activeRole === "PPSK" && (
                   <TrainingInactiveDrafts key={me.user.id} userId={me.user.id} />
                 )}
-                {dash.data?.training?.completion === true && ["PIC_KAWASAN", "PPSK", "PERANCANG_BANDAR", "KEJURUTERAAN", "URUS_SETIA_JK", "PEGAWAI_PENANDATANGAN"].includes(me.activeRole) && (
+                {dash.data?.training?.completion === true && ["PIC_KAWASAN", "PPSK", "PERANCANG_BANDAR", "KEJURUTERAAN", "URUS_SETIA_JK", "PEGAWAI_PENANDATANGAN", "KEWANGAN", "REKOD"].includes(me.activeRole) && (
                   <SyntheticCompletionQueue key={me.user.id + me.activeRole} identity={me.user.id} role={me.activeRole} />
                 )}
                 {me.activeRole === "PIC_KAWASAN" && (

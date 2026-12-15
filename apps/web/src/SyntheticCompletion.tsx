@@ -1,6 +1,7 @@
 import { SyntheticBktAttachments } from "./SyntheticBktAttachments";
 import { CompletionFinancialLedger, CompletionRecordOverlay } from "./SyntheticCompletionTools";
 import { useState, type FormEvent } from "react";
+import { SyntheticInvoice } from "./SyntheticInvoice";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
   CompletionCommand,
@@ -535,6 +536,14 @@ function CompletionForm({
           </p>
         ))}
       {role === "PPSK" && <CompletionFinancialLedger path={path} identity={identity} />}
+      {role === "KEWANGAN" && (
+        <SyntheticInvoice
+          path={path.replace(/^\/synthetic-portal\/completion\//, "/synthetic-portal/reviews/") + "/billing"}
+          identity={identity + role}
+          manage
+          financeRole="KEWANGAN"
+        />
+      )}
       {applicant && view.successorDraftId && (
         <p><a href={`/permohonan/draf/${view.successorDraftId}`}>Buka draf susulan latihan</a></p>
       )}
@@ -743,23 +752,23 @@ function CompletionForm({
             action("Benarkan pertimbangan susulan", {
               action: "ALLOW_RECONSIDERATION",
             })}
-          {role === "PPSK" &&
+          {["PPSK", "KEWANGAN", "REKOD"].includes(role) &&
             view.decisionSigned &&
             decisionScopes.length === 0 && (
               <div className="synthetic-controls">
-                {!view.invoice &&
+                {role === "PPSK" && !view.invoice &&
                   [...decisions.values()].some(
                     (item) => item.outcome === "SK",
                   ) &&
                   action("Jana invois kedua tiruan", {
                     action: "ISSUE_SECOND",
                   })}
-                {view.invoice &&
+                {role === "KEWANGAN" && view.invoice &&
                   !view.invoice.settled &&
                   action("Simulasi rekonsiliasi kedua", {
                     action: "SETTLE_SECOND",
                   })}
-                {(view.invoice?.settled ||
+                {role === "REKOD" && (view.invoice?.settled ||
                   ![...decisions.values()].some(
                     (item) => item.outcome === "SK",
                   )) &&

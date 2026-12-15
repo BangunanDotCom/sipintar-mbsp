@@ -7,6 +7,11 @@ import { fail } from "./auth.js";
 import { db } from "./core.js";
 import { authorizedDraft } from "./premise-floors.js";
 import { completionSandbox } from "./synthetic-completion-gate.js";
+import { session } from "./auth.js";
+import {
+  lockFinanceCase,
+  syntheticFinanceOfficer,
+} from "./synthetic-finance-officer.js";
 import {
   loadSyntheticReview,
   lockSyntheticReview,
@@ -108,6 +113,19 @@ async function statement(tx: Tx, submissionId: string) {
     };
   });
   return { balances, grouped };
+}
+
+/**
+ * F-10: approved reversals and pending requests per stage, so the workflow can
+ * refuse to refer or close a case whose receipt is no longer fully held.
+ */
+export async function syntheticPaymentStanding(tx: Tx, submissionId: string) {
+  const { balances } = await statement(tx, submissionId);
+  return {
+    reversed: (stage: 1 | 2) =>
+      balances.some((row) => row.stage === stage && row.reversedSen > 0),
+    pending: balances.some((row) => row.reservedSen > 0),
+  };
 }
 
 function display({ balances, grouped }: Awaited<ReturnType<typeof statement>>) {
@@ -270,14 +288,20 @@ export async function syntheticFinancialAdjustmentRoutes(
     const query = z
       .strictObject({ format: z.literal("csv").optional() })
       .parse(req.query);
-    const officer = await syntheticReviewOfficer(req);
-    if (query.format && officer.role !== "PPSK")
-      fail(403, "Eksport terhad kepada PPSK.");
+    const finance =
+      (await session(req)).activeRole === "KEWANGAN"
+        ? await syntheticFinanceOfficer(req)
+        : null;
+    const officer = finance ? null : await syntheticReviewOfficer(req);
+    if (query.format && officer?.role !== "PPSK" && !finance)
+      fail(403, "Eksport terhad kepada PPSK atau Pegawai Kewangan.");
     const summary = await db.$transaction(
       async (tx) => {
         requireRegistered(
-          (await lockSyntheticReview(tx, id, officer, { forWrite: false }))
-            .state.status,
+          (finance
+            ? await lockFinanceCase(tx, id, finance, { forWrite: false })
+            : await lockSyntheticReview(tx, id, officer!, { forWrite: false })
+          ).state.status,
         );
         return display(await statement(tx, id));
       },
@@ -322,19 +346,30 @@ export async function syntheticFinancialAdjustmentRoutes(
   portal.post(officerPath, { bodyLimit: 4096 }, async (req) => {
     const { id } = caseParams.parse(req.params);
     const input = decision.parse(req.body);
-    const officer = await syntheticReviewOfficer(req);
+    // K06 layered authorization: Finance verifies, PPSK approves or rejects.
+    const activeRole = (await session(req)).activeRole;
     if (
-      (input.action === "REVIEW" && officer.role !== "PIC_KAWASAN") ||
-      (input.action !== "REVIEW" && officer.role !== "PPSK")
+      (input.action === "REVIEW" && activeRole !== "KEWANGAN") ||
+      (input.action !== "REVIEW" && activeRole !== "PPSK")
     )
       fail(
         403,
         "Tindakan memerlukan peranan kewangan latihan yang berasingan.",
       );
+    const finance =
+      input.action === "REVIEW" ? await syntheticFinanceOfficer(req) : null;
+    const reviewer = finance ? null : await syntheticReviewOfficer(req);
+    if (reviewer && reviewer.role !== "PPSK")
+      fail(403, "Tindakan memerlukan peranan kewangan latihan yang berasingan.");
+    const officer = finance
+      ? { operator: finance.operator, role: finance.role }
+      : { operator: reviewer!.operator, role: reviewer!.role };
+    const relock = (tx: Tx, forWrite: boolean) =>
+      finance
+        ? lockFinanceCase(tx, id, finance, { forWrite })
+        : lockSyntheticReview(tx, id, reviewer!, { forWrite });
     return db.$transaction(async (tx) => {
-      requireRegistered(
-        (await lockSyntheticReview(tx, id, officer)).state.status,
-      );
+      requireRegistered((await relock(tx, true)).state.status);
       const current = await statement(tx, id);
       const history = current.grouped.get(input.requestId);
       if (!history) fail(404, "Permintaan pelarasan tidak ditemui.");
@@ -372,7 +407,7 @@ export async function syntheticFinancialAdjustmentRoutes(
         officer.role,
       );
       const updated = display(await statement(tx, id));
-      await lockSyntheticReview(tx, id, officer, { forWrite: false });
+      await relock(tx, false);
       return updated;
     });
   });

@@ -6,6 +6,9 @@ export const completionRoles = [
   ...departments,
   "URUS_SETIA_JK",
   "PEGAWAI_PENANDATANGAN",
+  // K06: collection and closure are separated from PPSK supervision.
+  "KEWANGAN",
+  "REKOD",
 ] as const;
 export type CompletionRole =
   | "PIC_KAWASAN"
@@ -84,15 +87,24 @@ const commandRoles: Record<CompletionCommand["action"], CompletionRole[]> = {
   CHECK_RESPONSE: ["PIC_KAWASAN"],
   ALLOW_RECONSIDERATION: ["PPSK"],
   ISSUE_SECOND: ["PPSK"],
-  SETTLE_SECOND: ["PPSK"],
-  CLOSE: ["PPSK"],
+  SETTLE_SECOND: ["KEWANGAN"],
+  CLOSE: ["REKOD"],
 };
+// Journals written before K06 recorded these actions under PPSK. They stay
+// valid on replay (and for the unattended provider callback) only.
+const legacyCommandRoles: Partial<
+  Record<CompletionCommand["action"], CompletionRole[]>
+> = { SETTLE_SECOND: ["PPSK"], CLOSE: ["PPSK"] };
 
 export function canActOnCompletion(
   role: CompletionRole,
   action: CompletionCommand["action"],
+  legacy = false,
 ) {
-  return commandRoles[action].includes(role);
+  return (
+    commandRoles[action].includes(role) ||
+    (legacy && (legacyCommandRoles[action] ?? []).includes(role))
+  );
 }
 
 export const completionEvent = "SYNTHETIC_PORTAL_COMPLETION";
@@ -128,7 +140,7 @@ export function completionEventRole(
     return activeRole === null && action === "SETTLE_SECOND" ? "PPSK" : null;
   if (!completionActorId.safeParse(actorId).success) return null;
   const parsed = completionJournalRole.safeParse(activeRole);
-  return parsed.success && canActOnCompletion(parsed.data, action)
+  return parsed.success && canActOnCompletion(parsed.data, action, true)
     ? parsed.data
     : null;
 }

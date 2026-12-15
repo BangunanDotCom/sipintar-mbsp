@@ -7,7 +7,12 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { applicant } from "./application-drafts.js";
 import { requireSyntheticSnapshotAuthority } from "./synthetic-submissions.js";
-import { fail } from "./auth.js";
+import { fail, session } from "./auth.js";
+import {
+  lockFinanceCase,
+  syntheticFinanceAssignment,
+  syntheticFinanceOfficer,
+} from "./synthetic-finance-officer.js";
 import { db } from "./core.js";
 import { authorizedDraft } from "./premise-floors.js";
 import {
@@ -191,6 +196,7 @@ async function storeReconciliation(
   signature: string,
   secret: Buffer,
   actorId: string | null,
+  activeRole: string | null = actorId ? "PPSK" : null,
 ) {
   const verified = verifyMockCallback(payload, signature, secret);
   if (verified.status !== "VERIFIED") fail(401, "Callback sintetik tidak sah.");
@@ -234,7 +240,7 @@ async function storeReconciliation(
     await tx.auditLog.create({
       data: {
         actorId,
-        activeRole: actorId ? "PPSK" : null,
+        activeRole,
         action: settled,
         target: id,
         metadata: receipt,
@@ -251,6 +257,59 @@ export async function syntheticBillingRoutes(
   const configured = process.env.STAYLINK_SYNTHETIC_CALLBACK_KEY;
   if (!configured || !/^[a-f0-9]{64}$/.test(configured)) return;
   const secret = Buffer.from(configured, "hex");
+
+
+  async function collect(
+    tx: Prisma.TransactionClient,
+    id: string,
+    ledger: MockLedger,
+    body: z.infer<typeof billingBody>,
+    actor: { userId: string; role: string },
+  ) {
+    if (body.action === "VOID") {
+      const output = voidMockInvoice(true, ledger, body.reason, Date.now());
+      if (output.status === "NOT_EXPIRED")
+        fail(409, "Hanya invois yang telah tamat tempoh boleh dibatalkan.");
+      if (output.status === "ALREADY_SETTLED")
+        fail(409, "Invois yang telah dijelaskan tidak boleh dibatalkan.");
+      if (output.status !== "VOIDED")
+        fail(409, "Tiada invois aktif untuk dibatalkan.");
+      await tx.auditLog.create({
+        data: {
+          actorId: actor.userId,
+          activeRole: actor.role,
+          action: voided,
+          target: id,
+          metadata: output.void,
+        },
+      });
+      return { ...invoiceView(output.ledger), result: output.status };
+    }
+    const invoice = activeMockInvoice(ledger);
+    if (!invoice) fail(409, "Jana invois sintetik dahulu.");
+    const payload = JSON.stringify({
+      invoiceId: invoice.id,
+      eventId: invoice.id,
+      providerReference: `SYNTHETIC-${invoice.id}`,
+      currency: invoice.currency,
+      amountSen: invoice.amountSen,
+      outcome: "SETTLED",
+    });
+    const signature = createHmac("sha256", secret)
+      .update(payload)
+      .digest("hex");
+    const reconciled = await storeReconciliation(
+      tx,
+      id,
+      ledger,
+      payload,
+      signature,
+      secret,
+      actor.userId,
+      actor.role,
+    );
+    return reconciled;
+  }
 
   portal.get("/drafts/:id/billing", async (req) => {
     const { userId } = await applicant(req);
@@ -272,21 +331,58 @@ export async function syntheticBillingRoutes(
   });
 
   portal.get("/reviews/:id/billing", async (req) => {
-    const officer = await syntheticReviewOfficer(req);
     const { id } = params.parse(req.params);
+    if ((await session(req)).activeRole === "KEWANGAN") {
+      const finance = await syntheticFinanceOfficer(req);
+      return db.$transaction(async (tx) => {
+        const { state } = await lockFinanceCase(tx, id, finance, {
+          forWrite: false,
+        });
+        if (state.status !== "REGISTERED")
+          fail(404, "Tugasan sintetik tidak ditemui.");
+        return {
+          ...invoiceView(await legacyFirstPayment(tx, id)),
+          collector: "KEWANGAN",
+        };
+      });
+    }
+    const officer = await syntheticReviewOfficer(req);
     return db.$transaction(async (tx) => {
       await lockSyntheticReview(tx, id, officer);
-      return invoiceView(await legacyFirstPayment(tx, id));
+      return {
+        ...invoiceView(await legacyFirstPayment(tx, id)),
+        collector: syntheticFinanceAssignment() ? "KEWANGAN" : "PPSK",
+      };
     });
   });
 
   portal.post("/reviews/:id/billing", { bodyLimit: 1024 }, async (req) => {
-    const officer = await syntheticReviewOfficer(req);
-    if (officer.role !== "PPSK")
-      fail(403, "Tindakan kewangan latihan memerlukan PPSK.");
     const { id } = params.parse(req.params);
     const body = billingBody.parse(req.body);
     const { action } = body;
+    // K06: with a Finance appointment, PPSK only issues; Finance collects
+    // and voids. Without one (non-sandbox hosts) PPSK keeps every action.
+    const segregated = syntheticFinanceAssignment() !== null;
+    if (segregated && action !== "ISSUE") {
+      if ((await session(req)).activeRole !== "KEWANGAN")
+        fail(403, "Tindakan kutipan latihan memerlukan Pegawai Kewangan.");
+      const finance = await syntheticFinanceOfficer(req);
+      return db.$transaction(async (tx) => {
+        const { state } = await lockFinanceCase(tx, id, finance);
+        if (state.status !== "REGISTERED")
+          fail(409, "Daftar keputusan sintetik dahulu.");
+        const ledger = await legacyFirstPayment(tx, id);
+        const result = await collect(tx, id, ledger, body, {
+          userId: finance.operator.userId,
+          role: finance.role,
+        });
+        await lockFinanceCase(tx, id, finance, { forWrite: false });
+        return result;
+      });
+    }
+    const officer = await syntheticReviewOfficer(req);
+    if (officer.role !== "PPSK")
+      fail(403, "Tindakan kewangan latihan memerlukan PPSK.");
     return db.$transaction(async (tx) => {
       const { state, snapshot } = await lockSyntheticReview(tx, id, officer);
       const ledger = await legacyFirstPayment(tx, id);
@@ -350,48 +446,10 @@ export async function syntheticBillingRoutes(
         await lockSyntheticOfficer(tx, officer);
         return { ...invoiceView(output.ledger), result: output.status };
       }
-      if (body.action === "VOID") {
-        const output = voidMockInvoice(true, ledger, body.reason, Date.now());
-        if (output.status === "NOT_EXPIRED")
-          fail(409, "Hanya invois yang telah tamat tempoh boleh dibatalkan.");
-        if (output.status === "ALREADY_SETTLED")
-          fail(409, "Invois yang telah dijelaskan tidak boleh dibatalkan.");
-        if (output.status !== "VOIDED")
-          fail(409, "Tiada invois aktif untuk dibatalkan.");
-        await tx.auditLog.create({
-          data: {
-            actorId: officer.operator.userId,
-            activeRole: officer.role,
-            action: voided,
-            target: id,
-            metadata: output.void,
-          },
-        });
-        await lockSyntheticOfficer(tx, officer);
-        return { ...invoiceView(output.ledger), result: output.status };
-      }
-      const invoice = activeMockInvoice(ledger);
-      if (!invoice) fail(409, "Jana invois sintetik dahulu.");
-      const payload = JSON.stringify({
-        invoiceId: invoice.id,
-        eventId: invoice.id,
-        providerReference: `SYNTHETIC-${invoice.id}`,
-        currency: invoice.currency,
-        amountSen: invoice.amountSen,
-        outcome: "SETTLED",
+      const reconciled = await collect(tx, id, ledger, body, {
+        userId: officer.operator.userId,
+        role: officer.role,
       });
-      const signature = createHmac("sha256", secret)
-        .update(payload)
-        .digest("hex");
-      const reconciled = await storeReconciliation(
-        tx,
-        id,
-        ledger,
-        payload,
-        signature,
-        secret,
-        officer.operator.userId,
-      );
       await lockSyntheticOfficer(tx, officer);
       return reconciled;
     });

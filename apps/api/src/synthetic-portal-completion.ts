@@ -34,6 +34,7 @@ import { authorize, fail, session } from "./auth.js";
 import { db } from "./core.js";
 import { authorizedDraft } from "./premise-floors.js";
 import { firstPaymentSettled } from "./synthetic-portal-billing.js";
+import { syntheticPaymentStanding } from "./synthetic-financial-adjustments.js";
 import {
   lockSyntheticReview,
   loadSyntheticReview,
@@ -52,6 +53,8 @@ const identityMap = z.strictObject({
   KEJURUTERAAN: uuid,
   URUS_SETIA_JK: uuid,
   PEGAWAI_PENANDATANGAN: uuid,
+  KEWANGAN: uuid,
+  REKOD: uuid,
 });
 const edit = z.strictObject({
   version: z.number().int().nonnegative(),
@@ -95,7 +98,7 @@ export function completionConfig(env = process.env) {
       JSON.parse(env.STAYLINK_SYNTHETIC_COMPLETION_ASSIGNMENTS ?? ""),
     );
   } catch {
-    throw Error("Konfigurasi empat pelantikan latihan berasingan diperlukan.");
+    throw Error("Konfigurasi enam pelantikan latihan berasingan diperlukan.");
   }
   const officerIds = [
     ...Object.values(assignments),
@@ -214,11 +217,25 @@ function registerCompletion(api: FastifyInstance, config: Config) {
     actor: Actor,
     command: z.infer<typeof completionCommand>,
   ) {
-    if (!canActOnCompletion(actor.role, command.action))
+    if (
+      !canActOnCompletion(
+        actor.role,
+        command.action,
+        actor.userId === provider && command.action === "SETTLE_SECOND",
+      )
+    )
       fail(403, "Peranan tidak dibenarkan untuk tindakan ini.");
     const timestamp = Date.now();
+    const standing = ["REFER", "RECEIVE_BKT", "CLOSE"].includes(command.action)
+      ? await syntheticPaymentStanding(tx, id)
+      : null;
     const firstPaid =
-      ["REFER", "RECEIVE_BKT"].includes(command.action) && (await firstPaymentSettled(tx, id));
+      ["REFER", "RECEIVE_BKT"].includes(command.action) &&
+      (await firstPaymentSettled(tx, id)) &&
+      !standing?.reversed(1);
+    if (command.action === "CLOSE" && standing &&
+        (standing.pending || standing.reversed(1) || standing.reversed(2)))
+      fail(409, "Pelarasan kewangan belum selesai atau resit telah dibalikkan. Rujuk Pegawai Kewangan sebelum penutupan.");
     const invoiceId =
       command.action === "ISSUE_SECOND" ? randomUUID() : undefined;
     let result: ReturnType<typeof applyCompletion>;
@@ -593,7 +610,7 @@ function registerCompletion(api: FastifyInstance, config: Config) {
     const { id } = idParam.parse(req.params);
     const input = edit.parse(req.body);
     const managing = !["COMMENT", "DECIDE", "SIGN", "RETURN_PAPER", "RECEIVE_BKT", "ACK_REFERRAL",
-      "RETURN_DECISION", "AMEND_DECISION", "ENDORSE_DECISION"].includes(
+      "RETURN_DECISION", "AMEND_DECISION", "ENDORSE_DECISION", "SETTLE_SECOND", "CLOSE"].includes(
       input.command.action,
     );
     const manager = managing ? await syntheticReviewOfficer(req) : null;
