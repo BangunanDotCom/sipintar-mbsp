@@ -123,6 +123,8 @@ export function SyntheticCompletionQueue({
       overdue: number;
       closed: number;
       paymentPending: number;
+      listed?: number;
+      complete?: boolean;
     };
   }>({
     queryKey: ["synthetic-completion-queue", identity, role, filter],
@@ -142,7 +144,7 @@ export function SyntheticCompletionQueue({
   return (
     <section className="panel synthetic-panel">
       <h3>Tugasan keputusan latihan</h3>
-      <p>Sehingga 50 kes terbaru dalam skop daerah.</p>
+      <p>Senarai memaparkan sehingga 50 kes terbaru; jumlah ringkasan meliputi semua kes dalam skop daerah.</p>
       <label>
         Status kes latihan
         <select value={filter} onChange={(event) => setFilter(event.target.value)}>
@@ -155,6 +157,9 @@ export function SyntheticCompletionQueue({
       {manager && <p><a href={`/api${base}/queue?format=csv&view=${filter}`}>Muat turun ringkasan daerah CSV</a></p>}
       {!query.data ? <p role="status">Memuatkan ringkasan…</p> : <><ul className="synthetic-meta">
         <li>{query.data.summary.sampled} kes dalam ringkasan</li>
+        {query.data.summary.complete === false && (
+          <li role="alert">Ringkasan melebihi had kiraan; jumlah tidak lengkap.</li>
+        )}
         <li>{query.data.summary.overdue} melepasi SLA ulasan</li>
         <li>{query.data.summary.closed} ditutup</li>
         {["PIC_KAWASAN", "PPSK"].includes(role) && (

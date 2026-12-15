@@ -333,6 +333,10 @@ function registerCompletion(api: FastifyInstance, config: Config) {
     };
   }
 
+  const pageSize = 50;
+  // Upper bound on cases replayed for one summary; beyond it the summary is
+  // flagged incomplete rather than silently understated.
+  const summaryCap = 2000;
   api.get("/completion/queue", async (req, reply) => {
     const { format, view } = z.strictObject({
       format: z.enum(["json", "csv"]).default("json"),
@@ -365,16 +369,19 @@ function registerCompletion(api: FastifyInstance, config: Config) {
                 AND a.action = 'SYNTHETIC_PORTAL_INVOICE_SETTLED'
             ))
           )
-        ORDER BY s."createdAt" DESC, s.id LIMIT 50`;
+        ORDER BY s."createdAt" DESC, s.id LIMIT ${summaryCap + 1}`;
+        // F-07: totals cover every eligible case, not only the listed page.
         const cases = [];
         const summary = {
           sampled: 0,
           overdue: 0,
           closed: 0,
           paymentPending: 0,
+          listed: 0,
+          complete: rows.length <= summaryCap,
         };
         const now = Date.now();
-        for (const { id } of rows) {
+        for (const { id } of rows.slice(0, summaryCap)) {
           try {
             const record = await lockedRow(tx, id, district, false);
             const state = await stateFor(tx, id, record.scopes);
@@ -398,7 +405,7 @@ function registerCompletion(api: FastifyInstance, config: Config) {
             if (overdue) summary.overdue++;
             if (manager && state.invoice && !state.invoice.settled)
               summary.paymentPending++;
-            if (!manager)
+            if (!manager && cases.length < pageSize)
               cases.push({ id, ...scopedView(state, record, role) });
           } catch (error) {
             if (
@@ -409,6 +416,7 @@ function registerCompletion(api: FastifyInstance, config: Config) {
               throw error;
           }
         }
+        summary.listed = cases.length;
         return { cases, summary };
       },
       { isolationLevel: "RepeatableRead" },
@@ -419,8 +427,8 @@ function registerCompletion(api: FastifyInstance, config: Config) {
       .header("Content-Disposition", `attachment; filename="staylink-latihan-${district}-${view}.csv"`)
       .header("X-Content-Type-Options", "nosniff")
       .type("text/csv; charset=utf-8")
-      .send("daerah,penapis,kes,lewat,tutup,bayaran_tertunda\r\n" +
-        [district, view, sampled, overdue, closed, paymentPending].join(",") + "\r\n");
+      .send("daerah,penapis,kes,lewat,tutup,bayaran_tertunda,lengkap\r\n" +
+        [district, view, sampled, overdue, closed, paymentPending, result.summary.complete ? "ya" : "tidak"].join(",") + "\r\n");
   });
 
   api.get("/completion/:id", async (req) => {

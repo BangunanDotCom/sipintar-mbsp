@@ -1007,14 +1007,14 @@ it.runIf(Boolean(kitFile))(
       expect(csv.statusCode).toBe(200);
       expect(csv.headers["cache-control"]).toContain("no-store");
       expect(csv.headers["content-type"]).toContain("text/csv");
-      expect(csv.body).toContain("SPU,closed,1,0,1,0");
+      expect(csv.body).toContain("SPU,closed,1,0,1,0,ya");
       expect(csv.body).not.toContain(id);
       expect((await app.inject({remoteAddress:"192.0.2.85",url:csvPath,headers:spt})).statusCode).toBe(404);
       expect((await app.inject({remoteAddress:"192.0.2.85",url:csvPath,headers:planning})).statusCode).toBe(403);
       expect(aggregate.statusCode).toBe(200);
       expect(aggregate.json()).toEqual({
         cases: [],
-        summary: { sampled: 1, overdue: 0, closed: 1, paymentPending: 0 },
+        summary: { sampled: 1, overdue: 0, closed: 1, paymentPending: 0, listed: 0, complete: true },
       });
       expect(
         (await app.inject({remoteAddress:"192.0.2.85", url: root + "/completion/queue", headers: spt }))
