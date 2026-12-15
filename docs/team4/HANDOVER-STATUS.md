@@ -73,3 +73,7 @@ See `local-rehearsal/README.md`. All six CI browser suites ran locally and passe
 - The §4 gap (single-district host) now has a two-instance rehearsal design (`DEMO-PACKAGE.md` §4), executed automatically by the journey test; not yet rehearsed manually.
 - Browser suites executed at `97e8743` with TLS/SMTP stand-ins: `evidence/phase-d-browser-97e8743.txt`.
 - Consolidated status: [`MASTER-DIRECTIVE-STATUS.md`](MASTER-DIRECTIVE-STATUS.md); governance: [`K17-GOVERNANCE-ASSESSMENT.md`](K17-GOVERNANCE-ASSESSMENT.md).
+
+## 7. Final Development and Consolidation Directive update (2026-12-15)
+
+See `MASTER-DIRECTIVE-STATUS.md` (K01–K23 matrix, evidence levels, blockers, owner decisions), `ci/K18-K20-CI-GOVERNANCE-PLAN.md`, `ORACLE-HANDOVER.md` §7 (K23) and `evidence/k21-upgrade-from-da092e8.txt`. The demo package and the Malay guide now describe 16 accounts and the K21/K22 scenarios.

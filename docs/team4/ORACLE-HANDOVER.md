@@ -93,3 +93,60 @@ Each step is a separate PR into the integration branch, with green CI before the
 - K12–K14 add audit-journal commands only (`SYNTHETIC_FINANCIAL_WAIVER`, reopen exceptional fields, CLOSE `financialStanding`); no extra DDL.
 - Acceptance checklist §5: the kit now has **14** accounts.
 - Remaining K16 merge scope and resume procedure: `K16-UNIFIED-RELEASE-CANDIDATE.md` on the RC branch.
+
+## 7. K23 — Oracle Free investigation (Final Development and Consolidation Directive)
+
+**Result: Oracle Free could not be run in the Team 4 environment. Oracle runtime verification remains PENDING.**
+
+| Check | Finding |
+| --- | --- |
+| Container runtime | Docker CLI and `dockerd` binaries exist, but no daemon is running. |
+| Image source | The Oracle Free images come from `container-registry.oracle.com` (or a community mirror on Docker Hub). Neither is on this session's network allowlist, which allows only the npm registry and Prisma binaries. |
+| Cost | No paid resource was used or requested. Oracle Database Free has no licence fee but must be pulled from Oracle's registry under Oracle's terms. |
+| MBSP Oracle | Not accessed. Not in scope. |
+
+What was done instead (provider-neutral + static):
+
+- **Oracle DDL `014-billing-evidence-recollections.sql`** (RC `fb461dd`). It covers:
+  - BKT attachments and paper bindings;
+  - invoice versions (K11, with `ISSUING_DISTRICT` from K10);
+  - a receipt guard;
+  - K21 recollections.
+
+  It is registered in `scripts/oracle/migrations.ts` and `snapshot.ts`, and the contract inventory test passes. It has **never been executed**.
+- The PG→Oracle semantic differences are listed in RC `K16-UNIFIED-RELEASE-CANDIDATE.md` §3a.
+
+Exact commands for a team with Oracle Free (run on an isolated machine; synthetic data only; lab identities from `database/oracle/lab.env.example`):
+
+```bash
+docker run -d --name stl-oracle-free -p 127.0.0.1:15219:1521 -e ORACLE_PWD="$(openssl rand -hex 16)" container-registry.oracle.com/database/free:latest
+```
+
+```bash
+git checkout team4/unified-release-candidate && npm ci && npm run db:generate
+```
+
+```bash
+cp database/oracle/lab.env.example .env.oracle-lab   # fill loopback host/port/service and separate owner/runtime users
+```
+
+```bash
+node --env-file=.env.oracle-lab node_modules/.bin/tsx scripts/oracle/bootstrap.ts
+```
+
+```bash
+node --env-file=.env.oracle-lab node_modules/.bin/tsx scripts/oracle/install.ts preflight && node --env-file=.env.oracle-lab node_modules/.bin/tsx scripts/oracle/install.ts apply
+```
+
+```bash
+node --env-file=.env.oracle-lab node_modules/vitest/vitest.mjs run tests/oracle*
+```
+
+Runtime requirements still to be met on Oracle:
+
+1. Execute 000–014, and verify every 014 trigger and constraint with negative tests. Mirror the K21 guard exercise in `local-rehearsal/k21-upgrade.sh`.
+2. Write adapters for BKT attachments, invoice versions, recollections and case transfers. Add an Oracle table for transfers.
+3. Port K05–K22 into the `apps/api/src/oracle-lab/` modules, or retire them in favour of provider-neutral modules.
+4. Add lab grants for the new tables, the `completion-gate.ts` gate, `import-postgres.ts` name mappings, and restore ordering for the self-referencing invoice versions and the recollection event rows.
+5. Run the parity browser suite through `scripts/serve-provider-parity-proxy.mjs`.
+6. Oracle Free results are **not** 19c SE2 acceptance. Acceptance runs on a JTIK-provided 19c SE2 environment, and any CI Oracle job needs a separate cost estimate and approval (K23).

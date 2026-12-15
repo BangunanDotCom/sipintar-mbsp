@@ -45,6 +45,8 @@ The YAML was parsed with the repository's `yaml` package; it has 3 jobs and pars
 
 Note on duplication: PRs into `main`/`phase1` would run both `staylink-checks.yml` and this workflow. After activation, the owner may retire `staylink-checks.yml` or keep it as the required `validate` context. Team 4 has not changed it.
 
+Note for the unified RC (PR #91): its Oracle-line `portal.spec.ts` exceeds the 10 logins / 15 min auth limiter from a single source. Before the browser job runs on the RC, route it through `scripts/serve-provider-parity-proxy.mjs` (one loopback source per test; limiter unchanged), as in RC `docs/team4/local-rehearsal/run-browser-parity.sh`. Do not relax the limiter.
+
 ## 4. Branch protection payloads (K18)
 
 `branch-protection-main.json` and `branch-protection-phase1.json` are bodies for `PUT /repos/{owner}/{repo}/branches/{branch}/protection`. They set:
