@@ -1,3 +1,4 @@
+import { trainingCaseTransfersEnabled } from "../synthetic-review-routing.js";
 import { oracleTrainingRemindersEnabled } from "../oracle-lab/training-reminders.js";
 import { createOracleSyntheticAnalytics } from "./synthetic-analytics.js";
 import { createOracleTrainingReminders } from "./training-reminders.js";
@@ -68,6 +69,7 @@ export function createOracleRepositories(
       const review = policy?.config.review.enabled === true;
       return {
         review,
+        caseTransfers: review && trainingCaseTransfersEnabled(),
         reminders: review && oracleTrainingRemindersEnabled(),
         completion:
           review &&

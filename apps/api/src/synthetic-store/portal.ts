@@ -1,3 +1,4 @@
+import { oracleAssignmentApply, oracleAssignmentScope } from "./review.js";
 // Portal, submission, analytics and outbox data operations for the synthetic
 // (training) modules. Business rules stay in the modules; each provider below
 // supplies the same transaction-scoped reads and writes. PostgreSQL keeps the
@@ -789,17 +790,14 @@ function oraclePortal(tx: SyntheticCoreTx): PortalData {
     return live;
   }
 
-  // Case routing by accepted transfer (synthetic_case_transfers) has no Oracle
-  // table yet. Without transfers the scope is the baseline district assignment.
+  const assignment = oracleAssignmentApply({
+    submissions: oracleTable(pool, "STL_SYNTHETIC_SUBMISSIONS"),
+    transfers: oracleTable(pool, "STL_SYNTH_CASE_TRANSFERS"),
+  });
   function oracleScope(officer: ReportOfficer) {
-    if (trainingCaseTransfersEnabled())
-      fail(501, "Fungsi latihan belum tersedia pada pangkalan data ini: serah tugas kes.");
-    return {
-      sql: officer.baselineAssignment
-        ? "JSON_VALUE(S.SNAPSHOT,'$.districtId' RETURNING VARCHAR2(8) NULL ON ERROR)=:district"
-        : "1=0",
-      binds: officer.baselineAssignment ? { district: officer.district } : {},
-    };
+    return oracleAssignmentScope({
+      ...officer, userId: officer.operator.userId, transfersEnabled: trainingCaseTransfersEnabled(),
+    });
   }
 
   async function scopedCases(officer: ReportOfficer, extra = "", extraBinds: Record<string, unknown> = {}) {
@@ -807,7 +805,7 @@ function oraclePortal(tx: SyntheticCoreTx): PortalData {
     const scope = oracleScope(officer);
     return rows<{ id: string; actorId: string; snapshot: string }>(
       `SELECT S.ID AS "id", S.ACTOR_ID AS "actorId", S.SNAPSHOT AS "snapshot"
-         FROM ${submissions} S
+         FROM ${submissions} S ${assignment}
         WHERE ${scope.sql} AND S.POLICY_VERSION LIKE 'SYNTHETIC-%' AND S.ACTOR_ID<>:actor
           AND NOT EXISTS (SELECT 1 FROM ${submissions} C WHERE C.PREVIOUS_ID=S.ID AND C.DRAFT_ID=S.DRAFT_ID)
           ${extra}
@@ -1182,8 +1180,6 @@ function oraclePortal(tx: SyntheticCoreTx): PortalData {
         return [...counts.values()].sort((a, b) => (a.status < b.status ? -1 : a.status > b.status ? 1 : 0));
       },
       async archivePage(officer, page, retention) {
-        if (retention)
-          fail(501, "Fungsi latihan belum tersedia pada pangkalan data ini: semakan retensi arkib.");
         const cases = await scopedCases(officer);
         const live = await liveCases(cases);
         const ids = cases.map(({ id }) => id).filter((id) => live.has(id));
@@ -1193,6 +1189,37 @@ function oraclePortal(tx: SyntheticCoreTx): PortalData {
           if (!command || typeof command !== "object" || jsonText(command.action) !== "CLOSE") continue;
           const prior = closed.get(event.target);
           if (!prior || prior < event.createdAt) closed.set(event.target, event.createdAt);
+        }
+        if (retention) {
+          // Filter before pagination. Exclude malformed, gapped, held and reopened histories.
+          for (const [id, at] of closed) if (at > retention.cutoff) closed.delete(id);
+          const controls = new Map<string, unknown[]>();
+          for (const event of await eventsFor([...closed.keys()], "ACTION='SYNTHETIC_ARCHIVE_CONTROL'")) {
+            const history = controls.get(event.target) ?? [];
+            history.push(event.metadata);
+            controls.set(event.target, history);
+          }
+          for (const [id, history] of controls) {
+            const versions = new Set<number>();
+            let last = 0, held = false;
+            for (const raw of history) {
+              const entry = raw as {version:number;action:string;reason:string};
+              if (!entry || Object.keys(entry).length !== 3 || !Number.isInteger(entry.version)
+                || entry.version < 1 || entry.version > history.length || history.length > 100
+                || versions.has(entry.version) || typeof entry.reason !== "string"
+                || !/^.{5,500}$/su.test(entry.reason.trim())
+                || !["PLACE_HOLD","RELEASE_HOLD"].includes(entry.action)) {
+                closed.delete(id);
+                break;
+              }
+              versions.add(entry.version);
+              if (entry.version > last) {
+                last = entry.version;
+                held = entry.action === "PLACE_HOLD";
+              }
+            }
+            if (held) closed.delete(id);
+          }
         }
         return [...closed.entries()]
           .map(([id, closedAt]) => ({ id, closedAt }))
@@ -1205,7 +1232,7 @@ function oraclePortal(tx: SyntheticCoreTx): PortalData {
         const scope = oracleScope(officer);
         const controls = await rows<{ action: string; count: number }>(
           `SELECT JSON_VALUE(L.METADATA,'$.action' RETURNING VARCHAR2(64) NULL ON ERROR) AS "action", COUNT(*) AS "count"
-             FROM ${submissions} S JOIN ${audit} L ON L.TARGET=S.ID AND L.ACTION='SYNTHETIC_ARCHIVE_CONTROL'
+             FROM ${submissions} S ${assignment} JOIN ${audit} L ON L.TARGET=S.ID AND L.ACTION='SYNTHETIC_ARCHIVE_CONTROL'
                AND L.OUTCOME='SUCCESS'
             WHERE ${scope.sql} AND S.POLICY_VERSION LIKE 'SYNTHETIC-%'
             GROUP BY JSON_VALUE(L.METADATA,'$.action' RETURNING VARCHAR2(64) NULL ON ERROR)`,
@@ -1214,7 +1241,7 @@ function oraclePortal(tx: SyntheticCoreTx): PortalData {
         const finance = await rows<{ action: string; event: string; count: number }>(
           `SELECT L.ACTION AS "action", JSON_VALUE(L.METADATA,'$.event' RETURNING VARCHAR2(64) NULL ON ERROR) AS "event",
                   COUNT(*) AS "count"
-             FROM ${submissions} S JOIN ${audit} L ON L.TARGET=S.ID AND L.OUTCOME='SUCCESS'
+             FROM ${submissions} S ${assignment} JOIN ${audit} L ON L.TARGET=S.ID AND L.OUTCOME='SUCCESS'
                AND L.ACTION IN ('SYNTHETIC_FINANCIAL_RECOLLECTION','SYNTHETIC_FINANCIAL_WAIVER')
             WHERE ${scope.sql} AND S.POLICY_VERSION LIKE 'SYNTHETIC-%'
             GROUP BY L.ACTION, JSON_VALUE(L.METADATA,'$.event' RETURNING VARCHAR2(64) NULL ON ERROR)`,
