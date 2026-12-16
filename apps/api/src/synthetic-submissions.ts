@@ -256,6 +256,8 @@ export async function captureSyntheticSubmissionInTx(
       }),
     },
   });
+  // Recheck the captured proof after audit insertion, while the authority locks are held.
+  if (authority) await requireSyntheticSnapshotAuthority(tx, row);
   return { id: row.id, version: row.draftVersion };
 }
 
