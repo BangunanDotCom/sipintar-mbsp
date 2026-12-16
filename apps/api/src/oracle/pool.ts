@@ -10,7 +10,7 @@ export async function createOraclePool(config: OracleConfig) {
     poolMin: 0,
     poolMax: config.purpose === "install" ? 1 : 3,
     poolIncrement: 1,
-    queueMax: 12,
+    queueMax: config.queueMax,
     queueTimeout: 5000,
     poolTimeout: 60,
     stmtCacheSize: 25,

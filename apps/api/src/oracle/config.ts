@@ -5,6 +5,11 @@ export type OraclePurpose = "install" | "runtime";
 export type OracleConfig = ReturnType<typeof oracleConfig>;
 
 export function oracleConfig(env: NodeJS.ProcessEnv, purpose: OraclePurpose) {
+  // Queue capacity counts waiting requests only. Keep session count and wait
+  // deadline fixed, even for the larger synthetic burst rehearsal.
+  const waiting = env.ORACLE_LAB_QUEUE_MAX ?? "12";
+  if (!/^(?:[1-9]|1[0-9]|2[0-9])$/.test(waiting))
+    throw Error("Had giliran makmal Oracle mestilah 1 hingga 29.");
   const owner = env.ORACLE_SCHEMA;
   const user = env.ORACLE_USER;
   const service = env.ORACLE_SERVICE;
@@ -36,6 +41,7 @@ export function oracleConfig(env: NodeJS.ProcessEnv, purpose: OraclePurpose) {
       "Konfigurasi Oracle makmal tidak sah. Gunakan akaun dan Oracle loopback sintetik yang berasingan.",
     );
   return {
+    queueMax: purpose === "runtime" ? Number(waiting) : 12,
     owner,
     user,
     service,
