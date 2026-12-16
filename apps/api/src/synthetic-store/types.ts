@@ -78,8 +78,7 @@ export interface SyntheticCoreTx {
 /**
  * readOnly: a consistent read-only snapshot (PostgreSQL REPEATABLE READ,
  * Oracle READ ONLY). isolation "RepeatableRead": PostgreSQL REPEATABLE READ;
- * Oracle keeps READ COMMITTED (its SERIALIZABLE fails ordinary audit inserts
- * with ORA-08177) and relies on the same row locks as the PostgreSQL path.
+ * Oracle SERIALIZABLE for a transaction snapshot with session locks.
  */
 export type SyntheticTransactionOptions = {
   readOnly?: boolean;
