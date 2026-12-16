@@ -70,25 +70,49 @@ async function readPostgres(
   client: pg.Client,
   tables: Awaited<ReturnType<typeof snapshotTables>>,
 ) {
-  const models = new Map(
-    Prisma.dmmf.datamodel.models.map((model) => [
-      "STL_" +
-        (model.name === "CompanyRepresentationInvitation"
-          ? "COMPANY_REP_INVITATIONS"
-          : model.name === "SyntheticFinancialEntry"
-            ? "SYNTH_FINANCIAL_ENTRIES"
-            : oracleName(model.dbName ?? model.name)),
-      model,
-    ]),
-  );
+  const aliases: Record<string, string> = {
+    CompanyRepresentationInvitation: "COMPANY_REP_INVITATIONS",
+    SyntheticFinancialEntry: "SYNTH_FINANCIAL_ENTRIES",
+    SyntheticFinancialAdjustment: "SYNTH_FIN_ADJUSTMENTS",
+    SyntheticRecollectionEntry: "SYNTH_RECOLLECTIONS",
+  };
+  type Field = { name: string; dbName?: string | null; type: string };
+  const models = new Map<
+    string,
+    { dbName: string | null; fields: readonly Field[] }
+  >();
+  for (const model of Prisma.dmmf.datamodel.models) {
+    models.set(
+      "STL_" + (aliases[model.name] ?? oracleName(model.dbName ?? model.name)),
+      {
+        dbName: model.dbName,
+        fields: model.fields.filter((f) => f.kind !== "object"),
+      },
+    );
+  }
+  // Raw SQL migrations have no Prisma model. Validate the live column set
+  // inside the same PG snapshot. Missing or extra columns abort the import.
+  for (const [target, dbName] of [
+    ["STL_SYNTH_REOPEN_LINKS", "synthetic_reopen_links"],
+    ["STL_SYNTH_CASE_TRANSFERS", "synthetic_case_transfers"],
+  ] as const) {
+    const { rows } = await client.query<{ name: string; type: string }>(
+      `SELECT column_name AS name, CASE WHEN data_type='integer' THEN 'Int'
+       WHEN data_type LIKE 'timestamp%' THEN 'DateTime' ELSE 'String' END AS type
+       FROM information_schema.columns WHERE table_schema='public' AND table_name=$1`,
+      [dbName],
+    );
+    models.set(target, { dbName, fields: rows });
+  }
   const data: TableData[] = [];
   for (const { name, columns, primaryKey } of tables) {
     const model = models.get(name);
     if (!model?.dbName) throw Error("Jadual Oracle tiada pemetaan PostgreSQL.");
     const fields = new Map(
-      model.fields
-        .filter(({ kind }) => kind !== "object")
-        .map((field) => [oracleName(field.dbName ?? field.name), field]),
+      model.fields.map((field) => [
+        oracleName(field.dbName ?? field.name),
+        field,
+      ]),
     );
     const expressions = columns.map(({ COLUMN_NAME, DATA_TYPE }) => {
       const field = fields.get(COLUMN_NAME);
@@ -105,7 +129,7 @@ async function readPostgres(
         configurationValue,
       );
     });
-    if (fields.size !== columns.length)
+    if (fields.size !== columns.length || fields.size !== model.fields.length)
       throw Error(`Bilangan kolum PostgreSQL tidak sepadan untuk ${name}.`);
     const table = `"public".${pgIdentifier(model.dbName)}`;
     let select: string;
