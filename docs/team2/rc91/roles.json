@@ -1,0 +1,72 @@
+[
+  {
+    "label": "pemohon",
+    "login": 200,
+    "role": 200,
+    "dashboard": 200,
+    "visible": true
+  },
+  {
+    "label": "ppsk",
+    "login": 200,
+    "mfa": 200,
+    "role": 200,
+    "dashboard": 200,
+    "visible": true
+  },
+  {
+    "label": "wakil",
+    "login": 200,
+    "role": 200,
+    "dashboard": 200,
+    "visible": true
+  },
+  {
+    "label": "pentadbir",
+    "login": 200,
+    "mfa": 200,
+    "role": 200,
+    "dashboard": 200,
+    "visible": true
+  },
+  {
+    "label": "kewangan",
+    "login": 200,
+    "mfa": 200,
+    "role": 200,
+    "dashboard": 200,
+    "visible": true
+  },
+  {
+    "label": "rekod",
+    "login": 200,
+    "mfa": 200,
+    "role": 200,
+    "dashboard": 200,
+    "visible": true
+  },
+  {
+    "label": "ppsk-spt",
+    "login": 200,
+    "mfa": 200,
+    "role": 200,
+    "dashboard": 200,
+    "visible": true
+  },
+  {
+    "label": "kewangan-kanan",
+    "login": 200,
+    "mfa": 200,
+    "role": 200,
+    "dashboard": 200,
+    "visible": true
+  },
+  {
+    "label": "pengarah",
+    "login": 200,
+    "mfa": 200,
+    "role": 200,
+    "dashboard": 200,
+    "visible": true
+  }
+]

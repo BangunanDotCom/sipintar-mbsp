@@ -1,0 +1,603 @@
+{
+  "default-except-api": {
+    "clamav-framing-regression.test.ts": {
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0
+    },
+    "clamav-instream.test.ts": {
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    "clamav-scanner.test.ts": {
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    "cloudflare-demo-config.test.ts": {
+      "passed": 13,
+      "failed": 0,
+      "skipped": 0
+    },
+    "completion-journal-parity.test.ts": {
+      "passed": 0,
+      "failed": 0,
+      "skipped": 2
+    },
+    "completion-provider-parity.test.ts": {
+      "passed": 0,
+      "failed": 0,
+      "skipped": 3
+    },
+    "core.test.ts": {
+      "passed": 16,
+      "failed": 0,
+      "skipped": 0
+    },
+    "delegation-evidence.test.ts": {
+      "passed": 13,
+      "failed": 0,
+      "skipped": 0
+    },
+    "delegation-postgres-privileges.test.ts": {
+      "passed": 0,
+      "failed": 0,
+      "skipped": 1
+    },
+    "delegation-provider-parity.test.ts": {
+      "passed": 0,
+      "failed": 0,
+      "skipped": 32
+    },
+    "demo-host-readiness.test.ts": {
+      "passed": 14,
+      "failed": 0,
+      "skipped": 0
+    },
+    "document-checklist-status.test.ts": {
+      "passed": 40,
+      "failed": 0,
+      "skipped": 0
+    },
+    "document-clamav-integration.test.ts": {
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    "document-malware-scanner.test.ts": {
+      "passed": 17,
+      "failed": 0,
+      "skipped": 0
+    },
+    "document-policy.test.ts": {
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    "document-quarantine-integration.test.ts": {
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    "document-readiness-guidance.test.ts": {
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    "document-scan-batch.test.ts": {
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    "document-scan-exit-code.test.ts": {
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    "document-scan-lease.test.ts": {
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    "document-scan-preflight.test.ts": {
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    "document-scan-runner.test.ts": {
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    "document-scan-worker.test.ts": {
+      "passed": 16,
+      "failed": 0,
+      "skipped": 0
+    },
+    "document-store-config.test.ts": {
+      "passed": 10,
+      "failed": 0,
+      "skipped": 0
+    },
+    "document-submission-readiness-db.test.ts": {
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    "document-submission-readiness.test.ts": {
+      "passed": 12,
+      "failed": 0,
+      "skipped": 0
+    },
+    "draft-applicant-context.test.ts": {
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0
+    },
+    "draft-document-upload-policy.test.ts": {
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    "draft-provider-parity.test.ts": {
+      "passed": 0,
+      "failed": 0,
+      "skipped": 12
+    },
+    "draft-readiness.test.ts": {
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0
+    },
+    "draft-upload-validation.test.ts": {
+      "passed": 10,
+      "failed": 0,
+      "skipped": 0
+    },
+    "errors.test.ts": {
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    "floor-identity.test.ts": {
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0
+    },
+    "floor-summary.test.ts": {
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    "local-quarantine-document-store.test.ts": {
+      "passed": 8,
+      "failed": 0,
+      "skipped": 0
+    },
+    "map-http.test.ts": {
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    "map-worker.test.ts": {
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    "maps.test.ts": {
+      "passed": 8,
+      "failed": 0,
+      "skipped": 0
+    },
+    "officer-document-triage-preview.test.tsx": {
+      "passed": 9,
+      "failed": 0,
+      "skipped": 0
+    },
+    "oracle-archive-retry.test.ts": {
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    "oracle-contract.test.ts": {
+      "passed": 12,
+      "failed": 0,
+      "skipped": 0
+    },
+    "oracle-financial-adjustment-journal.test.ts": {
+      "passed": 0,
+      "failed": 0,
+      "skipped": 1
+    },
+    "oracle-integration.test.ts": {
+      "passed": 0,
+      "failed": 0,
+      "skipped": 11
+    },
+    "oracle-rc-journey.test.ts": {
+      "passed": 0,
+      "failed": 0,
+      "skipped": 1
+    },
+    "oracle-record-reopen-links.test.ts": {
+      "passed": 0,
+      "failed": 0,
+      "skipped": 1
+    },
+    "oracle-skb-mailpit.test.ts": {
+      "passed": 0,
+      "failed": 0,
+      "skipped": 8
+    },
+    "premise-units.test.ts": {
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    "premises-consistency.test.ts": {
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    "prisma-config.test.ts": {
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0
+    },
+    "private-document-keys.test.ts": {
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    "private-document-store.test.ts": {
+      "passed": 22,
+      "failed": 0,
+      "skipped": 0
+    },
+    "staff-authority-final-gate.test.ts": {
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0
+    },
+    "staff-mutation-authority.test.ts": {
+      "passed": 0,
+      "failed": 0,
+      "skipped": 6
+    },
+    "staffing-outbox-parity.test.ts": {
+      "passed": 0,
+      "failed": 0,
+      "skipped": 2
+    },
+    "supporting-documents.test.ts": {
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    "swagger-ui.test.ts": {
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    "synthetic-billing.test.ts": {
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    "synthetic-completion-api.test.ts": {
+      "passed": 0,
+      "failed": 0,
+      "skipped": 1
+    },
+    "synthetic-completion.test.ts": {
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    "synthetic-financial-reconciliation.test.ts": {
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    "synthetic-letter-unicode.test.ts": {
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0
+    },
+    "synthetic-log-redaction.test.ts": {
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0
+    },
+    "synthetic-owner-policy.test.ts": {
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    "synthetic-portal-gate.test.ts": {
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0
+    },
+    "synthetic-precheck.test.ts": {
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    "synthetic-provider-fixture.test.ts": {
+      "passed": 9,
+      "failed": 0,
+      "skipped": 0
+    },
+    "synthetic-record-reopen.test.ts": {
+      "passed": 12,
+      "failed": 0,
+      "skipped": 0
+    },
+    "synthetic-review.test.ts": {
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    "synthetic-store-completion-contract.test.ts": {
+      "passed": 0,
+      "failed": 0,
+      "skipped": 20
+    },
+    "synthetic-store-core-contract.test.ts": {
+      "passed": 0,
+      "failed": 0,
+      "skipped": 10
+    },
+    "synthetic-store-finance-contract.test.ts": {
+      "passed": 0,
+      "failed": 0,
+      "skipped": 8
+    },
+    "synthetic-store-portal-contract.test.ts": {
+      "passed": 0,
+      "failed": 0,
+      "skipped": 14
+    },
+    "synthetic-store-review-contract.test.ts": {
+      "passed": 0,
+      "failed": 0,
+      "skipped": 14
+    },
+    "team4-completion-remediation.test.ts": {
+      "passed": 16,
+      "failed": 0,
+      "skipped": 0
+    },
+    "team4-invoice-reissue.test.ts": {
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0
+    },
+    "training-outbox-postgres-privileges.test.ts": {
+      "passed": 0,
+      "failed": 0,
+      "skipped": 1
+    },
+    "training-outbox-role.test.ts": {
+      "passed": 0,
+      "failed": 0,
+      "skipped": 1
+    },
+    "uat-feedback.test.ts": {
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    "uat-preflight.test.ts": {
+      "passed": 16,
+      "failed": 0,
+      "skipped": 0
+    },
+    "upload-policy.test.ts": {
+      "passed": 8,
+      "failed": 0,
+      "skipped": 0
+    },
+    "web-api-session.test.ts": {
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    }
+  },
+  "pg-api-plus-store": {
+    "api.test.ts": {
+      "passed": 106,
+      "failed": 0,
+      "skipped": 1
+    },
+    "synthetic-store-completion-contract.test.ts": {
+      "passed": 10,
+      "failed": 0,
+      "skipped": 10
+    },
+    "synthetic-store-core-contract.test.ts": {
+      "passed": 5,
+      "failed": 0,
+      "skipped": 5
+    },
+    "synthetic-store-finance-contract.test.ts": {
+      "passed": 4,
+      "failed": 0,
+      "skipped": 4
+    },
+    "synthetic-store-portal-contract.test.ts": {
+      "passed": 7,
+      "failed": 0,
+      "skipped": 7
+    },
+    "synthetic-store-review-contract.test.ts": {
+      "passed": 7,
+      "failed": 0,
+      "skipped": 7
+    }
+  },
+  "issue24-only": {
+    "api.test.ts": {
+      "passed": 1,
+      "failed": 0,
+      "skipped": 106
+    }
+  },
+  "rc-contracts": {
+    "oracle-archive-retry.test.ts": {
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    "oracle-contract.test.ts": {
+      "passed": 12,
+      "failed": 0,
+      "skipped": 0
+    },
+    "oracle-integration.test.ts": {
+      "passed": 11,
+      "failed": 0,
+      "skipped": 0
+    },
+    "oracle-rc-journey.test.ts": {
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0
+    },
+    "synthetic-store-completion-contract.test.ts": {
+      "passed": 20,
+      "failed": 0,
+      "skipped": 0
+    },
+    "synthetic-store-core-contract.test.ts": {
+      "passed": 10,
+      "failed": 0,
+      "skipped": 0
+    },
+    "synthetic-store-finance-contract.test.ts": {
+      "passed": 8,
+      "failed": 0,
+      "skipped": 0
+    },
+    "synthetic-store-portal-contract.test.ts": {
+      "passed": 14,
+      "failed": 0,
+      "skipped": 0
+    },
+    "synthetic-store-review-contract.test.ts": {
+      "passed": 14,
+      "failed": 0,
+      "skipped": 0
+    }
+  },
+  "first-historical": {
+    "delegation-provider-parity.test.ts": {
+      "passed": 32,
+      "failed": 0,
+      "skipped": 0
+    },
+    "draft-provider-parity.test.ts": {
+      "passed": 8,
+      "failed": 2,
+      "skipped": 2
+    },
+    "oracle-skb-mailpit.test.ts": {
+      "passed": 8,
+      "failed": 0,
+      "skipped": 0
+    },
+    "staff-mutation-authority.test.ts": {
+      "passed": 5,
+      "failed": 1,
+      "skipped": 0
+    },
+    "staffing-outbox-parity.test.ts": {
+      "passed": 1,
+      "failed": 0,
+      "skipped": 1
+    }
+  },
+  "oracle-flag-retry": {
+    "draft-provider-parity.test.ts": {
+      "passed": 6,
+      "failed": 0,
+      "skipped": 6
+    },
+    "staff-mutation-authority.test.ts": {
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0
+    }
+  },
+  "completion": {
+    "completion-journal-parity.test.ts": {
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    "completion-provider-parity.test.ts": {
+      "passed": 0,
+      "failed": 4,
+      "skipped": 0
+    }
+  },
+  "journals": {
+    "oracle-financial-adjustment-journal.test.ts": {
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0
+    },
+    "oracle-record-reopen-links.test.ts": {
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0
+    }
+  },
+  "pg-completion": {
+    "synthetic-completion-api.test.ts": {
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0
+    }
+  },
+  "pg-lab-grants": {
+    "delegation-postgres-privileges.test.ts": {
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0
+    },
+    "staffing-outbox-parity.test.ts": {
+      "passed": 1,
+      "failed": 0,
+      "skipped": 1
+    },
+    "training-outbox-postgres-privileges.test.ts": {
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0
+    }
+  },
+  "pg-release-grants": {
+    "training-outbox-postgres-privileges.test.ts": {
+      "passed": 0,
+      "failed": 1,
+      "skipped": 0
+    }
+  },
+  "pg-lab-reapplied": {
+    "training-outbox-postgres-privileges.test.ts": {
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0
+    }
+  },
+  "upgrade-integration": {
+    "oracle-integration.test.ts": {
+      "passed": 11,
+      "failed": 0,
+      "skipped": 0
+    }
+  }
+}
