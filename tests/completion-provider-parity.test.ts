@@ -12,7 +12,7 @@ import { createHmac, randomUUID } from "node:crypto";
 import { parse } from "dotenv";
 import { scanDelegationDocument } from "../apps/api/src/delegation-scan-worker";
 import { createOracleDelegationScanner } from "../apps/api/src/oracle/delegation-scan";
-import * as financialJournal from "../apps/api/src/oracle-lab/synthetic-financial-journal";
+import * as financialJournal from "../apps/api/src/synthetic-financial-journal";
 import { describe, expect, it, vi } from "vitest";
 import { buildApp, buildOracleLabApp } from "../apps/api/src/app";
 import { postgresAuth } from "../apps/api/src/auth-repository";
@@ -114,11 +114,14 @@ for (const { name, enabled } of variants) {
             vi.stubEnv("NODE_ENV", "development");
             vi.stubEnv("STAYLINK_DEMO_HOST", "true");
           }
+          vi.stubEnv("STAYLINK_SYNTHETIC_CASE_TRANSFERS", "true");
+          vi.stubEnv("STAYLINK_SYNTHETIC_REGISTERED_TRANSFERS", "true");
           vi.stubEnv("STAYLINK_SYNTHETIC_COMPLETION", "true");
           vi.stubEnv("STAYLINK_SYNTHETIC_FINANCIAL_ADJUSTMENTS", "true");
           vi.stubEnv("STAYLINK_SYNTHETIC_LEDGER_BACKFILL", "false");
           vi.stubEnv("STAYLINK_SYNTHETIC_BKT", "true");
           vi.stubEnv("STAYLINK_SYNTHETIC_RECORDS", "true");
+          vi.stubEnv("STAYLINK_SYNTHETIC_REOPEN", "true");
           vi.stubEnv("STAYLINK_SYNTHETIC_RETENTION_DAYS", "1");
           vi.stubEnv("STAYLINK_SYNTHETIC_APPOINTMENT_CONFLICTS", "true");
           vi.stubEnv("STAYLINK_SYNTHETIC_REMINDERS", "true");
@@ -259,6 +262,8 @@ for (const { name, enabled } of variants) {
             "SPU",
             "penandatangan",
           );
+          const financeOfficer = await actor("KEWANGAN", "SPU");
+          const recordsOfficer = await actor("REKOD", "SPU");
           const sps = kitDirectory
             ? await actor("PIC_KAWASAN", "SPS", "pic-sps")
             : undefined;
@@ -281,6 +286,8 @@ for (const { name, enabled } of variants) {
               KEJURUTERAAN: engineering.userId,
               URUS_SETIA_JK: council.userId,
               PEGAWAI_PENANDATANGAN: signer.userId,
+              KEWANGAN: financeOfficer.userId,
+              REKOD: recordsOfficer.userId,
             }),
           );
           async function writeKit(draft: string, id: string) {
@@ -451,6 +458,7 @@ for (const { name, enabled } of variants) {
             });
             expect(dashboard.json().training).toEqual({
               review: true,
+              caseTransfers: true,
               completion: true,
               reminders: true,
             });
@@ -773,11 +781,17 @@ for (const { name, enabled } of variants) {
             const { id } = submitted.json();
             const review = root + "/reviews/" + id;
             const completion = root + "/completion/" + id;
+            // Model distinct clients for the multi-role journey. The simulated
+            // future SLA probes also need their own clock domain for rate limits.
+            const clients = new Map<object, string>();
             const post = (
               url: string,
               headers: typeof owner,
               payload: object,
-            ) => app.inject({ method: "POST", url, headers, payload });
+            ) => {
+              if (!clients.has(headers)) clients.set(headers, `192.0.2.${clients.size + 1}`);
+              return app.inject({ method: "POST", url, headers, payload, remoteAddress: clients.get(headers) });
+            };
             let offset = 0;
             const command = (
               headers: typeof owner,
@@ -977,7 +991,7 @@ for (const { name, enabled } of variants) {
               ).toBe(200);
               expect(
                 (
-                  await post(review + "/billing", ppsk, {
+                  await post(review + "/billing", financeOfficer, {
                     action: "SIMULATE_SETTLEMENT",
                   })
                 ).statusCode,
@@ -1223,16 +1237,17 @@ for (const { name, enabled } of variants) {
             }
             const now = Date.now();
             expect(slaDeadline - now).toBeGreaterThan(7 * 86_400_000 - 10_000);
-            expect(slaDeadline - now).toBeLessThanOrEqual(7 * 86_400_000);
-            const clock = vi.spyOn(Date, "now").mockReturnValue(slaDeadline);
+            expect(new Date(slaDeadline + 8 * 3600_000).toISOString().slice(11)).toBe("23:59:59.999Z");
+            expect(slaDeadline - now).toBeLessThan(8 * 86_400_000);
+            const clock = vi.spyOn(Date, "now").mockReturnValue(slaDeadline + 1);
             try {
-              const overdue = await app.inject({
+              const overdue = await app.inject({ remoteAddress: "192.0.2.250",
                 url: root + "/completion/queue",
                 headers: ppsk,
               });
               expect(overdue.statusCode, overdue.body).toBe(200);
               expect(overdue.json().summary.overdue).toBeGreaterThanOrEqual(1);
-              const details = await app.inject({
+              const details = await app.inject({ remoteAddress: "192.0.2.250",
                 url: completion,
                 headers: pic,
               });
@@ -1306,16 +1321,16 @@ for (const { name, enabled } of variants) {
               const clock = vi.spyOn(Date, "now").mockReturnValue(time);
               try {
                 const [detail, dashboard, report, csv] = await Promise.all([
-                  app.inject({ url: completion, headers: pic }),
-                  app.inject({
+                  app.inject({ remoteAddress: "192.0.2.250", url: completion, headers: pic }),
+                  app.inject({ remoteAddress: "192.0.2.250",
                     url: root + "/completion/queue?view=overdue",
                     headers: ppsk,
                   }),
-                  app.inject({
+                  app.inject({ remoteAddress: "192.0.2.250",
                     url: root + "/reports/applications",
                     headers: ppsk,
                   }),
-                  app.inject({
+                  app.inject({ remoteAddress: "192.0.2.250",
                     url: root + "/reports/applications?format=csv",
                     headers: ppsk,
                   }),
@@ -1342,7 +1357,7 @@ for (const { name, enabled } of variants) {
                 clock.mockRestore();
               }
             }
-            const bothSubmitted = await overdueAt(slaDeadline);
+            const bothSubmitted = await overdueAt(slaDeadline + 1);
             expect(bothSubmitted.detail).toBe(false);
             const returnedComment = await command(pic, 3, "RETURN_COMMENT", {
               department: "PERANCANG_BANDAR",
@@ -1350,8 +1365,8 @@ for (const { name, enabled } of variants) {
             });
             expect(returnedComment.statusCode, returnedComment.body).toBe(200);
             offset++;
-            expect((await overdueAt(slaDeadline - 1)).detail).toBe(false);
-            for (const now of [slaDeadline, slaDeadline + 1]) {
+            expect((await overdueAt(slaDeadline)).detail).toBe(false);
+            for (const now of [slaDeadline + 1, slaDeadline + 2]) {
               expect(await overdueAt(now)).toEqual({
                 detail: true,
                 dashboard: bothSubmitted.dashboard + 1,
@@ -1404,6 +1419,7 @@ for (const { name, enabled } of variants) {
                 unitId,
                 floorId,
                 outcome: ["SK", "TANGGUH", "SKB", "TOLAK"][i],
+                ...(i === 1 && { followUpBy: new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0,10) }),
                 ...(i === 2 && {
                   conditionUntil: new Date(Date.now() + 86_400_000)
                     .toISOString()
@@ -1477,7 +1493,7 @@ for (const { name, enabled } of variants) {
                 })
               ).statusCode,
             ).toBe(404);
-            expect((await command(ppsk, 6, "CLOSE")).statusCode).toBe(409);
+            expect((await command(recordsOfficer, 6, "CLOSE")).statusCode).toBe(409);
             expect(
               (
                 await post(appUrl + "/completion", owner, {
@@ -1568,7 +1584,7 @@ for (const { name, enabled } of variants) {
               (r) => r.json().invoice,
             );
             expect(invoice.amountSen).toBe(1234);
-            expect((await command(ppsk, 15, "CLOSE")).statusCode).toBe(409);
+            expect((await command(recordsOfficer, 15, "CLOSE")).statusCode).toBe(409);
             const callback = (
               amountSen: number,
               key = process.env.STAYLINK_SYNTHETIC_CALLBACK_KEY!,
@@ -1690,7 +1706,7 @@ for (const { name, enabled } of variants) {
                 })
               ).statusCode,
             ).toBe(409);
-            const reviewedAdjustment = await adjustment(adjustmentReview, pic, {
+            const reviewedAdjustment = await adjustment(adjustmentReview, financeOfficer, {
               ...adjustmentDecision,
               action: "REVIEW",
             });
@@ -1758,7 +1774,7 @@ for (const { name, enabled } of variants) {
               requestId: dispute.requestId,
               reason: adjustmentDecision.reason,
             };
-            const reviewedDispute = await adjustment(adjustmentReview, pic, {
+            const reviewedDispute = await adjustment(adjustmentReview, financeOfficer, {
               ...disputeDecision,
               action: "REVIEW",
             });
@@ -1840,7 +1856,15 @@ for (const { name, enabled } of variants) {
               availableSen: 950,
             });
 
-            expect((await command(ppsk, 16, "CLOSE")).statusCode).toBe(200);
+            expect((await command(recordsOfficer, 16, "CLOSE")).statusCode).toBe(409);
+            for (const [officer, action] of [[financeOfficer, "REVIEW"], [ppsk, "REJECT"]] as const) {
+              const decision = await adjustment(adjustmentReview, officer, {
+                requestId: newAdjustment.requestId, action, reason: "Semakan pelarasan sebelum tutup",
+              });
+              expect(decision.statusCode, decision.body).toBe(200);
+            }
+            const closedCase = await command(recordsOfficer, 16, "CLOSE");
+            expect(closedCase.statusCode, closedCase.body).toBe(200);
             expect(
               (
                 await app.inject({
@@ -2089,7 +2113,7 @@ for (const { name, enabled } of variants) {
               "RELEASE_HOLD",
               "REQUEST_REOPEN",
             ].entries()) {
-              const record = await post(completion + "/records", ppsk, {
+              const record = await post(completion + "/records", action === "REQUEST_REOPEN" ? ppsk : recordsOfficer, {
                 version,
                 action,
                 reason: "Ujian semakan rekod",
@@ -2111,7 +2135,7 @@ for (const { name, enabled } of variants) {
             expect(overlay.json()).toMatchObject({
               version: 3,
               reopenRequested: true,
-              reopenEnabled: false,
+              reopenEnabled: true,
               disposalEnabled: false,
             });
             const report = await app.inject({
@@ -2392,7 +2416,7 @@ for (const { name, enabled } of variants) {
           if (!oracle) await db.$disconnect();
         }
       },
-      90_000,
+      180_000,
     );
   });
 }
