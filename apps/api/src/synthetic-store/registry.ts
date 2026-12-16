@@ -28,11 +28,11 @@ export function syntheticAuth() {
  */
 export function syntheticTransaction<T>(
   operation: (tx: SyntheticCoreTx) => Promise<T>,
-  options?: { isolationLevel?: "ReadCommitted" | "RepeatableRead" },
+  options?: { reportActor?: string; isolationLevel?: "ReadCommitted" | "RepeatableRead" },
 ) {
   return current.transaction(
     operation,
-    options?.isolationLevel ? { isolation: options.isolationLevel } : undefined,
+    options?.isolationLevel ? { isolation: options.isolationLevel, reportActor: options.reportActor } : undefined,
   );
 }
 

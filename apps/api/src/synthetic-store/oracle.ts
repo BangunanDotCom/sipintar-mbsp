@@ -135,14 +135,30 @@ export function oracleCore(pool: OraclePool) {
  */
 export function oracleSyntheticStore(pool: OraclePool): SyntheticStore {
   const core = oracleCore(pool);
+  // Queue only admitted connections. Adjacent reports for the same officer
+  // otherwise start stale snapshots before acquiring the same user row.
+  const reports = new Map<string, Promise<void>>();
   return {
     provider: "oracle",
     async transaction(operation, options) {
       const snapshot = options?.isolation === "RepeatableRead" && !options.readOnly;
       for (let attempt = 0; ; attempt++) {
         let conflict: unknown;
+        let finish: (() => void) | undefined;
         try {
           return await pool.transaction(async (connection) => {
+            const actor = options?.reportActor;
+            if (snapshot && actor) {
+              const previous = reports.get(actor);
+              let release!: () => void;
+              const current = new Promise<void>((resolve) => { release = resolve; });
+              reports.set(actor, current);
+              finish = () => {
+                if (reports.get(actor) === current) reports.delete(actor);
+                release();
+              };
+              await previous;
+            }
             // Report reads lock sessions and may audit access. READ ONLY forbids both.
             if (options?.readOnly) await connection.execute("SET TRANSACTION READ ONLY");
             else if (snapshot) await connection.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE");
@@ -157,9 +173,12 @@ export function oracleSyntheticStore(pool: OraclePool): SyntheticStore {
         } catch (error) {
           // Retry the entire DB-only operation after rollback, including authorization.
           // Never retry commit errors, other failures or ordinary mutations.
-          if (!conflict || conflict !== error || attempt >= 3) throw error;
-          await new Promise((resolve) => setTimeout(resolve, 10 * 2 ** attempt));
+          if (!conflict || conflict !== error) throw error;
+          if (attempt >= 3) fail(409, "Sesi laporan berubah. Cuba lagi.");
+        } finally {
+          finish?.();
         }
+        await new Promise((resolve) => setTimeout(resolve, 10 * 2 ** attempt));
       }
     },
   };

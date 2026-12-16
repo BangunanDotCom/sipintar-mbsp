@@ -83,6 +83,8 @@ export interface SyntheticCoreTx {
 export type SyntheticTransactionOptions = {
   readOnly?: boolean;
   isolation?: "ReadCommitted" | "RepeatableRead";
+  /** Scheduling hint only. Authorization always runs under database locks. */
+  reportActor?: string;
 };
 
 /** Provider stores grow by composition: feature groups add their own sub-interfaces. */
