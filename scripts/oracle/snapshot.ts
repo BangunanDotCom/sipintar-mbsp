@@ -178,6 +178,43 @@ function insertValue(type: string, bind: string, value: string | null): string {
   }
 }
 
+// Two consecutive issues can share the same timestamp as a terminal
+// event. Replay a closed lifecycle together before opening the next one.
+export function recollectionReplay(data: TableData): Row[] {
+  const key = data.columns.indexOf("RECOLLECTION_ID");
+  const date = data.columns.indexOf("CREATED_AT");
+  const event = data.columns.indexOf("EVENT");
+  const groups = new Map<string, Row[]>();
+  for (const row of data.rows) {
+    const id = row[key];
+    if (!id || !row[date] || !row[event])
+      throw Error("Rekod kutipan semula tidak lengkap.");
+    const group = groups.get(id) ?? [];
+    group.push(row);
+    groups.set(id, group);
+  }
+  const ordered = [...groups.values()];
+  for (const group of ordered) {
+    group.sort(
+      (a, b) => Number(b[event] === "ISSUED") - Number(a[event] === "ISSUED"),
+    );
+    if (
+      group[0][event] !== "ISSUED" ||
+      group.length > 2 ||
+      group[1]?.[event] === "ISSUED"
+    )
+      throw Error("Urutan kutipan semula tidak sah.");
+  }
+  return ordered
+    .sort(
+      (a, b) =>
+        a[0][date]!.localeCompare(b[0][date]!) ||
+        b.length - a.length ||
+        (a[1]?.[date] ?? "").localeCompare(b[1]?.[date] ?? ""),
+    )
+    .flat();
+}
+
 async function restoreTable(
   connection: Connection,
   table: Table,
@@ -193,21 +230,15 @@ async function restoreTable(
     throw Error("Jadual dalam sandaran Oracle tidak sepadan.");
   // Keep the canonical snapshot order for checksums, replay dependent events in
   // business order. Never disable immutable-history triggers to restore a void.
-  const replay = [...data.rows];
+  const replay =
+    name === "STL_SYNTH_RECOLLECTIONS"
+      ? recollectionReplay(data)
+      : [...data.rows];
   const indexOf = (column: string) => data.columns.indexOf(column);
   const invoice = name === "STL_SYNTHETIC_INVOICE_VERSIONS";
   if (invoice || name === "STL_SYNTH_FIN_ADJUSTMENTS") {
     const index = indexOf(invoice ? "VERSION" : "STEP");
     replay.sort((a, b) => Number(a[index]) - Number(b[index]));
-  }
-  if (name === "STL_SYNTH_RECOLLECTIONS") {
-    const date = indexOf("CREATED_AT"),
-      event = indexOf("EVENT");
-    replay.sort(
-      (a, b) =>
-        (a[date] ?? "").localeCompare(b[date] ?? "") ||
-        Number(b[event] === "ISSUED") - Number(a[event] === "ISSUED"),
-    );
   }
   for (const row of replay) {
     if (
