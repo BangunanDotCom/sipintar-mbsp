@@ -96,6 +96,7 @@ it.runIf(Boolean(workerUrl))(
         SELECT 'synthetic-denied','SYNTHETIC_PORTAL_COMPLETION' WHERE false`);
       await denied(worker.$executeRaw`UPDATE synthetic_submissions SET snapshot='{}' WHERE false`);
       await denied(worker.$executeRaw`UPDATE training_reminder_outbox SET "recipientId"='synthetic-denied' WHERE false`);
+      await denied(worker.$executeRaw`INSERT INTO notifications (id,"userId",type,title,message,"createdAt") SELECT 'denied','denied','denied','denied','denied',now() WHERE false`);
       await denied(worker.$executeRaw`UPDATE training_reminder_outbox SET "notifiedAt"=now() WHERE false`);
       await denied(worker.$queryRaw`SELECT public.staylink_lock_outbox_case('missing',NULL,NULL)`);
       const arbitraryClaim = await worker.$queryRaw`

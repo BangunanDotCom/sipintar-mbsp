@@ -275,14 +275,12 @@ export async function deliverTrainingReminders(send: TrainingMailSender, client 
       }
       const copy = staff ? { subject:staff.subject, text:staff.text } : caseCopy ?? reminderCopy(row.kind);
       if (row.kind !== "DRAFT_INACTIVE" && !row.notifiedAt) {
-        await tx.notification.createMany({data:{
-          userId:row.recipientId,
-          type: row.kind === "STAFF_CASE_TRANSFER" ? "TRAINING_CASE_TRANSFER"
-            : staff ? "TRAINING_APPOINTMENT"
-            : caseCopy ? "TRAINING_CASE_REMINDER" : "TRAINING_TECHNICAL_REMINDER",
-          title:copy.subject,message:copy.text,
-        }});
-        await tx.trainingReminderOutbox.update({where:{id},data:{notifiedAt:new Date()}});
+        await tx.$queryRaw`SELECT public.staylink_outbox_notify(${id}::text,${copy.subject}::text,${copy.text}::text)::text`;
+        const notified = await tx.trainingReminderOutbox.findFirst({
+          where: { id, status: "SENDING", leaseUntil, notifiedAt: { not: null } },
+          select: { id: true },
+        });
+        if (!notified) throw new Error("OUTBOX_NOTIFICATION_NOT_RECORDED");
       }
       return { ...row, email, copy };
     });

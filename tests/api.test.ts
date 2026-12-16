@@ -3894,7 +3894,7 @@ describe("Issue 31 integrated synthetic portal", () => {
       await Promise.all([deliverTrainingReminders(send),deliverTrainingReminders(send)]);
       expect(subjects.sort()).toEqual(["Pelantikan latihan STAYLink bermula","Pelantikan latihan STAYLink ditamatkan"]);
       expect(await db.trainingReminderOutbox.count({where:{recipientId:officer.id,status:"CANCELLED",kind:"STAFF_APPOINTMENT"}})).toBe(1);
-      expect(await db.notification.count({where:{userId:officer.id,type:"TRAINING_APPOINTMENT"}})).toBe(2);
+      expect(await db.notification.count({where:{userId:officer.id,type:"TRAINING_STAFF_APPOINTMENT"}})).toBe(2);
       const next=await request(admin,path,"POST",{...settings,appointmentKind:"TEMPORARY",districtIds:["SPS"]});
       expect(next.statusCode,next.body).toBe(200);
       await db.user.update({where:{id:officer.id},data:{status:"SUSPENDED"}});
