@@ -1,0 +1,843 @@
+{
+  "pg": {
+    "measuredAt": "2026-12-16T01:09:29.942Z",
+    "node": "v24.22.3",
+    "results": [
+      {
+        "provider": "postgres",
+        "concurrency": 1,
+        "operations": 1000,
+        "errors": 0,
+        "throughputPerSecond": 384.7,
+        "latencyMs": {
+          "all": {
+            "n": 1000,
+            "p50": 2.26,
+            "p95": 4.29,
+            "p99": 7.8
+          },
+          "read": {
+            "n": 600,
+            "p50": 2.11,
+            "p95": 4.05,
+            "p99": 7.08
+          },
+          "mutation": {
+            "n": 300,
+            "p50": 2.51,
+            "p95": 4.86,
+            "p99": 8.35
+          },
+          "contended": {
+            "n": 100,
+            "p50": 2.47,
+            "p95": 4.74,
+            "p99": 7.98
+          }
+        },
+        "contendedLockTarget": "seeded submission"
+      },
+      {
+        "provider": "postgres",
+        "concurrency": 4,
+        "operations": 1000,
+        "errors": 0,
+        "throughputPerSecond": 748.7,
+        "latencyMs": {
+          "all": {
+            "n": 1000,
+            "p50": 4.62,
+            "p95": 9.9,
+            "p99": 15.89
+          },
+          "read": {
+            "n": 600,
+            "p50": 4.46,
+            "p95": 9.17,
+            "p99": 18.85
+          },
+          "mutation": {
+            "n": 300,
+            "p50": 4.96,
+            "p95": 10.66,
+            "p99": 15.25
+          },
+          "contended": {
+            "n": 100,
+            "p50": 4.66,
+            "p95": 10.14,
+            "p99": 14.5
+          }
+        },
+        "contendedLockTarget": "seeded submission"
+      },
+      {
+        "provider": "postgres",
+        "concurrency": 8,
+        "operations": 1000,
+        "errors": 0,
+        "throughputPerSecond": 960.3,
+        "latencyMs": {
+          "all": {
+            "n": 1000,
+            "p50": 7.24,
+            "p95": 15.03,
+            "p99": 37.2
+          },
+          "read": {
+            "n": 600,
+            "p50": 7.12,
+            "p95": 14.87,
+            "p99": 47.05
+          },
+          "mutation": {
+            "n": 300,
+            "p50": 7.56,
+            "p95": 16.6,
+            "p99": 39.21
+          },
+          "contended": {
+            "n": 100,
+            "p50": 7.26,
+            "p95": 14.87,
+            "p99": 26.56
+          }
+        },
+        "contendedLockTarget": "seeded submission"
+      },
+      {
+        "provider": "postgres",
+        "concurrency": 16,
+        "operations": 1000,
+        "errors": 0,
+        "throughputPerSecond": 1094.3,
+        "latencyMs": {
+          "all": {
+            "n": 1000,
+            "p50": 13.87,
+            "p95": 23.75,
+            "p99": 28.55
+          },
+          "read": {
+            "n": 600,
+            "p50": 13.45,
+            "p95": 22.54,
+            "p99": 27.76
+          },
+          "mutation": {
+            "n": 300,
+            "p50": 14.41,
+            "p95": 24.72,
+            "p99": 29.63
+          },
+          "contended": {
+            "n": 100,
+            "p50": 14.92,
+            "p95": 26.14,
+            "p99": 28.57
+          }
+        },
+        "contendedLockTarget": "seeded submission"
+      },
+      {
+        "provider": "postgres",
+        "concurrency": 32,
+        "operations": 1000,
+        "errors": 0,
+        "throughputPerSecond": 1163.8,
+        "latencyMs": {
+          "all": {
+            "n": 1000,
+            "p50": 25.6,
+            "p95": 43.95,
+            "p99": 56.19
+          },
+          "read": {
+            "n": 600,
+            "p50": 25.13,
+            "p95": 43.91,
+            "p99": 55.23
+          },
+          "mutation": {
+            "n": 300,
+            "p50": 25.86,
+            "p95": 45,
+            "p99": 56.65
+          },
+          "contended": {
+            "n": 100,
+            "p50": 26.96,
+            "p95": 43.81,
+            "p99": 57.1
+          }
+        },
+        "contendedLockTarget": "seeded submission"
+      },
+      {
+        "provider": "postgres",
+        "concurrency": 1,
+        "operations": 1000,
+        "errors": 0,
+        "throughputPerSecond": 429.1,
+        "latencyMs": {
+          "all": {
+            "n": 1000,
+            "p50": 2.06,
+            "p95": 3.83,
+            "p99": 6.89
+          },
+          "read": {
+            "n": 600,
+            "p50": 1.95,
+            "p95": 3.7,
+            "p99": 6.83
+          },
+          "mutation": {
+            "n": 300,
+            "p50": 2.29,
+            "p95": 4.29,
+            "p99": 8.18
+          },
+          "contended": {
+            "n": 100,
+            "p50": 2.24,
+            "p95": 3.16,
+            "p99": 10.46
+          }
+        },
+        "contendedLockTarget": "seeded submission"
+      }
+    ]
+  },
+  "free": [
+    {
+      "measuredAt": "2026-12-16T01:14:45.698Z",
+      "node": "v24.22.3",
+      "results": [
+        {
+          "provider": "oracle",
+          "concurrency": 1,
+          "operations": 1000,
+          "errors": 0,
+          "throughputPerSecond": 285.2,
+          "latencyMs": {
+            "all": {
+              "n": 1000,
+              "p50": 2.4,
+              "p95": 9.06,
+              "p99": 12.98
+            },
+            "read": {
+              "n": 600,
+              "p50": 1.44,
+              "p95": 4.35,
+              "p99": 6.66
+            },
+            "mutation": {
+              "n": 300,
+              "p50": 5.2,
+              "p95": 11.76,
+              "p99": 17.43
+            },
+            "contended": {
+              "n": 100,
+              "p50": 5.55,
+              "p95": 11.26,
+              "p99": 68.16
+            }
+          },
+          "contendedLockTarget": "seeded submission"
+        },
+        {
+          "provider": "oracle",
+          "concurrency": 4,
+          "operations": 1000,
+          "errors": 0,
+          "throughputPerSecond": 708.3,
+          "latencyMs": {
+            "all": {
+              "n": 1000,
+              "p50": 2.95,
+              "p95": 10.46,
+              "p99": 15.61
+            },
+            "read": {
+              "n": 600,
+              "p50": 1.86,
+              "p95": 5.58,
+              "p99": 10.42
+            },
+            "mutation": {
+              "n": 300,
+              "p50": 5.95,
+              "p95": 12.55,
+              "p99": 16.74
+            },
+            "contended": {
+              "n": 100,
+              "p50": 6.76,
+              "p95": 14.08,
+              "p99": 15.99
+            }
+          },
+          "contendedLockTarget": "seeded submission"
+        },
+        {
+          "provider": "oracle",
+          "concurrency": 8,
+          "operations": 1000,
+          "errors": 0,
+          "throughputPerSecond": 774.4,
+          "latencyMs": {
+            "all": {
+              "n": 1000,
+              "p50": 2.63,
+              "p95": 9.06,
+              "p99": 29.86
+            },
+            "read": {
+              "n": 600,
+              "p50": 1.68,
+              "p95": 4.37,
+              "p99": 8.46
+            },
+            "mutation": {
+              "n": 300,
+              "p50": 5.17,
+              "p95": 11.3,
+              "p99": 107.43
+            },
+            "contended": {
+              "n": 100,
+              "p50": 6.17,
+              "p95": 11.68,
+              "p99": 56.81
+            }
+          },
+          "contendedLockTarget": "seeded submission"
+        },
+        {
+          "provider": "oracle",
+          "concurrency": 16,
+          "operations": 1000,
+          "errors": 985,
+          "firstError": "NJS-076: connection request rejected. Pool queue length \"queueMax\" 12 reached",
+          "throughputPerSecond": 315.5,
+          "latencyMs": {
+            "all": {
+              "n": 15,
+              "p50": 41.64,
+              "p95": 47.33,
+              "p99": 47.33
+            },
+            "read": {
+              "n": 11,
+              "p50": 33.97,
+              "p95": 47.29,
+              "p99": 47.29
+            },
+            "mutation": {
+              "n": 3,
+              "p50": 41.64,
+              "p95": 41.69,
+              "p99": 41.69
+            },
+            "contended": {
+              "n": 1,
+              "p50": 47.33,
+              "p95": 47.33,
+              "p99": 47.33
+            }
+          },
+          "contendedLockTarget": "seeded submission"
+        },
+        {
+          "provider": "oracle",
+          "concurrency": 32,
+          "operations": 1000,
+          "errors": 985,
+          "firstError": "NJS-076: connection request rejected. Pool queue length \"queueMax\" 12 reached",
+          "throughputPerSecond": 623.6,
+          "latencyMs": {
+            "all": {
+              "n": 15,
+              "p50": 17.59,
+              "p95": 23.97,
+              "p99": 23.97
+            },
+            "read": {
+              "n": 11,
+              "p50": 13.69,
+              "p95": 21.44,
+              "p99": 21.44
+            },
+            "mutation": {
+              "n": 3,
+              "p50": 17.59,
+              "p95": 17.67,
+              "p99": 17.67
+            },
+            "contended": {
+              "n": 1,
+              "p50": 23.97,
+              "p95": 23.97,
+              "p99": 23.97
+            }
+          },
+          "contendedLockTarget": "seeded submission"
+        },
+        {
+          "provider": "oracle",
+          "concurrency": 1,
+          "operations": 1000,
+          "errors": 0,
+          "throughputPerSecond": 405.6,
+          "latencyMs": {
+            "all": {
+              "n": 1000,
+              "p50": 1.59,
+              "p95": 5.93,
+              "p99": 8.18
+            },
+            "read": {
+              "n": 600,
+              "p50": 1.01,
+              "p95": 2.43,
+              "p99": 6.48
+            },
+            "mutation": {
+              "n": 300,
+              "p50": 4.01,
+              "p95": 6.59,
+              "p99": 11.09
+            },
+            "contended": {
+              "n": 100,
+              "p50": 4.09,
+              "p95": 8.05,
+              "p99": 13.9
+            }
+          },
+          "contendedLockTarget": "seeded submission"
+        }
+      ]
+    },
+    {
+      "measuredAt": "2026-12-16T01:21:18.236Z",
+      "node": "v24.22.3",
+      "results": [
+        {
+          "provider": "oracle",
+          "concurrency": 1,
+          "operations": 1000,
+          "errors": 0,
+          "throughputPerSecond": 268.1,
+          "latencyMs": {
+            "all": {
+              "n": 1000,
+              "p50": 2.19,
+              "p95": 10.21,
+              "p99": 25.24
+            },
+            "read": {
+              "n": 600,
+              "p50": 1.06,
+              "p95": 5.57,
+              "p99": 12.05
+            },
+            "mutation": {
+              "n": 300,
+              "p50": 4.26,
+              "p95": 15.35,
+              "p99": 37.05
+            },
+            "contended": {
+              "n": 100,
+              "p50": 4.13,
+              "p95": 14.13,
+              "p99": 21.36
+            }
+          },
+          "contendedLockTarget": "seeded submission"
+        },
+        {
+          "provider": "oracle",
+          "concurrency": 4,
+          "operations": 1000,
+          "errors": 0,
+          "throughputPerSecond": 762.4,
+          "latencyMs": {
+            "all": {
+              "n": 1000,
+              "p50": 2.65,
+              "p95": 11.62,
+              "p99": 22.74
+            },
+            "read": {
+              "n": 600,
+              "p50": 1.49,
+              "p95": 6.51,
+              "p99": 33.43
+            },
+            "mutation": {
+              "n": 300,
+              "p50": 4.35,
+              "p95": 13.73,
+              "p99": 21.58
+            },
+            "contended": {
+              "n": 100,
+              "p50": 4.58,
+              "p95": 14.06,
+              "p99": 41.49
+            }
+          },
+          "contendedLockTarget": "seeded submission"
+        },
+        {
+          "provider": "oracle",
+          "concurrency": 8,
+          "operations": 1000,
+          "errors": 0,
+          "throughputPerSecond": 860.5,
+          "latencyMs": {
+            "all": {
+              "n": 1000,
+              "p50": 2.83,
+              "p95": 9.47,
+              "p99": 14.12
+            },
+            "read": {
+              "n": 600,
+              "p50": 1.59,
+              "p95": 6.38,
+              "p99": 9.79
+            },
+            "mutation": {
+              "n": 300,
+              "p50": 4.59,
+              "p95": 12.69,
+              "p99": 14.52
+            },
+            "contended": {
+              "n": 100,
+              "p50": 4.35,
+              "p95": 11.55,
+              "p99": 16.05
+            }
+          },
+          "contendedLockTarget": "seeded submission"
+        },
+        {
+          "provider": "oracle",
+          "concurrency": 16,
+          "operations": 1000,
+          "errors": 985,
+          "firstError": "NJS-076: connection request rejected. Pool queue length \"queueMax\" 12 reached",
+          "throughputPerSecond": 455.8,
+          "latencyMs": {
+            "all": {
+              "n": 15,
+              "p50": 26.74,
+              "p95": 32.83,
+              "p99": 32.83
+            },
+            "read": {
+              "n": 11,
+              "p50": 20.96,
+              "p95": 30.88,
+              "p99": 30.88
+            },
+            "mutation": {
+              "n": 3,
+              "p50": 26.74,
+              "p95": 26.83,
+              "p99": 26.83
+            },
+            "contended": {
+              "n": 1,
+              "p50": 32.83,
+              "p95": 32.83,
+              "p99": 32.83
+            }
+          },
+          "contendedLockTarget": "seeded submission"
+        },
+        {
+          "provider": "oracle",
+          "concurrency": 32,
+          "operations": 1000,
+          "errors": 985,
+          "firstError": "NJS-076: connection request rejected. Pool queue length \"queueMax\" 12 reached",
+          "throughputPerSecond": 577.6,
+          "latencyMs": {
+            "all": {
+              "n": 15,
+              "p50": 21.95,
+              "p95": 25.84,
+              "p99": 25.84
+            },
+            "read": {
+              "n": 11,
+              "p50": 13.53,
+              "p95": 25.84,
+              "p99": 25.84
+            },
+            "mutation": {
+              "n": 3,
+              "p50": 21.95,
+              "p95": 21.98,
+              "p99": 21.98
+            },
+            "contended": {
+              "n": 1,
+              "p50": 23.82,
+              "p95": 23.82,
+              "p99": 23.82
+            }
+          },
+          "contendedLockTarget": "seeded submission"
+        },
+        {
+          "provider": "oracle",
+          "concurrency": 1,
+          "operations": 1000,
+          "errors": 0,
+          "throughputPerSecond": 315.7,
+          "latencyMs": {
+            "all": {
+              "n": 1000,
+              "p50": 2.14,
+              "p95": 9.58,
+              "p99": 15.89
+            },
+            "read": {
+              "n": 600,
+              "p50": 1.08,
+              "p95": 4.67,
+              "p99": 9.63
+            },
+            "mutation": {
+              "n": 300,
+              "p50": 3.97,
+              "p95": 12.09,
+              "p99": 18.1
+            },
+            "contended": {
+              "n": 100,
+              "p50": 4.24,
+              "p95": 15.89,
+              "p99": 88.53
+            }
+          },
+          "contendedLockTarget": "seeded submission"
+        }
+      ]
+    }
+  ],
+  "driver": [
+    {
+      "poolMax": 3,
+      "queueMax": 12,
+      "peak": 3,
+      "connectionRequests": 6020,
+      "rejectedRequests": 1970,
+      "requestTimeouts": 0,
+      "maximumQueueLength": 12,
+      "averageTimeInQueue": 281,
+      "maximumTimeInQueue": 1403,
+      "requestsEnqueued": 30,
+      "timeInQueue": 8427,
+      "connectionsOpen": 3,
+      "maxRSS": 149680,
+      "userCPUTime": 3854644,
+      "systemCPUTime": 814555
+    },
+    {
+      "poolMax": 3,
+      "queueMax": 12,
+      "peak": 3,
+      "connectionRequests": 6020,
+      "rejectedRequests": 1970,
+      "requestTimeouts": 0,
+      "maximumQueueLength": 12,
+      "averageTimeInQueue": 252,
+      "maximumTimeInQueue": 1304,
+      "requestsEnqueued": 30,
+      "timeInQueue": 7563,
+      "connectionsOpen": 3,
+      "maxRSS": 153348,
+      "userCPUTime": 3161452,
+      "systemCPUTime": 485824
+    }
+  ],
+  "https": [
+    {
+      "concurrency": 1,
+      "codes": [
+        {
+          "200": 3
+        },
+        {
+          "200": 3
+        },
+        {
+          "200": 3
+        },
+        {
+          "200": 3
+        }
+      ],
+      "ok": 12,
+      "okPerSec": 28.5,
+      "ms": [
+        15.146492000000023,
+        95.30995100000001,
+        95.30995100000001
+      ]
+    },
+    {
+      "concurrency": 4,
+      "codes": [
+        {
+          "200": 3
+        },
+        {
+          "200": 3
+        },
+        {
+          "200": 3
+        },
+        {
+          "200": 3
+        }
+      ],
+      "ok": 12,
+      "okPerSec": 106.8,
+      "ms": [
+        22.742725000000007,
+        106.97908999999999,
+        106.97908999999999
+      ]
+    },
+    {
+      "concurrency": 8,
+      "codes": [
+        {
+          "200": 3
+        },
+        {
+          "200": 3
+        },
+        {
+          "200": 3
+        },
+        {
+          "200": 3
+        }
+      ],
+      "ok": 12,
+      "okPerSec": 155.7,
+      "ms": [
+        40.88870399999996,
+        59.510227999999984,
+        59.510227999999984
+      ]
+    },
+    {
+      "concurrency": 16,
+      "codes": [
+        {
+          "200": 4
+        },
+        {
+          "200": 4
+        },
+        {
+          "200": 4
+        },
+        {
+          "200": 3,
+          "503": 1
+        }
+      ],
+      "ok": 15,
+      "okPerSec": 178.7,
+      "ms": [
+        57.103116,
+        78.42575600000009,
+        78.42575600000009
+      ]
+    },
+    {
+      "concurrency": 32,
+      "codes": [
+        {
+          "200": 5,
+          "503": 3
+        },
+        {
+          "200": 5,
+          "503": 3
+        },
+        {
+          "200": 5,
+          "503": 3
+        },
+        {
+          "200": 3,
+          "503": 5
+        }
+      ],
+      "ok": 18,
+      "okPerSec": 183.2,
+      "ms": [
+        54.30199099999993,
+        97.04342999999994,
+        97.04342999999994
+      ]
+    },
+    {
+      "concurrency": 1,
+      "codes": [
+        {
+          "200": 3
+        },
+        {
+          "200": 3
+        },
+        {
+          "200": 3
+        },
+        {
+          "200": 3
+        }
+      ],
+      "ok": 12,
+      "okPerSec": 100.3,
+      "ms": [
+        9.930215999999973,
+        19.807548999999995,
+        19.807548999999995
+      ]
+    }
+  ],
+  "dockerStats": [
+    [
+      "218.64% 6.906GiB / 16GiB",
+      "170.27% 6.59GiB / 16GiB",
+      "179.68% 6.605GiB / 16GiB",
+      "235.83% 6.608GiB / 16GiB",
+      "116.40% 6.612GiB / 16GiB",
+      "30.01% 6.525GiB / 16GiB"
+    ],
+    [
+      "342.94% 5.415GiB / 16GiB",
+      "300.69% 5.675GiB / 16GiB",
+      "310.29% 5.809GiB / 16GiB",
+      "359.84% 5.604GiB / 16GiB",
+      "282.91% 5.951GiB / 16GiB",
+      "216.50% 6.031GiB / 16GiB"
+    ]
+  ]
+}
