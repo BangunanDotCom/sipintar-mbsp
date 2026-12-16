@@ -8,7 +8,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import type { ApplicationDraft, ApplicationPremises } from "@prisma/client";
 import oracledb from "oracledb";
-import { fail } from "../auth.js";
 import { draftInactivityDays } from "../../../../packages/shared/src/draft-inactivity.js";
 import { oracleJson } from "../oracle/codecs.js";
 import { oracleInList, oracleTable, queryRows, requireRecord, timestamp } from "../oracle/query.js";
