@@ -1,0 +1,607 @@
+{
+  "baseWithoutApi": {
+    "numPassedTests": 430,
+    "numFailedTests": 0,
+    "numPendingTests": 149,
+    "files": {
+      "clamav-framing-regression.test.ts": [
+        1,
+        0,
+        0
+      ],
+      "clamav-instream.test.ts": [
+        4,
+        0,
+        0
+      ],
+      "clamav-scanner.test.ts": [
+        5,
+        0,
+        0
+      ],
+      "cloudflare-demo-config.test.ts": [
+        13,
+        0,
+        0
+      ],
+      "completion-journal-parity.test.ts": [
+        0,
+        0,
+        2
+      ],
+      "completion-provider-parity.test.ts": [
+        0,
+        0,
+        3
+      ],
+      "core.test.ts": [
+        16,
+        0,
+        0
+      ],
+      "delegation-evidence.test.ts": [
+        13,
+        0,
+        0
+      ],
+      "delegation-postgres-privileges.test.ts": [
+        0,
+        0,
+        1
+      ],
+      "delegation-provider-parity.test.ts": [
+        0,
+        0,
+        32
+      ],
+      "demo-host-readiness.test.ts": [
+        14,
+        0,
+        0
+      ],
+      "document-checklist-status.test.ts": [
+        40,
+        0,
+        0
+      ],
+      "document-clamav-integration.test.ts": [
+        3,
+        0,
+        0
+      ],
+      "document-malware-scanner.test.ts": [
+        17,
+        0,
+        0
+      ],
+      "document-policy.test.ts": [
+        2,
+        0,
+        0
+      ],
+      "document-quarantine-integration.test.ts": [
+        3,
+        0,
+        0
+      ],
+      "document-readiness-guidance.test.ts": [
+        4,
+        0,
+        0
+      ],
+      "document-scan-batch.test.ts": [
+        4,
+        0,
+        0
+      ],
+      "document-scan-exit-code.test.ts": [
+        4,
+        0,
+        0
+      ],
+      "document-scan-lease.test.ts": [
+        3,
+        0,
+        0
+      ],
+      "document-scan-preflight.test.ts": [
+        4,
+        0,
+        0
+      ],
+      "document-scan-runner.test.ts": [
+        4,
+        0,
+        0
+      ],
+      "document-scan-worker.test.ts": [
+        16,
+        0,
+        0
+      ],
+      "document-store-config.test.ts": [
+        10,
+        0,
+        0
+      ],
+      "document-submission-readiness-db.test.ts": [
+        3,
+        0,
+        0
+      ],
+      "document-submission-readiness.test.ts": [
+        12,
+        0,
+        0
+      ],
+      "draft-applicant-context.test.ts": [
+        7,
+        0,
+        0
+      ],
+      "draft-document-upload-policy.test.ts": [
+        4,
+        0,
+        0
+      ],
+      "draft-provider-parity.test.ts": [
+        0,
+        0,
+        12
+      ],
+      "draft-readiness.test.ts": [
+        7,
+        0,
+        0
+      ],
+      "draft-upload-validation.test.ts": [
+        10,
+        0,
+        0
+      ],
+      "errors.test.ts": [
+        4,
+        0,
+        0
+      ],
+      "floor-identity.test.ts": [
+        7,
+        0,
+        0
+      ],
+      "floor-summary.test.ts": [
+        4,
+        0,
+        0
+      ],
+      "local-quarantine-document-store.test.ts": [
+        8,
+        0,
+        0
+      ],
+      "map-http.test.ts": [
+        4,
+        0,
+        0
+      ],
+      "map-worker.test.ts": [
+        3,
+        0,
+        0
+      ],
+      "maps.test.ts": [
+        8,
+        0,
+        0
+      ],
+      "officer-document-triage-preview.test.tsx": [
+        9,
+        0,
+        0
+      ],
+      "oracle-archive-retry.test.ts": [
+        3,
+        0,
+        0
+      ],
+      "oracle-contract.test.ts": [
+        13,
+        0,
+        0
+      ],
+      "oracle-financial-adjustment-journal.test.ts": [
+        0,
+        0,
+        1
+      ],
+      "oracle-integration.test.ts": [
+        0,
+        0,
+        11
+      ],
+      "oracle-rc-journey.test.ts": [
+        0,
+        0,
+        1
+      ],
+      "oracle-recollection-replay.test.ts": [
+        1,
+        0,
+        0
+      ],
+      "oracle-record-reopen-links.test.ts": [
+        0,
+        0,
+        1
+      ],
+      "oracle-report-admission.test.ts": [
+        2,
+        0,
+        0
+      ],
+      "oracle-skb-mailpit.test.ts": [
+        0,
+        0,
+        8
+      ],
+      "premise-units.test.ts": [
+        2,
+        0,
+        0
+      ],
+      "premises-consistency.test.ts": [
+        3,
+        0,
+        0
+      ],
+      "prisma-config.test.ts": [
+        1,
+        0,
+        0
+      ],
+      "private-document-keys.test.ts": [
+        2,
+        0,
+        0
+      ],
+      "private-document-store.test.ts": [
+        22,
+        0,
+        0
+      ],
+      "staff-authority-final-gate.test.ts": [
+        6,
+        0,
+        0
+      ],
+      "staff-mutation-authority.test.ts": [
+        0,
+        0,
+        6
+      ],
+      "staffing-outbox-parity.test.ts": [
+        0,
+        0,
+        2
+      ],
+      "supporting-documents.test.ts": [
+        4,
+        0,
+        0
+      ],
+      "swagger-ui.test.ts": [
+        4,
+        0,
+        0
+      ],
+      "synthetic-billing.test.ts": [
+        2,
+        0,
+        0
+      ],
+      "synthetic-completion-api.test.ts": [
+        0,
+        0,
+        1
+      ],
+      "synthetic-completion.test.ts": [
+        5,
+        0,
+        0
+      ],
+      "synthetic-financial-reconciliation.test.ts": [
+        4,
+        0,
+        0
+      ],
+      "synthetic-letter-unicode.test.ts": [
+        1,
+        0,
+        0
+      ],
+      "synthetic-log-redaction.test.ts": [
+        1,
+        0,
+        0
+      ],
+      "synthetic-owner-policy.test.ts": [
+        4,
+        0,
+        0
+      ],
+      "synthetic-portal-gate.test.ts": [
+        1,
+        0,
+        0
+      ],
+      "synthetic-precheck.test.ts": [
+        3,
+        0,
+        0
+      ],
+      "synthetic-provider-fixture.test.ts": [
+        9,
+        0,
+        0
+      ],
+      "synthetic-record-reopen.test.ts": [
+        12,
+        0,
+        0
+      ],
+      "synthetic-review.test.ts": [
+        3,
+        0,
+        0
+      ],
+      "synthetic-store-completion-contract.test.ts": [
+        0,
+        0,
+        20
+      ],
+      "synthetic-store-core-contract.test.ts": [
+        0,
+        0,
+        10
+      ],
+      "synthetic-store-finance-contract.test.ts": [
+        0,
+        0,
+        8
+      ],
+      "synthetic-store-portal-contract.test.ts": [
+        0,
+        0,
+        14
+      ],
+      "synthetic-store-review-contract.test.ts": [
+        0,
+        0,
+        14
+      ],
+      "team4-completion-remediation.test.ts": [
+        16,
+        0,
+        0
+      ],
+      "team4-invoice-reissue.test.ts": [
+        6,
+        0,
+        0
+      ],
+      "training-outbox-postgres-privileges.test.ts": [
+        0,
+        0,
+        1
+      ],
+      "training-outbox-role.test.ts": [
+        0,
+        0,
+        1
+      ],
+      "uat-feedback.test.ts": [
+        3,
+        0,
+        0
+      ],
+      "uat-preflight.test.ts": [
+        16,
+        0,
+        0
+      ],
+      "upload-policy.test.ts": [
+        8,
+        0,
+        0
+      ],
+      "web-api-session.test.ts": [
+        3,
+        0,
+        0
+      ]
+    }
+  },
+  "postgresApi": {
+    "numPassedTests": 106,
+    "numFailedTests": 0,
+    "numPendingTests": 1,
+    "files": {
+      "api.test.ts": [
+        106,
+        0,
+        1
+      ]
+    }
+  },
+  "postgresIssue24Targeted": {
+    "numPassedTests": 1,
+    "numFailedTests": 0,
+    "numPendingTests": 106,
+    "files": {
+      "api.test.ts": [
+        1,
+        0,
+        106
+      ]
+    }
+  },
+  "postgresCompletion": {
+    "numPassedTests": 1,
+    "numFailedTests": 0,
+    "numPendingTests": 0,
+    "files": {
+      "synthetic-completion-api.test.ts": [
+        1,
+        0,
+        0
+      ]
+    }
+  },
+  "pairedCompletion": {
+    "numPassedTests": 4,
+    "numFailedTests": 0,
+    "numPendingTests": 0,
+    "files": {
+      "completion-provider-parity.test.ts": [
+        4,
+        0,
+        0
+      ]
+    }
+  },
+  "contracts": {
+    "numPassedTests": 94,
+    "numFailedTests": 0,
+    "numPendingTests": 0,
+    "files": {
+      "oracle-archive-retry.test.ts": [
+        3,
+        0,
+        0
+      ],
+      "oracle-contract.test.ts": [
+        13,
+        0,
+        0
+      ],
+      "oracle-integration.test.ts": [
+        11,
+        0,
+        0
+      ],
+      "oracle-rc-journey.test.ts": [
+        1,
+        0,
+        0
+      ],
+      "synthetic-store-completion-contract.test.ts": [
+        20,
+        0,
+        0
+      ],
+      "synthetic-store-core-contract.test.ts": [
+        10,
+        0,
+        0
+      ],
+      "synthetic-store-finance-contract.test.ts": [
+        8,
+        0,
+        0
+      ],
+      "synthetic-store-portal-contract.test.ts": [
+        14,
+        0,
+        0
+      ],
+      "synthetic-store-review-contract.test.ts": [
+        14,
+        0,
+        0
+      ]
+    }
+  },
+  "securityStaffingMailpit": {
+    "numPassedTests": 48,
+    "numFailedTests": 0,
+    "numPendingTests": 0,
+    "files": {
+      "delegation-provider-parity.test.ts": [
+        32,
+        0,
+        0
+      ],
+      "oracle-skb-mailpit.test.ts": [
+        8,
+        0,
+        0
+      ],
+      "staff-mutation-authority.test.ts": [
+        6,
+        0,
+        0
+      ],
+      "staffing-outbox-parity.test.ts": [
+        2,
+        0,
+        0
+      ]
+    }
+  },
+  "postgresPrivileges": {
+    "numPassedTests": 3,
+    "numFailedTests": 0,
+    "numPendingTests": 1,
+    "files": {
+      "delegation-postgres-privileges.test.ts": [
+        1,
+        0,
+        0
+      ],
+      "staffing-outbox-parity.test.ts": [
+        1,
+        0,
+        1
+      ],
+      "training-outbox-postgres-privileges.test.ts": [
+        1,
+        0,
+        0
+      ]
+    }
+  },
+  "drafts": {
+    "numPassedTests": 10,
+    "numFailedTests": 0,
+    "numPendingTests": 2,
+    "files": {
+      "draft-provider-parity.test.ts": [
+        10,
+        0,
+        2
+      ]
+    }
+  },
+  "journals": {
+    "numPassedTests": 4,
+    "numFailedTests": 0,
+    "numPendingTests": 0,
+    "files": {
+      "completion-journal-parity.test.ts": [
+        2,
+        0,
+        0
+      ],
+      "oracle-financial-adjustment-journal.test.ts": [
+        1,
+        0,
+        0
+      ],
+      "oracle-record-reopen-links.test.ts": [
+        1,
+        0,
+        0
+      ]
+    }
+  }
+}
