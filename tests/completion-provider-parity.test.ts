@@ -966,6 +966,64 @@ for (const { name, enabled } of variants) {
                 })
               ).statusCode,
             ).toBe(200);
+            if (capacity === "INDIVIDUAL") {
+              // Pause after both writes. A DB-clock expiry must undo the
+              // registration event and applicant notice before a fresh retry.
+              const effects = async () => {
+                if (ownerPool) return ownerPool.use(async (c) =>
+                  (await queryRows<{ A: number; N: number }>(c,
+                    `SELECT (SELECT COUNT(*) FROM STL_AUDIT_LOGS WHERE TARGET=:id
+                        AND ACTION='SYNTHETIC_PORTAL_REGISTERED') A,
+                      (SELECT COUNT(*) FROM STL_NOTIFICATIONS WHERE USER_ID=:actor
+                        AND TYPE='SYNTHETIC_REVIEW') N FROM DUAL`,
+                    { id, actor: owner.userId }))[0]);
+                return {
+                  A: await db.auditLog.count({where:{target:id, action:"SYNTHETIC_PORTAL_REGISTERED"}}),
+                  N: await db.notification.count({where:{userId:owner.userId,type:"SYNTHETIC_REVIEW"}}),
+                };
+              };
+              const before = await effects();
+              expect(before.A).toBe(0);
+              if (ownerPool) {
+                await ownerPool.use((c) => c.execute(
+                  `CREATE TRIGGER STL_TEST_PPSK_FINAL AFTER INSERT ON STL_NOTIFICATIONS
+                   FOR EACH ROW WHEN (NEW.TYPE='SYNTHETIC_REVIEW')
+                   BEGIN DBMS_SESSION.SLEEP(3); END;`));
+              } else {
+                await db.$executeRaw`CREATE FUNCTION stl_test_ppsk_final() RETURNS trigger LANGUAGE plpgsql AS $$
+                  BEGIN PERFORM pg_sleep(3); RETURN NEW; END $$`;
+                await db.$executeRaw`CREATE TRIGGER stl_test_ppsk_final AFTER INSERT ON notifications
+                  FOR EACH ROW WHEN (NEW.type='SYNTHETIC_REVIEW') EXECUTE FUNCTION stl_test_ppsk_final()`;
+              }
+              try {
+                if (ownerPool) {
+                  await ownerPool.transaction((c) => c.execute(
+                    `UPDATE STL_USER_ROLE_ASSIGNMENTS SET ENDS_AT=SYSTIMESTAMP+INTERVAL '2' SECOND
+                     WHERE USER_ID=:actor AND ROLE_ID='PPSK'`, { actor: ppsk.userId }));
+                } else {
+                  await db.$executeRaw`UPDATE user_role_assignments SET "endsAt"=(clock_timestamp()+interval '2 seconds') AT TIME ZONE 'UTC'
+                    WHERE "userId"=${ppsk.userId} AND "roleId"='PPSK'`;
+                }
+                const start = Date.now();
+                const denied = await post(review, ppsk, {
+                  action: "REGISTER", version: 2, reason: "Ujian luput pelantikan PPSK",
+                });
+                expect(denied.statusCode, denied.body).toBe(403);
+                expect(Date.now() - start).toBeGreaterThanOrEqual(2900);
+                expect(await effects()).toEqual(before);
+              } finally {
+                if (ownerPool) {
+                  await ownerPool.use((c) => c.execute("DROP TRIGGER STL_TEST_PPSK_FINAL"));
+                  await ownerPool.transaction((c) => c.execute(
+                    "UPDATE STL_USER_ROLE_ASSIGNMENTS SET ENDS_AT=NULL WHERE USER_ID=:actor AND ROLE_ID='PPSK'",
+                    { actor: ppsk.userId }));
+                } else {
+                  await db.$executeRaw`DROP TRIGGER stl_test_ppsk_final ON notifications`;
+                  await db.$executeRaw`DROP FUNCTION stl_test_ppsk_final()`;
+                  await db.userRoleAssignment.updateMany({where:{userId:ppsk.userId,roleId:"PPSK"},data:{endsAt:null}});
+                }
+              }
+            }
             expect(
               (
                 await post(review, ppsk, {
