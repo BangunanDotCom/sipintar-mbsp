@@ -8,6 +8,7 @@ import {
 } from "../../apps/api/src/oracle/pool.js";
 import { createOracleCompletionRepository } from "../../apps/api/src/oracle/synthetic-completion.js";
 import { replayCompletion } from "../../apps/api/src/oracle-lab/synthetic-completion-journal.js";
+import { assertRestoredHistory } from "../wp02/assert-restored-history.js";
 import { importPostgresLab } from "./import-postgres.js";
 import { exportOracleSnapshot, restoreOracleSnapshot } from "./snapshot.js";
 
@@ -92,6 +93,7 @@ try {
       digest: backup.checksum,
       tables: backup.snapshot.tables.length,
       replayedEvents,
+      assertions: assertRestoredHistory(backup.snapshot.tables),
     });
   }
   const tables = reference.snapshot.tables.map(({ name, rows }) => ({

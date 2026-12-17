@@ -51,3 +51,34 @@ The registered-case browser test and its parity kit generator still hard-code 11
 The transfer case needs its own persisted prerequisite and valid source and recipient appointments. A local exploratory run confirmed that populating the case alone leaves the source-officer foreign key unsatisfied when the configured baseline PIC has no matching account. The isolation experiment ran one fresh API process per test on loopback. It preserved the login limiter, and the individual draft-resume case passed. Team 4 ownership and the agreed shared fixture changes remain pending. The experimental browser changes are excluded from this branch, and the three consecutive clean combined runs remain open. [Team 3 browser findings](https://github.com/BangunanDotCom/sipintar-mbsp/pull/94#issuecomment-7803221500)
 
 Personal Demo remains deferred. Complete Release and Go Live remain **NO-GO**.
+
+## WP-02 continuation
+
+The sections above preserve the first PR #95 rehearsal. Team 1 subsequently assigned shared browser fixture ownership to Team 2. The review regression now checks the two authorization rules independently. PICs in the destination district share the queue for accepted registered transfers. A pre-registration offer remains private to its assigned recipient after acceptance. The fixture checks the unassigned officer's list and direct access, the recipient's search and revision lineage, and a rejected onward offer that leaves accepted ownership intact.
+
+### Browser rehearsal
+
+Use a fresh migrated and seeded PostgreSQL test database for each combined run. Set `DATABASE_URL` and `TEST_DATABASE_URL` to the same local synthetic URL and generate private fixture keys using `docs/team4/local-rehearsal/ci-env.sh browser` before overriding its database URL. Run Mailpit on loopback. The combined command is:
+
+```bash
+export NODE_ENV=development APP_ORIGIN=http://localhost:5362 API_PORT=3162
+export STAYLINK_TEST_ISOLATED_API=true STAYLINK_SYNTHETIC_STAFFING=true
+export STAYLINK_SYNTHETIC_CASE_TRANSFERS=true
+npm run test:e2e -- --trace off --reporter=line,json
+```
+
+Playwright owns one loopback Vite server for the suite and starts a fresh loopback API process for each test. This isolates in-memory rate-limit budgets between tests. The application's normal per-process and per-route limits apply throughout each test. The handoff test creates a configured source PIC, a scoped PPSK, an appointed recipient PIC and a submission. It checks the persisted officer IDs before the recipient accepts the transfer.
+
+The registered-case test uses a separate local HTTPS run. Generate a private 16-account kit from the PostgreSQL individual Completion parity fixture with `STAYLINK_COMPLETION_PARITY_KIT_DIR` and `STAYLINK_COMPLETION_PARITY_UI_FLOW=true`. Preserve the runtime database URL, private fixture keys and generated settings, including the exact JSON value of `STAYLINK_SYNTHETIC_COMPLETION_ASSIGNMENTS`. Run the built UI with a loopback TLS preview on 5444 that proxies `/api` to loopback port 3001. With `STAYLINK_HTTPS_REHEARSAL=true`, `STAYLINK_TEST_ISOLATED_API=true` and `STAYLINK_COMPLETION_KIT_FILE` pointing to the private kit, select the test titled “officers complete a registered case through the browser” in `tests/e2e/synthetic-completion.spec.ts`. Generate a new fixture before repeating the workflow. The registered scenario validates separate PPSK issue, KEWANGAN settlement and REKOD closure with real sign-in and MFA.
+
+### Restored-state checks
+
+Generate a private factor probe in the historical source with `node --import tsx scripts/wp02/seed-restore-mfa.ts`. Retain the fixture MFA key and capture the emitted synthetic identity and digest as environment variables. Supply both when running the three-profile restore command above. Every restore checks H01–H15 relationships and defined historical invariants from the restored Oracle snapshot. This includes decrypting the probe through the application helper, comparing stored BKT and supported delegation bytes to their hashes, checking correction lineage and transfer history, and replaying the long Completion journal.
+
+The negative import command takes separate empty and populated Oracle owner profiles:
+
+```bash
+node --import tsx scripts/wp02/check-negative-import.ts NEGATIVE.env RESTORE-A.env
+```
+
+Use `WP02_INVALID_POSTGRES_URL` for a fresh synthetic clone with one extra column in `synthetic_reopen_links` and `ORACLE_LAB_POSTGRES_URL` for the canonical source. The command expects a mapping failure on the empty target and a populated-target refusal on the second profile. It compares each target's before and after digests.

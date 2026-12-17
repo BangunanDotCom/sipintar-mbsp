@@ -1,5 +1,5 @@
 import { createHmac, randomUUID } from "node:crypto";
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./browser-test";
 import { withOracleBrowserFixture } from "./oracle-fixtures";
 
 for (const [kind, label] of [

@@ -1,5 +1,6 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./browser-test";
 import { readFile } from "node:fs/promises";
+import { trainingPersonas } from "../../scripts/uat-preflight-kit";
 
 test("applicant can open the closed training case and download both decision letters", async ({
   page,
@@ -265,17 +266,20 @@ test("officers complete a registered case through the browser", async ({
     }[];
     scenarios: { submissionId: string; draftPath: string }[];
   };
-  expect(kit.accounts).toHaveLength(11);
-  const { submissionId, draftPath } = kit.scenarios[0];
+  const personas = trainingPersonas("staylink_issue62_personal_completionci_test");
+  expect(kit.accounts.map(({ label, role }) => ({ label, role }))).toEqual(
+    expect.arrayContaining(personas.map(({ label, role }) => ({ label, role }))),
+  );
+  expect(kit.accounts).toHaveLength(personas.length);
+  const scenario = kit.scenarios.find((item) => item.submissionId);
+  expect(scenario, "Use the private kit generated with the registered-case parity fixture").toBeDefined();
+  const { submissionId, draftPath } = scenario!;
   const contexts: Awaited<ReturnType<typeof browser.newContext>>[] = [];
   async function login(label: string) {
     const account = kit.accounts.find((item) => item.label === label)!;
     const context = await browser.newContext({
       baseURL: test.info().project.use.baseURL,
       ignoreHTTPSErrors: true,
-      extraHTTPHeaders: {
-        "x-staylink-demo-client": "192.0.2." + (contexts.length + 1),
-      },
     });
     context.setDefaultTimeout(12_000);
     contexts.push(context);
@@ -428,14 +432,21 @@ test("officers complete a registered case through the browser", async ({
       }),
     );
     const ppsk = await login("ppsk");
-    const registered = caseCard(ppsk, true);
-    for (const name of [
-      "Jana invois kedua tiruan",
-      "Simulasi rekonsiliasi kedua",
-      "Tutup permohonan latihan",
-    ])
-      await act(ppsk, registered.getByRole("button", { name }));
-    await expect(registered.getByText("Ditutup dalam simulasi")).toBeVisible();
+    const supervisorCase = caseCard(ppsk, true);
+    await act(ppsk, supervisorCase.getByRole("button", { name: "Jana invois kedua tiruan" }));
+    const settlement = "Simulasi rekonsiliasi kedua";
+    const closure = "Tutup permohonan latihan";
+    await expect(supervisorCase.getByRole("button", { name: settlement })).toHaveCount(0);
+    const finance = await login("kewangan");
+    const financeCase = caseCard(finance);
+    await act(finance, financeCase.getByRole("button", { name: settlement }));
+    await expect(financeCase.getByRole("button", { name: closure })).toHaveCount(0);
+    await ppsk.reload();
+    await expect(supervisorCase.getByRole("button", { name: closure })).toHaveCount(0);
+    const records = await login("rekod");
+    const recordsCase = caseCard(records);
+    await act(records, recordsCase.getByRole("button", { name: closure }));
+    await expect(recordsCase.getByText("Ditutup dalam simulasi")).toBeVisible();
     const applicant = await login("pemohon");
     await applicant.goto(draftPath);
     const download = applicant.waitForEvent("download");
@@ -443,8 +454,6 @@ test("officers complete a registered case through the browser", async ({
     expect((await download).suggestedFilename()).toBe(
       "staylink-latihan-v1.pdf",
     );
-    for (const label of ["wakil", "pentadbir", "pic-spt", "pic-sps"])
-      await login(label);
   } finally {
     await Promise.all(contexts.map((context) => context.close()));
   }
