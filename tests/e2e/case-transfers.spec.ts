@@ -1,13 +1,23 @@
 import { withOracleBrowserFixture } from "./oracle-fixtures";
 import { createHmac, randomUUID } from "node:crypto";
-import { expect, test } from "@playwright/test";
-import type { Prisma } from "@prisma/client";
+import { expect, test } from "./browser-test";
+
+test.use({
+  sourcePicId: async ({ baseURL }, use) => {
+    await use(
+      baseURL && process.env.STAYLINK_TEST_ISOLATED_API === "true"
+        ? randomUUID()
+        : undefined,
+    );
+  },
+});
 
 test("PPSK sends and the receiving PIC accepts a cross-district training handoff", async ({
   page,
   browser,
   baseURL,
   ignoreHTTPSErrors,
+  sourcePicId,
 }) => {
   test.skip(process.env.STAYLINK_SYNTHETIC_CASE_TRANSFERS !== "true");
   const { syntheticPortalDatabase } =
@@ -24,9 +34,21 @@ test("PPSK sends and the receiving PIC accepts a cross-district training handoff
     throw Error("Persekitaran serah tugas latihan tidak sah.");
   const { db, hash, token } = await import("../../apps/api/src/core");
   const receiving = await browser.newContext({ baseURL, ignoreHTTPSErrors });
-  async function grant(role: "PPSK" | "PIC_KAWASAN", district: "SPU" | "SPT") {
+  const baselineDistrict = process.env.STAYLINK_SYNTHETIC_DISTRICT;
+  if (sourcePicId && !baselineDistrict) throw Error("Missing source district");
+  const sourceDistrict = sourcePicId
+    ? baselineDistrict!
+    : baselineDistrict === "SPT"
+      ? "SPU"
+      : "SPT";
+  const targetDistrict = sourceDistrict === "SPS" ? "SPT" : "SPS";
+  async function grant(
+    role: "PPSK" | "PIC_KAWASAN",
+    district: string,
+    id: string = randomUUID(),
+  ) {
     const officer = {
-      id: randomUUID(),
+      id,
       name: "DATA UJIAN Serah Tugas " + randomUUID().slice(0, 8),
       email: `transfer-${randomUUID()}@example.test`,
     };
@@ -91,95 +113,106 @@ test("PPSK sends and the receiving PIC accepts a cross-district training handoff
     };
   }
   try {
-    // The packaged synthetic journey seeds a fully shaped snapshot. Give the
-    // handoff test a separate immutable ID with no review events.
+    // This case owns its prerequisite, so it can run first on a fresh database.
     const submission = { id: randomUUID() };
+    const applicant = {
+      id: randomUUID(),
+      name: "DATA UJIAN Pemohon Serah Tugas",
+      email: `transfer-applicant-${randomUUID()}@example.test`,
+      phone: "0123456789",
+    };
+    const draftId = randomUUID();
+    const floorId = randomUUID();
+    const snapshot = {
+      districtId: sourceDistrict,
+      capacity: "INDIVIDUAL",
+      companyId: null,
+      units: [
+        { id: randomUUID(), unitLabel: "Unit Latihan", floorIds: [floorId] },
+      ],
+      floors: [{ id: floorId, floorLabel: "Tingkat Latihan" }],
+      evidence: [
+        {
+          id: randomUUID(),
+          version: 1,
+          category: "SYNTHETIC-TRANSFER",
+          scope: "DRAFT",
+          targetId: draftId,
+          scanStatus: "CLEAN",
+          verificationStatus: "VERIFIED",
+        },
+      ],
+    };
+    const key = randomUUID();
     if (oracle) {
       await withOracleBrowserFixture(async (connection) => {
-        const [source] =
-          (
-            await connection.execute<[string, string]>(
-              `SELECT ID, ACTOR_ID FROM STL_SYNTHETIC_SUBMISSIONS
-           WHERE POLICY_VERSION LIKE 'SYNTHETIC-%'
-             AND JSON_VALUE(SNAPSHOT,'$.capacity')='INDIVIDUAL'
-             AND JSON_VALUE(SNAPSHOT,'$.districtId')='SPU'
-             AND JSON_EXISTS(SNAPSHOT,'$.companyId')
-             AND JSON_EXISTS(SNAPSHOT,'$.units[0].id')
-           ORDER BY CREATED_AT DESC, ID DESC FETCH FIRST 1 ROW ONLY`,
-            )
-          ).rows ?? [];
-        if (!source) throw Error("Run the synthetic portal journey first");
-        const draftId = randomUUID();
+        await connection.execute(
+          `INSERT INTO STL_USERS (ID,NAME,EMAIL,PHONE,KIND,EMAIL_VERIFIED,UPDATED_AT)
+           VALUES (:id,:name,:email,:phone,'APPLICANT',1,SYSTIMESTAMP)`,
+          applicant,
+        );
         await connection.execute(
           `INSERT INTO STL_APPLICATION_DRAFTS
            (ID,INITIATED_BY_USER_ID,OFFICIAL_APPLICANT_USER_ID,CAPACITY,INITIATOR_SNAPSHOT,APPLICANT_SNAPSHOT,UPDATED_AT)
            VALUES (:draftId,:actor,:actor,'INDIVIDUAL','{}','{}',SYSTIMESTAMP)`,
-          { draftId, actor: source[1] },
+          { draftId, actor: applicant.id },
         );
         await connection.execute(
           `INSERT INTO STL_SYNTHETIC_SUBMISSIONS
            (ID,DRAFT_ID,DRAFT_VERSION,KEY,ACTOR_ID,DECLARATION_VERSION,POLICY_VERSION,SNAPSHOT)
-           SELECT :id,:draftId,DRAFT_VERSION+500,:newKey,ACTOR_ID,DECLARATION_VERSION,POLICY_VERSION,SNAPSHOT
-           FROM STL_SYNTHETIC_SUBMISSIONS WHERE ID=:sourceId`,
+           VALUES (:id,:draftId,1,:key,:actor,'TRANSFER-FIXTURE','SYNTHETIC-TRANSFER',:snapshot)`,
           {
             id: submission.id,
             draftId,
-            newKey: randomUUID(),
-            sourceId: source[0],
+            key,
+            actor: applicant.id,
+            snapshot: JSON.stringify(snapshot),
           },
         );
       });
     } else {
-      const original = await db.syntheticSubmission.findFirstOrThrow({
-        where: {
-          policyVersion: { startsWith: "SYNTHETIC-" },
-          AND: [
-            { snapshot: { path: ["capacity"], equals: "INDIVIDUAL" } },
-            { snapshot: { path: ["districtId"], equals: "SPU" } },
-            {
-              snapshot: { path: ["units", "0", "id"], string_starts_with: "" },
-            },
-          ],
-        },
-        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      });
-      const draft = await db.applicationDraft.create({
-        data: {
-          initiatedByUserId: original.actorId,
-          officialApplicantUserId: original.actorId,
-          capacity: "INDIVIDUAL",
-          initiatorSnapshot: {},
-          applicantSnapshot: {},
-        },
-      });
-      await db.syntheticSubmission.create({
-        data: {
-          ...original,
-          id: submission.id,
-          draftId: draft.id,
-          key: randomUUID(),
-          previousId: null,
-          draftVersion: original.draftVersion + 500,
-          snapshot: {
-            ...(original.snapshot as Prisma.InputJsonObject),
-            districtId: "SPU",
+      await db.$transaction(async (tx) => {
+        await tx.user.create({
+          data: { ...applicant, kind: "APPLICANT", emailVerified: true },
+        });
+        await tx.applicationDraft.create({
+          data: {
+            id: draftId,
+            initiatedByUserId: applicant.id,
+            officialApplicantUserId: applicant.id,
+            capacity: "INDIVIDUAL",
+            initiatorSnapshot: {},
+            applicantSnapshot: {},
           },
-        },
+        });
+        await tx.syntheticSubmission.create({
+          data: {
+            id: submission.id,
+            draftId,
+            key,
+            actorId: applicant.id,
+            draftVersion: 1,
+            declarationVersion: "TRANSFER-FIXTURE",
+            policyVersion: "SYNTHETIC-TRANSFER",
+            snapshot,
+          },
+        });
       });
     }
-    const from = await grant("PPSK", "SPU");
-    const target = await grant("PIC_KAWASAN", "SPT");
+    await grant("PIC_KAWASAN", sourceDistrict, sourcePicId);
+    const from = await grant("PPSK", sourceDistrict);
+    const target = await grant("PIC_KAWASAN", targetDistrict);
     await page.context().addCookies([from.cookie]);
     await receiving.addCookies([target.cookie]);
     await page.goto("/dashboard");
     const form = page.getByRole("region", { name: "Serah tugas kes latihan" });
     await form
       .getByRole("combobox", { name: "Daerah serah tugas" })
-      .selectOption("SPU");
+      .selectOption(sourceDistrict);
     await form.getByLabel("ID serahan").fill(submission.id);
     await form
       .getByRole("combobox", { name: "Daerah sasaran" })
-      .selectOption("SPT");
+      .selectOption(targetDistrict);
     const options = form.getByRole("combobox", { name: "Pegawai penerima" });
     await expect(
       options.getByRole("option", { name: target.officer.name }),
@@ -196,6 +229,18 @@ test("PPSK sends and the receiving PIC accepts a cross-district training handoff
     await form.getByRole("button", { name: "Tawar serah tugas" }).click();
     const result = await proposal;
     expect(result.status(), result.ok() ? "" : await result.text()).toBe(200);
+    if (sourcePicId) {
+      const [link] = await db.$queryRaw<
+        { source_officer_id: string; target_officer_id: string }[]
+      >`
+        SELECT source_officer_id, target_officer_id FROM synthetic_case_transfers
+        WHERE submission_id = ${submission.id}
+      `;
+      expect(link).toEqual({
+        source_officer_id: sourcePicId,
+        target_officer_id: target.officer.id,
+      });
+    }
     await expect(
       form.getByText("Serah tugas latihan telah direkodkan."),
     ).toBeVisible();
@@ -205,7 +250,7 @@ test("PPSK sends and the receiving PIC accepts a cross-district training handoff
     const inbox = next.getByRole("region", { name: "Serah tugas kes latihan" });
     await inbox
       .getByRole("combobox", { name: "Daerah serah tugas" })
-      .selectOption("SPT");
+      .selectOption(targetDistrict);
     const task = inbox.getByRole("article").filter({ hasText: submission.id });
     await expect(task.getByText(/Menunggu tindakan/)).toBeVisible();
     await task
@@ -216,7 +261,7 @@ test("PPSK sends and the receiving PIC accepts a cross-district training handoff
     await expect(
       next
         .getByRole("region", { name: "Tugasan semakan sintetik" })
-        .getByText("Kawasan SPT · PIC Kawasan"),
+        .getByText(`Kawasan ${targetDistrict} · PIC Kawasan`),
     ).toBeVisible();
     const search = next.getByRole("search", { name: "Carian tugasan latihan" });
     await search.getByRole("searchbox").fill(submission.id);

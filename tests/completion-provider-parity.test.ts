@@ -24,6 +24,7 @@ import { createOracleRepositories } from "../apps/api/src/oracle/provider";
 import { seed } from "../prisma/seed";
 import { migrateOracle } from "../scripts/oracle/migrations";
 import { prepareOracleLab } from "../scripts/oracle/lab";
+import { trainingPersonas } from "../scripts/uat-preflight-kit";
 import { emptyPremises } from "../packages/shared/src/premises";
 import { completionEvent } from "../packages/shared/src/synthetic-completion-contract";
 
@@ -262,15 +263,22 @@ for (const { name, enabled } of variants) {
             "SPU",
             "penandatangan",
           );
-          const financeOfficer = await actor("KEWANGAN", "SPU");
-          const recordsOfficer = await actor("REKOD", "SPU");
+          const financeOfficer = await actor("KEWANGAN", "SPU", "kewangan");
+          const recordsOfficer = await actor("REKOD", "SPU", "rekod");
           const sps = kitDirectory
             ? await actor("PIC_KAWASAN", "SPS", "pic-sps")
             : undefined;
           if (kitDirectory) {
-            await actor("WAKIL_SYARIKAT", null, "wakil");
-            await actor("PENTADBIR_ICT", null, "pentadbir");
-            expect(browserAccounts).toHaveLength(11);
+            const personas = trainingPersonas("staylink_issue62_personal_completionci_test");
+            for (const { role, district, label } of personas) {
+              if (!browserAccounts.some((account) => account.label === label))
+                await actor(role, district, label);
+            }
+            expect(browserAccounts.map(({ label, role }) => ({ label, role })).sort(
+              (left, right) => left.label.localeCompare(right.label),
+            )).toEqual(personas.map(({ label, role }) => ({ label, role })).sort(
+              (left, right) => left.label.localeCompare(right.label),
+            ));
           }
           vi.stubEnv("STAYLINK_SYNTHETIC_PIC_ID", pic.userId);
           vi.stubEnv("STAYLINK_SYNTHETIC_SUPERVISOR_ID", ppsk.userId);

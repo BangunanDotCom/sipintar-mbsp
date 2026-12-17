@@ -1,7 +1,8 @@
 import { withOracleBrowserFixture } from "./oracle-fixtures";
 import { awaitDraftRequestBudget } from "./request-budget";
 import { randomBytes, randomUUID } from "node:crypto";
-import { expect, test, type BrowserContext } from "@playwright/test";
+import type { BrowserContext } from "@playwright/test";
+import { expect, test } from "./browser-test";
 import { syntheticPortalDatabase } from "../../apps/api/src/synthetic-portal-gate";
 import { readFile, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";

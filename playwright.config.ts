@@ -1,17 +1,31 @@
 import { defineConfig } from "@playwright/test";
+
+const isolatedApi = process.env.STAYLINK_TEST_ISOLATED_API === "true";
+const httpsRehearsal = process.env.STAYLINK_HTTPS_REHEARSAL === "true";
+const baseURL =
+  (isolatedApi && process.env.APP_ORIGIN) ||
+  (httpsRehearsal
+    ? process.env.APP_ORIGIN === "https://localhost:5444"
+      ? "https://localhost:5444"
+      : "https://localhost:5443"
+    : "http://localhost:5173");
+
 export default defineConfig({
   testDir: "tests/e2e",
   fullyParallel: false,
   workers: 1,
   timeout: 45000,
+  webServer:
+    isolatedApi && !httpsRehearsal
+      ? {
+          command: "vite --config scripts/wp02/browser-vite.config.ts",
+          url: baseURL,
+          reuseExistingServer: false,
+        }
+      : undefined,
   use: {
-    baseURL:
-      process.env.STAYLINK_HTTPS_REHEARSAL === "true"
-        ? process.env.APP_ORIGIN === "https://localhost:5444"
-          ? "https://localhost:5444"
-          : "https://localhost:5443"
-        : "http://localhost:5173",
-    ignoreHTTPSErrors: process.env.STAYLINK_HTTPS_REHEARSAL === "true",
+    baseURL,
+    ignoreHTTPSErrors: httpsRehearsal,
     headless: true,
     launchOptions: {
       executablePath:

@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./browser-test";
 import { totp } from "../../apps/api/src/auth";
 
 test("hosted demo rehearses HTTPS, admin MFA, applicant registration and bounded concurrency", async ({
