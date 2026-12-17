@@ -178,6 +178,43 @@ function insertValue(type: string, bind: string, value: string | null): string {
   }
 }
 
+// Two consecutive issues can share the same timestamp as a terminal
+// event. Replay a closed lifecycle together before opening the next one.
+export function recollectionReplay(data: TableData): Row[] {
+  const key = data.columns.indexOf("RECOLLECTION_ID");
+  const date = data.columns.indexOf("CREATED_AT");
+  const event = data.columns.indexOf("EVENT");
+  const groups = new Map<string, Row[]>();
+  for (const row of data.rows) {
+    const id = row[key];
+    if (!id || !row[date] || !row[event])
+      throw Error("Rekod kutipan semula tidak lengkap.");
+    const group = groups.get(id) ?? [];
+    group.push(row);
+    groups.set(id, group);
+  }
+  const ordered = [...groups.values()];
+  for (const group of ordered) {
+    group.sort(
+      (a, b) => Number(b[event] === "ISSUED") - Number(a[event] === "ISSUED"),
+    );
+    if (
+      group[0][event] !== "ISSUED" ||
+      group.length > 2 ||
+      group[1]?.[event] === "ISSUED"
+    )
+      throw Error("Urutan kutipan semula tidak sah.");
+  }
+  return ordered
+    .sort(
+      (a, b) =>
+        a[0][date]!.localeCompare(b[0][date]!) ||
+        b.length - a.length ||
+        (a[1]?.[date] ?? "").localeCompare(b[1]?.[date] ?? ""),
+    )
+    .flat();
+}
+
 async function restoreTable(
   connection: Connection,
   table: Table,
@@ -191,15 +228,35 @@ async function restoreTable(
     !Array.isArray(data.rows)
   )
     throw Error("Jadual dalam sandaran Oracle tidak sepadan.");
-  for (const row of data.rows) {
+  // Keep the canonical snapshot order for checksums, replay dependent events in
+  // business order. Never disable immutable-history triggers to restore a void.
+  const replay =
+    name === "STL_SYNTH_RECOLLECTIONS"
+      ? recollectionReplay(data)
+      : [...data.rows];
+  const indexOf = (column: string) => data.columns.indexOf(column);
+  const invoice = name === "STL_SYNTHETIC_INVOICE_VERSIONS";
+  if (invoice || name === "STL_SYNTH_FIN_ADJUSTMENTS") {
+    const index = indexOf(invoice ? "VERSION" : "STEP");
+    replay.sort((a, b) => Number(a[index]) - Number(b[index]));
+  }
+  for (const row of replay) {
     if (
       !Array.isArray(row) ||
       row.length !== columns.length ||
       row.some((value) => value !== null && typeof value !== "string")
     )
       throw Error("Baris dalam sandaran Oracle tidak sah.");
+    const voided = invoice && row[indexOf("VOIDED_AT")] !== null;
+    const initial = voided
+      ? row.map((value, i) =>
+          ["VOIDED_AT", "VOIDED_BY", "VOID_REASON"].includes(data.columns[i])
+            ? null
+            : value,
+        )
+      : row;
     const binds: BindParameters = {};
-    const expressions = row.map((value, index) => {
+    const expressions = initial.map((value, index) => {
       const { DATA_TYPE: type } = columns[index];
       const key = `value${index}`;
       const bind = `:${key}`;
@@ -228,6 +285,21 @@ async function restoreTable(
       `INSERT INTO ${name} (${data.columns.join(",")}) VALUES (${expressions.join(",")})`,
       binds,
     );
+    if (voided) {
+      const update = await connection.execute(
+        `UPDATE STL_SYNTHETIC_INVOICE_VERSIONS
+            SET VOIDED_AT=FROM_TZ(TO_TIMESTAMP(:atTime,'${instantFormat}'),'UTC'),
+                VOIDED_BY=:actor, VOID_REASON=:reason
+          WHERE INVOICE_ID=:invoice AND VOIDED_AT IS NULL`,
+        {
+          atTime: row[indexOf("VOIDED_AT")],
+          actor: row[indexOf("VOIDED_BY")],
+          reason: row[indexOf("VOID_REASON")],
+          invoice: row[indexOf("INVOICE_ID")],
+        },
+      );
+      if (update.rowsAffected !== 1) throw Error("Void invois sandaran gagal.");
+    }
   }
 }
 

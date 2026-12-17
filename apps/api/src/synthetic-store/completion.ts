@@ -1,3 +1,4 @@
+import { oracleAssignmentApply, oracleAssignmentScope, oracleEffectiveDistrict } from "./review.js";
 // Completion / Records data access (K03, K04, K12, K13, K22) for the synthetic
 // training portal. Business rules stay in synthetic-portal-completion.ts,
 // synthetic-completion-journal.ts, synthetic-completion-gate.ts,
@@ -335,6 +336,7 @@ function parseJson(value: string | null, message: string): Prisma.JsonValue {
 export function oracleCompletion(pool: OraclePool) {
   const t = {
     audit: oracleTable(pool, "STL_AUDIT_LOGS"),
+    transfers: oracleTable(pool, "STL_SYNTH_CASE_TRANSFERS"),
     submissions: oracleTable(pool, "STL_SYNTHETIC_SUBMISSIONS"),
     drafts: oracleTable(pool, "STL_APPLICATION_DRAFTS"),
     users: oracleTable(pool, "STL_USERS"),
@@ -351,7 +353,6 @@ export function oracleCompletion(pool: OraclePool) {
     S.KEY AS "key", S.ACTOR_ID AS "actorId", S.DECLARATION_VERSION AS "declarationVersion",
     S.POLICY_VERSION AS "policyVersion", S.PREVIOUS_ID AS "previousId", S.SNAPSHOT AS "snapshot",
     S.CREATED_AT AS "createdAt"`;
-  const district = "JSON_VALUE(S.SNAPSHOT,'$.districtId' RETURNING VARCHAR2(3) NULL ON ERROR)";
 
   return (connection: Connection): CompletionData => {
     // Exact JSONB-equivalent bytes of the stored journal. The CLOB character
@@ -472,22 +473,20 @@ export function oracleCompletion(pool: OraclePool) {
           return { ...found, snapshot: parseJson(found.snapshot, "Serahan latihan tidak sah.") };
         },
         async queue(filter) {
-          // Oracle has no case-transfer table: the effective district is the
-          // submitted district and only the baseline assignment applies.
-          if (trainingCaseTransfersEnabled())
-            fail(501, "Fungsi latihan belum tersedia pada pangkalan data ini: case transfers.");
-          if (filter.manager && !filter.manager.baselineAssignment) return [];
+          const scope = filter.manager ? oracleAssignmentScope({
+            ...filter.manager, userId: filter.manager.operator.userId, transfersEnabled: trainingCaseTransfersEnabled(),
+          }) : {sql: `${oracleEffectiveDistrict}=:district`, binds: {district:filter.district}};
           return queryRows<{ id: string }>(
             connection,
             `SELECT S.ID AS "id" FROM ${t.submissions} S
-              WHERE ${district}=:district AND S.ACTOR_ID<>:excludedActorId
+              ${oracleAssignmentApply(t)} WHERE ${scope.sql} AND S.ACTOR_ID<>:excludedActorId
                 AND NOT EXISTS (SELECT 1 FROM ${t.submissions} C WHERE C.PREVIOUS_ID=S.ID)
                 AND (EXISTS (SELECT 1 FROM ${t.audit} A WHERE A.TARGET=S.ID AND A.ACTION=:event AND A.OUTCOME='SUCCESS')
                   OR (:settled=1 AND EXISTS (SELECT 1 FROM ${t.audit} A WHERE A.TARGET=S.ID AND A.OUTCOME='SUCCESS'
                     AND A.ACTION='SYNTHETIC_PORTAL_INVOICE_SETTLED')))
               ORDER BY S.CREATED_AT DESC, S.ID FETCH FIRST :limit ROWS ONLY`,
             {
-              district: filter.manager ? filter.manager.district : filter.district,
+              ...scope.binds,
               excludedActorId: filter.excludedActorId,
               event: eventName,
               settled: filter.includeSettledFirstPayment ? 1 : 0,

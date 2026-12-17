@@ -23,8 +23,6 @@ function postgresTraining(): TrainingFlags {
   const review = policy?.config.review.enabled === true;
   return {
     review,
-    // PR #90 (U14/K10): case transfers are PostgreSQL-only; the Oracle
-    // provider has no transfer tables yet and reports nothing here.
     caseTransfers: review && trainingCaseTransfersEnabled(),
     reminders: review && trainingRemindersEnabled(),
     completion:

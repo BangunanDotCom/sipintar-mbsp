@@ -135,16 +135,51 @@ export function oracleCore(pool: OraclePool) {
  */
 export function oracleSyntheticStore(pool: OraclePool): SyntheticStore {
   const core = oracleCore(pool);
+  // Queue only admitted connections. Adjacent reports for the same officer
+  // otherwise start stale snapshots before acquiring the same user row.
+  const reports = new Map<string, Promise<void>>();
   return {
     provider: "oracle",
-    transaction(operation, options) {
-      return pool.transaction(async (connection) => {
-        // RepeatableRead stays READ COMMITTED on Oracle: SERIALIZABLE raises
-        // ORA-08177 on ordinary audit inserts (block-level, not real conflicts).
-        // Writers rely on the same row locks (FOR UPDATE) as on PostgreSQL.
-        if (options?.readOnly) await connection.execute("SET TRANSACTION READ ONLY");
-        return operation(core(connection));
-      });
+    async transaction(operation, options) {
+      const snapshot = options?.isolation === "RepeatableRead" && !options.readOnly;
+      for (let attempt = 0; ; attempt++) {
+        let conflict: unknown;
+        let finish: (() => void) | undefined;
+        try {
+          return await pool.transaction(async (connection) => {
+            const actor = options?.reportActor;
+            if (snapshot && actor) {
+              const previous = reports.get(actor);
+              let release!: () => void;
+              const current = new Promise<void>((resolve) => { release = resolve; });
+              reports.set(actor, current);
+              finish = () => {
+                if (reports.get(actor) === current) reports.delete(actor);
+                release();
+              };
+              await previous;
+            }
+            // Report reads lock sessions and may audit access. READ ONLY forbids both.
+            if (options?.readOnly) await connection.execute("SET TRANSACTION READ ONLY");
+            else if (snapshot) await connection.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE");
+            try {
+              return await operation(core(connection));
+            } catch (error) {
+              if (snapshot && error instanceof Error && "code" in error && error.code === "ORA-08177")
+                conflict = error;
+              throw error;
+            }
+          });
+        } catch (error) {
+          // Retry the entire DB-only operation after rollback, including authorization.
+          // Never retry commit errors, other failures or ordinary mutations.
+          if (!conflict || conflict !== error) throw error;
+          if (attempt >= 3) fail(409, "Sesi laporan berubah. Cuba lagi.");
+        } finally {
+          finish?.();
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10 * 2 ** attempt));
+      }
     },
   };
 }

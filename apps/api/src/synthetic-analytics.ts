@@ -119,7 +119,7 @@ export async function syntheticAnalyticsRoutes(portal: FastifyInstance) {
           category: input.category,
           dueBefore,
         }),
-      { isolationLevel: "RepeatableRead" },
+      { isolationLevel: "RepeatableRead", reportActor: officer.operator.userId },
     );
     if (input.format === "json") return { district: officer.district, rows };
     return reply
@@ -168,7 +168,7 @@ export async function syntheticAnalyticsRoutes(portal: FastifyInstance) {
           page,
           review && retention !== null ? { retention, now } : null,
         ),
-      { isolationLevel: "RepeatableRead" },
+      { isolationLevel: "RepeatableRead", reportActor: officer.operator.userId },
     );
     return {
       district: officer.district,

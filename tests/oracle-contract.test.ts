@@ -31,6 +31,13 @@ describe("Oracle isolated lab boundary", () => {
         .purpose,
     ).toBe("install");
   });
+  it("bounds runtime backlog without allowing an unlimited queue", () => {
+    expect(oracleConfig(env,"runtime").queueMax).toBe(12);
+    expect(oracleConfig({...env,ORACLE_LAB_QUEUE_MAX:"29"},"runtime").queueMax).toBe(29);
+    for (const limit of ["0","30","-1","NaN","1.5",""]) {
+      expect(()=>oracleConfig({...env,ORACLE_LAB_QUEUE_MAX:limit},"runtime")).toThrow();
+    }
+  });
   it.each([
     { ORACLE_ENV: "production" },
     { ORACLE_HOST: "db.invalid" },

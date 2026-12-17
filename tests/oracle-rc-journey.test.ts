@@ -42,11 +42,12 @@ it.runIf(Boolean(ownerFile && runtimeFile))(
       STAYLINK_SYNTHETIC_FINANCIAL_ADJUSTMENTS: "true",
       STAYLINK_SYNTHETIC_LEDGER_BACKFILL: "false",
       STAYLINK_SYNTHETIC_BKT: "true",
-      STAYLINK_SYNTHETIC_BKT_ATTACHMENTS: "false",
+      STAYLINK_SYNTHETIC_BKT_ATTACHMENTS: "true",
       STAYLINK_SYNTHETIC_RECORDS: "true",
       STAYLINK_SYNTHETIC_REOPEN: "true",
       STAYLINK_SYNTHETIC_REMINDERS: "true",
       STAYLINK_SYNTHETIC_CASE_TRANSFERS: "true",
+      STAYLINK_SYNTHETIC_REGISTERED_TRANSFERS: "true",
       STAYLINK_SYNTHETIC_SECOND_UNIT_FEE_SEN: "1234",
       STAYLINK_SYNTHETIC_DISTRICT: "SPU",
       STAYLINK_SYNTHETIC_CALLBACK_KEY: callbackKey,
@@ -202,18 +203,33 @@ it.runIf(Boolean(ownerFile && runtimeFile))(
         targetOfficerId: picSpt.userId, reason: "Serah tugas ke daerah lain untuk latihan",
       };
       expect((await post(transfers, pic, out)).statusCode).toBe(403); // PPSK proposes only
+      const reportCount = async (actor: Actor) => {
+        const report = await ok(get(root + "/reports/applications", actor));
+        return report.rows.reduce((total: number, row: {cases:number}) => total + row.cases, 0);
+      };
+      const sourceCount = await reportCount(pic);
+      const targetCount = await reportCount(picSpt);
       const offered = await ok(post(transfers, ppsk, out));
+      expect(await reportCount(pic)).toBe(sourceCount);
+      expect(await reportCount(picSpt)).toBe(targetCount);
       const accept = { version: 1, action: "ACCEPT", reason: "Terima serah tugas latihan" };
       expect((await post(`${transfers}/${offered.id}/decision`, ppskSpt, accept)).statusCode).toBe(404);
       await ok(post(`${transfers}/${offered.id}/decision`, picSpt, accept));
       expect((await get(review + "/precheck", pic)).statusCode).toBe(404);
       expect((await get(review + "/precheck", picSpt)).statusCode).toBe(200);
+      expect(await reportCount(pic)).toBe(sourceCount - 1);
+      expect(await reportCount(picSpt)).toBe(targetCount + 1);
+      expect((await get(root + "/reports/applications?district=SPU", picSpt)).statusCode).toBe(404);
+      expect((await get(root + "/reports/applications?format=csv", picSpt)).statusCode).toBe(200);
+      expect((await get(root + "/reports/archive", picSpt)).statusCode).toBe(200);
       const back = await ok(post(transfers, ppskSpt, {
         ...out, expectedVersion: 1, sourceDistrict: "SPT", targetDistrict: "SPU",
         targetOfficerId: pic.userId, reason: "Pulangkan serah tugas latihan ke SPU",
       }));
       await ok(post(`${transfers}/${back.id}/decision`, pic, { ...accept, version: 2 }));
       expect((await get(review + "/precheck", picSpt)).statusCode).toBe(404);
+      expect(await reportCount(pic)).toBe(sourceCount);
+      expect(await reportCount(picSpt)).toBe(targetCount);
       // K10 notices are queued on Oracle (016) for the offered and accepted events.
       const notices = () =>
         owner.use((connection) =>
@@ -358,6 +374,8 @@ it.runIf(Boolean(ownerFile && runtimeFile))(
       expect((await post(recollections, ppsk, { action: "SETTLE", recollectionId: issue.recollectionId })).statusCode).toBe(403);
       await ok(post(recollections, finance, { action: "SETTLE", recollectionId: issue.recollectionId }));
 
+      // Preserve the API request budget before the multi-officer closure sequence.
+      await new Promise((resolve) => setTimeout(resolve, 61_000));
       // -------------------------------------------------------- closure
       expect((await command(ppsk, "CLOSE")).statusCode).toBe(404);
       await ok(command(records, "CLOSE"));
