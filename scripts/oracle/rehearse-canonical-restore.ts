@@ -10,7 +10,36 @@ import { createOracleCompletionRepository } from "../../apps/api/src/oracle/synt
 import { replayCompletion } from "../../apps/api/src/oracle-lab/synthetic-completion-journal.js";
 import { assertRestoredHistory } from "../wp02/assert-restored-history.js";
 import { importPostgresLab } from "./import-postgres.js";
-import { exportOracleSnapshot, restoreOracleSnapshot } from "./snapshot.js";
+import {
+  exportOracleSnapshot,
+  restoreOracleSnapshot,
+  type TableData,
+} from "./snapshot.js";
+
+async function replayCase(
+  pool: OraclePool,
+  submissions: TableData,
+  id: string,
+) {
+  const row = submissions.rows.find(
+    (item) => item[submissions.columns.indexOf("ID")] === id,
+  );
+  const snapshot = row?.[submissions.columns.indexOf("SNAPSHOT")];
+  if (!snapshot) throw Error("The historical case snapshot is missing.");
+  const scopes = z
+    .object({
+      units: z.array(z.object({ id: z.uuid(), floorIds: z.array(z.uuid()) })),
+    })
+    .parse(JSON.parse(snapshot))
+    .units.flatMap(({ id, floorIds }) =>
+      floorIds.map((floorId) => ({ unitId: id, floorId })),
+    );
+  return pool.use(async (connection) => {
+    const history =
+      createOracleCompletionRepository(pool).onConnection(connection);
+    return (await replayCompletion(history, id, scopes)).state;
+  });
+}
 
 const profiles = process.argv.slice(2);
 if (profiles.length !== 3)
@@ -47,6 +76,7 @@ try {
   const imported = await importPostgresLab(
     importTarget,
     process.env.ORACLE_LAB_POSTGRES_URL,
+    assertRestoredHistory,
   );
   const reference = await exportOracleSnapshot(importTarget);
   if (reference.checksum !== imported)
@@ -61,19 +91,7 @@ try {
       "SYNTHETIC-WP02-H15",
   );
   const journalId = journal?.[submissions.columns.indexOf("ID")];
-  const snapshot = journal?.[submissions.columns.indexOf("SNAPSHOT")];
-  const scopes = snapshot
-    ? z
-        .object({
-          units: z.array(
-            z.object({ id: z.uuid(), floorIds: z.array(z.uuid()) }),
-          ),
-        })
-        .parse(JSON.parse(snapshot))
-        .units.flatMap(({ id, floorIds }) =>
-          floorIds.map((floorId) => ({ unitId: id, floorId })),
-        )
-    : [];
+  if (!journalId) throw Error("The marked H15 case is missing.");
 
   const restores = [];
   for (const pool of restoreTargets) {
@@ -81,19 +99,29 @@ try {
     const backup = await exportOracleSnapshot(pool);
     if (backup.checksum !== reference.checksum)
       throw Error("The exported digest differs after restoration.");
-    const replayedEvents = journalId
-      ? await pool.use(async (connection) => {
-          const history =
-            createOracleCompletionRepository(pool).onConnection(connection);
-          return (await replayCompletion(history, journalId, scopes)).state
-            .version;
-        })
-      : 0;
+    const restoredSubmissions = backup.snapshot.tables.find(
+      ({ name }) => name === "STL_SYNTHETIC_SUBMISSIONS",
+    )!;
+    const replayedEvents = (
+      await replayCase(pool, restoredSubmissions, journalId)
+    ).version;
+    const { h08CaseId, ...assertions } = assertRestoredHistory(
+      backup.snapshot.tables,
+    );
+    const decision = await replayCase(pool, restoredSubmissions, h08CaseId);
+    const signedRejectionReplayed = decision.letters.some(({ decisions }) =>
+      decisions.some(
+        ({ outcome, reason }) =>
+          outcome === "TOLAK" && reason.startsWith("WP02-H08 "),
+      ),
+    );
+    if (!signedRejectionReplayed)
+      throw Error("H08 signed TOLAK is absent from the replayed letters.");
     restores.push({
       digest: backup.checksum,
       tables: backup.snapshot.tables.length,
       replayedEvents,
-      assertions: assertRestoredHistory(backup.snapshot.tables),
+      assertions: { ...assertions, signedRejectionReplayed },
     });
   }
   const tables = reference.snapshot.tables.map(({ name, rows }) => ({

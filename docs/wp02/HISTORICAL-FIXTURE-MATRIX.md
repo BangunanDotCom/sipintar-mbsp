@@ -82,3 +82,7 @@ node --import tsx scripts/wp02/check-negative-import.ts NEGATIVE.env RESTORE-A.e
 ```
 
 Use `WP02_INVALID_POSTGRES_URL` for a fresh synthetic clone with one extra column in `synthetic_reopen_links` and `ORACLE_LAB_POSTGRES_URL` for the canonical source. The command expects a mapping failure on the empty target and a populated-target refusal on the second profile. It compares each target's before and after digests.
+
+## Targeted remediation
+
+Use the [WP-02 targeted remediation rehearsal](REHEARSAL.md) for the current generation and verification procedure. It supersedes the commands in the preserved rehearsal notes above.

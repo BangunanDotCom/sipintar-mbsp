@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { decrypt } from "../../apps/api/src/core.js";
 import { completionEvent } from "../../packages/shared/src/synthetic-completion-contract.js";
 import type { TableData } from "../oracle/snapshot.js";
+import expectedHistory from "./expected-history.json" with { type: "json" };
 
 type Row = Record<string, string | null>;
 
@@ -23,6 +24,23 @@ function groupBy(rows: Row[], column: string) {
 }
 
 export function assertRestoredHistory(tables: TableData[]) {
+  const counts = Object.fromEntries(
+    tables.map(({ name, rows }) => [name, rows.length]),
+  );
+  if (!isDeepStrictEqual(counts, expectedHistory)) {
+    const expected: Record<string, number> = expectedHistory;
+    const changed = [
+      ...new Set([...Object.keys(counts), ...Object.keys(expected)]),
+    ].filter((name) => counts[name] !== expected[name]);
+    throw Error(
+      `Canonical history inventory differs: ${changed
+        .map(
+          (name) =>
+            `${name} expected ${expected[name] ?? "absent"}, got ${counts[name] ?? "absent"}`,
+        )
+        .join("; ")}`,
+    );
+  }
   const inventory = new Map(
     tables.map(({ name, columns, rows }) => [
       name,
@@ -114,22 +132,36 @@ export function assertRestoredHistory(tables: TableData[]) {
 
   function documentDigests(rows: Row[], allowLegacy: boolean) {
     let verified = 0;
-    let legacyMismatch = 0;
+    const mismatches = [];
     for (const row of rows) {
-      if (
-        !row.CONTENT ||
-        createHash("sha256")
-          .update(Buffer.from(row.CONTENT, "base64"))
-          .digest("hex") !== row.SHA256
-      ) {
-        if (allowLegacy && row.SCAN_STATUS === "LEGACY") legacyMismatch++;
-        else
+      const actual = row.CONTENT
+        ? createHash("sha256")
+            .update(Buffer.from(row.CONTENT, "base64"))
+            .digest("hex")
+        : null;
+      if (!actual || actual !== row.SHA256) {
+        if (allowLegacy && row.SCAN_STATUS === "LEGACY") {
+          mismatches.push({ version: row.VERSION, stored: row.SHA256, actual });
+        } else
           throw Error(
             "A restored non-legacy document failed its SHA-256 check.",
           );
       } else verified++;
     }
-    return { verified, legacyMismatch };
+    if (allowLegacy)
+      requireFixture(
+        isDeepStrictEqual(mismatches, [
+          {
+            version: null,
+            stored:
+              "c49fea7425fa7f8699897a97c159c6690267d9003bb78c53fafa8fc15c325d84",
+            actual:
+              "1434643e4cacf49f9844b52074abdb282c4ed6751061e127660a25e324efe25d",
+          },
+        ]),
+        "expected LEGACY document mismatch inventory",
+      );
+    return { verified, legacyMismatch: mismatches.length };
   }
   const companyIds = new Set(table("COMPANIES").map(({ ID }) => ID));
   const reps = table("COMPANY_REPRESENTATIVES");
@@ -161,6 +193,42 @@ export function assertRestoredHistory(tables: TableData[]) {
   );
   const submissions = new Map(
     table("SYNTHETIC_SUBMISSIONS").map((row) => [row.ID, row]),
+  );
+  const audits = table("AUDIT_LOGS");
+  const corrections = audits.filter(
+    ({ ACTION, OUTCOME, METADATA }) =>
+      ACTION === "SYNTHETIC_PORTAL_CORRECTION_REQUESTED" &&
+      OUTCOME === "SUCCESS" &&
+      /^WP02-H05-[12] /.test(JSON.parse(METADATA ?? "{}").reason ?? ""),
+  );
+  const orderedCorrections = corrections.sort((left, right) =>
+    JSON.parse(left.METADATA!).reason.localeCompare(
+      JSON.parse(right.METADATA!).reason,
+    ),
+  );
+  const [firstCorrection, secondCorrection] = orderedCorrections;
+  const original = submissions.get(firstCorrection?.TARGET);
+  const revised = submissions.get(secondCorrection?.TARGET);
+  const final = [...submissions.values()].filter(
+    ({ PREVIOUS_ID }) => PREVIOUS_ID === revised?.ID,
+  );
+  requireFixture(
+    corrections.length === 2 &&
+      original &&
+      revised &&
+      firstCorrection.ACTIVE_ROLE === "PIC_KAWASAN" &&
+      secondCorrection.ACTIVE_ROLE === "PIC_KAWASAN" &&
+      firstCorrection.ACTOR_ID === secondCorrection.ACTOR_ID &&
+      JSON.parse(firstCorrection.METADATA!).reason.startsWith("WP02-H05-1 ") &&
+      JSON.parse(secondCorrection.METADATA!).reason.startsWith("WP02-H05-2 ") &&
+      original.PREVIOUS_ID === null &&
+      revised.PREVIOUS_ID === original.ID &&
+      final.length === 1 &&
+      final[0].DRAFT_ID === original.DRAFT_ID &&
+      [revised, final[0]].every(
+        ({ ACTOR_ID }) => ACTOR_ID === original.ACTOR_ID,
+      ),
+    "H05 two marked PIC correction decisions and one three-revision applicant lineage",
   );
   requireFixture(
     ["INDIVIDUAL", "COMPANY"].every((capacity) =>
@@ -222,7 +290,6 @@ export function assertRestoredHistory(tables: TableData[]) {
     "H06 cross-floor physical units and scoped document metadata",
   );
 
-  const audits = table("AUDIT_LOGS");
   const journals = groupBy(
     audits.filter(
       ({ ACTION, OUTCOME }) =>
@@ -256,6 +323,38 @@ export function assertRestoredHistory(tables: TableData[]) {
   const decisionOutcomes = [
     ...new Set(decisions.flat().map(({ outcome }) => outcome)),
   ].sort();
+  const markedDecisions = audits.flatMap((row) => {
+    if (row.ACTION !== completionEvent || row.OUTCOME !== "SUCCESS") return [];
+    const event = JSON.parse(row.METADATA ?? "{}");
+    if (
+      event.command?.action !== "DECIDE" ||
+      !event.command.decisions?.some(
+        (decision: { outcome: string; reason: string }) =>
+          decision.outcome === "TOLAK" &&
+          decision.reason.startsWith("WP02-H08 "),
+      )
+    )
+      return [];
+    return [{ row, version: Number(event.version) }];
+  });
+  requireFixture(
+    markedDecisions.length === 1 &&
+      markedDecisions.every(
+        ({ row, version }) =>
+          submissions.has(row.TARGET) &&
+          row.ACTIVE_ROLE === "URUS_SETIA_JK" &&
+          journals.get(row.TARGET)?.some((entry) => {
+            const signed = JSON.parse(entry.METADATA ?? "{}");
+            return (
+              entry.ACTIVE_ROLE === "PEGAWAI_PENANDATANGAN" &&
+              entry.ACTOR_ID !== row.ACTOR_ID &&
+              signed.version === version + 1 &&
+              signed.command?.action === "SIGN"
+            );
+          }),
+      ),
+    "H08 marked TOLAK outcome signed at the next version by a different officer",
+  );
   requireFixture(
     ["SK", "SKB", "TANGGUH", "TOLAK"].every((outcome) =>
       decisionOutcomes.includes(outcome),
@@ -442,6 +541,9 @@ export function assertRestoredHistory(tables: TableData[]) {
 
   return {
     mfaVerified: true,
+    h08CaseId: markedDecisions[0].row.TARGET!,
+    markedCorrectionRevisions: 3,
+    markedSignedRejections: 1,
     delegationDigests,
     bktDigests,
     decisionOutcomes,

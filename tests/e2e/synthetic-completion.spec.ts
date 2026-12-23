@@ -1,6 +1,7 @@
 import { expect, test } from "./browser-test";
 import { readFile } from "node:fs/promises";
 import { trainingPersonas } from "../../scripts/uat-preflight-kit";
+import { awaitDraftRequestBudget } from "./request-budget";
 
 test("applicant can open the closed training case and download both decision letters", async ({
   page,
@@ -254,11 +255,12 @@ test("officers complete a registered case through the browser", async ({
   test.skip(
     !filename || process.env.STAYLINK_COMPLETION_PARITY_UI_FLOW !== "true",
   );
-  test.setTimeout(150_000);
+  test.setTimeout(240_000);
   const { totp } = await import("../../apps/api/src/auth");
   const kit = JSON.parse(await readFile(filename!, "utf8")) as {
     accounts: {
       label: string;
+      id: string;
       role: string;
       email: string;
       password: string;
@@ -271,6 +273,22 @@ test("officers complete a registered case through the browser", async ({
     expect.arrayContaining(personas.map(({ label, role }) => ({ label, role }))),
   );
   expect(kit.accounts).toHaveLength(personas.length);
+  expect(process.env.STAYLINK_SYNTHETIC_BKT, "Apply the registered kit BKT setting").toBe("true");
+  expect(process.env.STAYLINK_SYNTHETIC_DISTRICT).toBe("SPU");
+  for (const [variable, label] of [
+    ["STAYLINK_SYNTHETIC_PIC_ID", "pic-spu"],
+    ["STAYLINK_SYNTHETIC_SUPERVISOR_ID", "ppsk"],
+    ["STAYLINK_PERSONAL_PIC_SPT_ID", "pic-spt"],
+    ["STAYLINK_PERSONAL_PIC_SPS_ID", "pic-sps"],
+  ]) {
+    expect(process.env[variable], `${variable} must match the registered kit`)
+      .toBe(kit.accounts.find((account) => account.label === label)?.id);
+  }
+  const technical = JSON.parse(process.env.STAYLINK_SYNTHETIC_COMPLETION_ASSIGNMENTS ?? "{}");
+  for (const label of ["perancang", "kejuruteraan", "urus-setia", "penandatangan", "kewangan", "rekod"]) {
+    const account = kit.accounts.find((entry) => entry.label === label)!;
+    expect(technical[account.role], `Completion appointment for ${label}`).toBe(account.id);
+  }
   const scenario = kit.scenarios.find((item) => item.submissionId);
   expect(scenario, "Use the private kit generated with the registered-case parity fixture").toBeDefined();
   const { submissionId, draftPath } = scenario!;
@@ -294,7 +312,7 @@ test("officers complete a registered case through the browser", async ({
     );
     await page.getByRole("button", { name: /^Log masuk$/i }).click();
     expect((await signedIn).status()).toBe(200);
-    await page.goto("/dashboard");
+    await page.waitForURL("**/dashboard");
     if (account.mfaSecretBase32) {
       await page
         .getByLabel("Kod pengesah 6 digit")
@@ -330,8 +348,19 @@ test("officers complete a registered case through the browser", async ({
           .locator("section.company-record")
           .filter({ has: page.getByText(submissionId, { exact: true }) });
   }
+  async function expectPicReferralReady(page: Page) {
+    const path = "/api/synthetic-portal";
+    const billing = await page.request.get(`${path}/reviews/${submissionId}/billing`);
+    expect(billing.status(), "The configured SPU PIC must have direct case access").toBe(200);
+    expect((await billing.json()).invoice, "The registered fixture must be settled").toMatchObject({ status: "SETTLED" });
+    const state = await page.request.get(`${path}/completion/${submissionId}`);
+    expect(state.status()).toBe(200);
+    const view = await state.json();
+    expect(view).toMatchObject({ version: 1, referral: null });
+    expect(view.bkt).toBeTruthy();
+  }
   async function act(page: Page, button: Locator) {
-    await expect(button).toBeEnabled();
+    await expect(button).toBeEnabled({ timeout: 20_000 });
     const result = page.waitForResponse(
       (response) =>
         response
@@ -363,6 +392,7 @@ test("officers complete a registered case through the browser", async ({
       "BKT latihan disahkan melalui pelayar.",
     );
     const pic = await login("pic-spu");
+    await expectPicReferralReady(pic);
     const review = caseCard(pic, true);
     await act(
       pic,
@@ -437,6 +467,9 @@ test("officers complete a registered case through the browser", async ({
     const settlement = "Simulasi rekonsiliasi kedua";
     const closure = "Tutup permohonan latihan";
     await expect(supervisorCase.getByRole("button", { name: settlement })).toHaveCount(0);
+    // The role-specific login allowance is separate from the shared API budget.
+    // Keep enough real requests for the final role sessions and decision download.
+    await awaitDraftRequestBudget(ppsk.request, 65);
     const finance = await login("kewangan");
     const financeCase = caseCard(finance);
     await act(finance, financeCase.getByRole("button", { name: settlement }));

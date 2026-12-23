@@ -172,6 +172,7 @@ async function readPostgres(
 export async function importPostgresLab(
   pool: OraclePool,
   source: string | undefined,
+  verifySource?: (tables: TableData[]) => void,
 ) {
   const { url, name } = sourceConfig(source);
   const tables = await pool.use(snapshotTables);
@@ -197,6 +198,7 @@ export async function importPostgresLab(
   } finally {
     await client.end();
   }
+  verifySource?.(data);
   return restoreOracleSnapshot(
     pool,
     assembleOracleSnapshot(`POSTGRESQL:${name}`, data),

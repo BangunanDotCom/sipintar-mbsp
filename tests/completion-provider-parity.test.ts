@@ -138,6 +138,12 @@ for (const { name, enabled } of variants) {
             capacity === "INDIVIDUAL"
               ? process.env.STAYLINK_COMPLETION_PARITY_KIT_DIR
               : undefined;
+          const historicalDecision = process.env.STAYLINK_WP02_H08 === "true";
+          if (historicalDecision && (oracle || capacity !== "INDIVIDUAL" || kitDirectory || !suffix)) {
+            throw Error(
+              "Generate H08 with a dedicated PostgreSQL individual fixture and no browser kit.",
+            );
+          }
           const browserAccounts: {
             label: string;
             id: string;
@@ -1070,6 +1076,9 @@ for (const { name, enabled } of variants) {
               kitDirectory &&
               process.env.STAYLINK_COMPLETION_PARITY_UI_FLOW === "true"
             ) {
+              const beforeBkt = await command(pic, 0, "REFER");
+              expect(beforeBkt.statusCode).toBe(409);
+              expect(beforeBkt.json().message).toBe("Rekod penerimaan BKT latihan dahulu.");
               await writeKit(draft, id);
               return;
             }
@@ -1491,7 +1500,7 @@ for (const { name, enabled } of variants) {
                     .toISOString()
                     .slice(0, 10),
                 }),
-                reason: "Keputusan mesyuarat latihan",
+                reason: historicalDecision ? "WP02-H08 Keputusan mesyuarat latihan" : "Keputusan mesyuarat latihan",
               }),
             );
             expect(
@@ -1559,6 +1568,9 @@ for (const { name, enabled } of variants) {
                 })
               ).statusCode,
             ).toBe(404);
+            // This fixture mode ends at a signed, downloadable decision.
+            // The regular parity suite continues through financial and archive regressions.
+            if (historicalDecision) return;
             expect((await command(recordsOfficer, 6, "CLOSE")).statusCode).toBe(409);
             expect(
               (

@@ -16,7 +16,7 @@ export const labSessionHash = createHash("sha256")
   .update("STL_LAB_SESSION_62")
   .digest("hex");
 
-export async function prepareOracleLab(env: NodeJS.ProcessEnv) {
+export async function prepareOracleLab(env: NodeJS.ProcessEnv, { grantsOnly = false } = {}) {
   const config = oracleConfig(env, "install");
   const runtime = oracleConfig(
     { ...env, ORACLE_USER: env.ORACLE_LAB_RUNTIME_USER },
@@ -345,6 +345,7 @@ export async function prepareOracleLab(env: NodeJS.ProcessEnv) {
           );
       }
     });
+    if (grantsOnly) return;
     await pool.transaction(async (connection) => {
       await connection.execute("LOCK TABLE STL_ROLES IN EXCLUSIVE MODE");
       for (const [id, label] of Object.entries(roles)) {

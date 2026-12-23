@@ -2,6 +2,8 @@ import { defineConfig } from "@playwright/test";
 
 const isolatedApi = process.env.STAYLINK_TEST_ISOLATED_API === "true";
 const httpsRehearsal = process.env.STAYLINK_HTTPS_REHEARSAL === "true";
+const isolatedTls =
+  httpsRehearsal && Boolean(process.env.STAYLINK_WP02_TLS_CERT);
 const baseURL =
   (isolatedApi && process.env.APP_ORIGIN) ||
   (httpsRehearsal
@@ -16,10 +18,13 @@ export default defineConfig({
   workers: 1,
   timeout: 45000,
   webServer:
-    isolatedApi && !httpsRehearsal
+    isolatedApi && (!httpsRehearsal || isolatedTls)
       ? {
-          command: "vite --config scripts/wp02/browser-vite.config.ts",
+          command: isolatedTls
+            ? "node node_modules/vite/bin/vite.js preview --config scripts/wp02/browser-vite.config.ts"
+            : "node node_modules/vite/bin/vite.js --config scripts/wp02/browser-vite.config.ts",
           url: baseURL,
+          ignoreHTTPSErrors: isolatedTls,
           reuseExistingServer: false,
         }
       : undefined,

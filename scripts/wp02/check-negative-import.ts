@@ -8,15 +8,19 @@ import {
 } from "../../apps/api/src/oracle/pool.js";
 import { exportOracleSnapshot } from "../oracle/snapshot.js";
 import { importPostgresLab } from "../oracle/import-postgres.js";
+import { assertRestoredHistory } from "./assert-restored-history.js";
 
 const [emptyProfile, populatedProfile] = process.argv.slice(2);
 const invalidSource = process.env.WP02_INVALID_POSTGRES_URL;
 const validSource = process.env.ORACLE_LAB_POSTGRES_URL;
+const accumulatedSource = process.env.WP02_ACCUMULATED_POSTGRES_URL;
 if (
   process.argv.length !== 4 ||
   !invalidSource ||
   !validSource ||
-  invalidSource === validSource
+  invalidSource === validSource ||
+  accumulatedSource === validSource ||
+  accumulatedSource === invalidSource
 )
   throw Error(
     "Provide two Oracle owner profiles, a valid source and a separate malformed synthetic source.",
@@ -35,13 +39,14 @@ async function rejectsWithoutWrites(
   source: string,
   message: RegExp,
   populated: boolean,
+  verifySource?: Parameters<typeof importPostgresLab>[2],
 ) {
   const before = await exportOracleSnapshot(pool);
   assert.equal(
     before.snapshot.tables.some(({ rows }) => rows.length > 0),
     populated,
   );
-  await assert.rejects(importPostgresLab(pool, source), message);
+  await assert.rejects(importPostgresLab(pool, source, verifySource), message);
   const after = await exportOracleSnapshot(pool);
   assert.equal(
     after.checksum,
@@ -65,10 +70,20 @@ try {
     /Semua jadual destinasi Oracle mesti kosong/,
     true,
   );
+  if (accumulatedSource) {
+    await rejectsWithoutWrites(
+      pools[0],
+      accumulatedSource,
+      /Canonical history inventory differs/,
+      false,
+      assertRestoredHistory,
+    );
+  }
   console.log(
     JSON.stringify({
       schemaDriftRejected: true,
       populatedTargetRejected: true,
+      ...(accumulatedSource && { accumulatedHistoryRejected: true }),
       destinationsUnchanged: true,
     }),
   );

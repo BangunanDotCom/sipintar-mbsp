@@ -2700,7 +2700,9 @@ describe("Issue 31 integrated synthetic portal", () => {
       process.env.STAYLINK_SYNTHETIC_PIC_ID = pic.id;
       process.env.STAYLINK_SYNTHETIC_SUPERVISOR_ID = ppsk.id;
       const other = await actor("PEMOHON");
-      const outsider = await actor("PIC_KAWASAN", "SPT");
+      // An officer without a district can never acquire K10 queue access.
+      // The SPT officers below exercise the distinct transferred-case policy.
+      const outsider = await actor("PIC_KAWASAN");
       const newDraft = await request(
         applicant,
         "/api/application-drafts",
@@ -2956,6 +2958,35 @@ describe("Issue 31 integrated synthetic portal", () => {
         expect((await request(unrelatedPic,movedReview+"/precheck")).statusCode).toBe(404);
         const targetPpsk = await actor("PPSK", "SPT");
         expect((await request(targetPpsk,movedReview+"/precheck")).statusCode).toBe(200);
+        const movedBilling = movedReview + "/billing";
+        const issue = { action: "ISSUE" };
+        const unregistered = await request(
+          targetPpsk, movedBilling, "POST", issue,
+        );
+        expect(unregistered.statusCode, unregistered.body).toBe(409);
+        expect(unregistered.json().message).toBe(
+          "Daftar keputusan sintetik dahulu.",
+        );
+        expect((await request(ppsk, movedBilling, "POST", issue)).statusCode).toBe(404);
+        for (const flag of ["false", undefined]) {
+          if (flag === undefined) delete process.env.STAYLINK_SYNTHETIC_CASE_TRANSFERS;
+          else process.env.STAYLINK_SYNTHETIC_CASE_TRANSFERS = flag;
+          const hidden = await request(targetPpsk, movedBilling, "POST", issue);
+          expect(hidden.statusCode).toBe(404);
+          const missing = await request(
+            targetPpsk, `${reviewList}/${randomUUID()}/billing`, "POST", issue,
+          );
+          expect(missing.statusCode).toBe(404);
+          expect(hidden.json()).toEqual(missing.json());
+          expect((await request(ppsk, movedBilling, "POST", issue)).statusCode).toBe(404);
+          const baseline = await request(ppsk, `${reviewList}/${first}/billing`, "POST", issue);
+          expect(baseline.statusCode, baseline.body).toBe(409);
+          expect(baseline.json().message).toBe("Daftar keputusan sintetik dahulu.");
+          expect(await db.syntheticInvoiceVersion.count({
+            where: { submissionId: { in: [first, movable.id] } },
+          })).toBe(0);
+        }
+        process.env.STAYLINK_SYNTHETIC_CASE_TRANSFERS = "true";
         const received = await request(newPic, reviewList + "?search=" + movable.id);
         expect(received.statusCode).toBe(200);
         expect(received.json().reviews.map(({id}:{id:string})=>id)).toEqual([movable.id]);
@@ -3035,7 +3066,7 @@ describe("Issue 31 integrated synthetic portal", () => {
       const correction = {
         action: "REQUEST_CORRECTION",
         version: 1,
-        reason: "Kemaskini latihan.",
+        reason: "WP02-H05-1 Kemaskini latihan.",
       };
       expect(
         (await request(ppsk, firstPath, "POST", correction)).statusCode,
@@ -3104,7 +3135,7 @@ describe("Issue 31 integrated synthetic portal", () => {
       );
       const returnedAgain = await request(pic, intermediatePath, "POST", {
         ...correction,
-        reason: "Semakan kedua memerlukan pembetulan latihan.",
+        reason: "WP02-H05-2 Semakan kedua memerlukan pembetulan latihan.",
       });
       expect(returnedAgain.statusCode, returnedAgain.body).toBe(200);
       const revised = await request(
