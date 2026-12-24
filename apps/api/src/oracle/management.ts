@@ -1,3 +1,4 @@
+import { authorityDenialActions } from "../synthetic-authority-denial.js";
 import { randomUUID } from "node:crypto";
 import type { AuditLog, Prisma } from "@prisma/client";
 import type {
@@ -117,9 +118,9 @@ export function createOracleManagementRepository(
     auditHistory: (userId) =>
       pool.use(async (connection) => {
         const where = userId
-          ? `WHERE L.ACTOR_ID=:userId OR (L.ACTION='AREA_REASSIGNED' AND EXISTS (
+          ? `WHERE L.ACTION NOT IN (:k21, :k22) AND (L.ACTOR_ID=:userId OR (L.ACTION='AREA_REASSIGNED' AND EXISTS (
         SELECT 1 FROM ${assignments} A JOIN ${areas} R ON R.ID=A.AREA_ID WHERE A.ASSIGNED_BY=:userId AND R.ID=L.TARGET
-      ))`
+      )))`
           : "";
         const result = await queryRows<AuditRow>(
           connection,
@@ -127,7 +128,7 @@ export function createOracleManagementRepository(
           L.ACTION AS "action", L.TARGET AS "target", L.OUTCOME AS "outcome",
           L.METADATA AS "metadata", L.CREATED_AT AS "createdAt"
           FROM ${logs} L ${where} ORDER BY L.CREATED_AT DESC, L.ID DESC FETCH FIRST 100 ROWS ONLY`,
-          userId ? { userId } : {},
+          userId ? { userId, k21: authorityDenialActions.K21, k22: authorityDenialActions.K22 } : {},
         );
         return result.map((row) => ({
           ...row,

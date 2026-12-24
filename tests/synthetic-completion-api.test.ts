@@ -2,18 +2,27 @@ import { scanBktAttachment } from "../apps/api/src/bkt-scan-worker";
 import type { Prisma } from "@prisma/client";
 import { deliverTrainingReminders } from "../apps/api/src/training-reminders";
 import { afterAll, expect, it, vi } from "vitest";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { reconcileSyntheticLedger } from "../apps/api/src/synthetic-financial-reconciliation";
 import { reconcileInvoiceVersions } from "../apps/api/src/synthetic-invoice-versions";
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { buildApp } from "../apps/api/src/app";
 import { totp } from "../apps/api/src/auth";
 import { db } from "../apps/api/src/core";
+import { legacyFirstPayment } from "../apps/api/src/synthetic-portal-billing";
 import { caseDistrict } from "../apps/api/src/synthetic-review-routing";
 import { technicalReferralDeadline } from "../packages/shared/src/synthetic-completion";
 import { inspectDemoHost } from "../apps/api/src/demo-host-config.mjs";
+import { authorityDenialActions } from "../apps/api/src/synthetic-authority-denial";
+import { verifyWp02NegativeControls } from "./helpers/wp02-negative-controls";
 
 const kitFile = process.env.STAYLINK_COMPLETION_KIT_FILE;
+const f06 = process.env.STAYLINK_WP02_F06_STAGE === "true";
+const negativeControls = process.env.STAYLINK_WP02_F06_NEGATIVE === "true";
+if (negativeControls && (!f06 || !kitFile)) {
+  throw new Error("WP02 negative controls require F06 staging and a private Completion kit.");
+}
 const root = "/api/synthetic-portal";
 type Credentials = {
   id: string;
@@ -41,6 +50,8 @@ it.runIf(Boolean(kitFile))(
       accounts: Credentials[];
       scenarios: { id: string; draftPath: string }[];
     };
+    const checkpoints: Record<string, string> = {};
+    const personaId = (label: string) => kit.accounts.find((account) => account.label === label)!.id;
     const flags = ["STAYLINK_SYNTHETIC_REOPEN","STAYLINK_SYNTHETIC_BKT","STAYLINK_SYNTHETIC_BKT_ATTACHMENTS","STAYLINK_SYNTHETIC_RECORDS","STAYLINK_SYNTHETIC_REMINDERS","STAYLINK_SYNTHETIC_LEDGER_BACKFILL","STAYLINK_SYNTHETIC_FINANCIAL_ADJUSTMENTS"] as const;
     const originalFlags = flags.map((key)=>process.env[key]);
     for (const key of flags) process.env[key]="true";
@@ -1372,7 +1383,7 @@ it.runIf(Boolean(kitFile))(
           payload:{version:closeVersion-1,command:{action:"CLOSE"}}});
         return { cloneId, receipt, close };
       };
-      {
+      exceptionalReopen: {
         // K13: exceptional reopening on a clone of the closed journey case.
         // Three ordinary requests are used up through the live endpoints, then
         // an exceptional request needs a written justification and the
@@ -1430,6 +1441,17 @@ it.runIf(Boolean(kitFile))(
         expect(queue.statusCode,queue.body).toBe(200);
         expect(queue.json().items).toContainEqual({id:cloneId,kind:"EXCEPTIONAL_REOPEN"});
         expect((await app.inject({remoteAddress:"192.0.2.86",url:root+"/completion/authority/queue",headers:ppsk})).statusCode).toBe(404);
+        if (f06) {
+          const controls = await db.auditLog.findMany({
+            where: { action: "SYNTHETIC_ARCHIVE_CONTROL", target: cloneId },
+            orderBy: { createdAt: "asc" },
+          });
+          expect(controls.slice(-2).map(({ actorId, activeRole }) => [actorId, activeRole])).toEqual([
+            [personaId("ppsk"), "PPSK"], [personaId("rekod"), "REKOD"],
+          ]);
+          checkpoints.reopen = cloneId;
+          break exceptionalReopen;
+        }
         const decision = {version,action:"APPROVE_EXCEPTIONAL_REOPEN",reason:"Diluluskan oleh Pengarah latihan."};
         // Records cannot decide an exceptional request, nor use an ordinary decision for it.
         expect((await post(recordsOfficer,decision)).statusCode).toBe(403);
@@ -1469,7 +1491,7 @@ it.runIf(Boolean(kitFile))(
         expect(summary.json().register).toMatchObject({exceptionalRequests:1,exceptionalReviewed:1,exceptionalApproved:1,exceptionalRejected:0});
         expect(summary.json().register.reopenRejected).toBeGreaterThanOrEqual(3);
       }
-      {
+      financialWaiver: {
         // K14/K21: a fully reversed stage blocks closure until it is cleared by
         // recollection and/or an approved waiver (PPSK proposes, KEWANGAN
         // reviews, the authorised financial officer decides); the closure
@@ -1509,6 +1531,17 @@ it.runIf(Boolean(kitFile))(
         const pendingQueue = await app.inject({url:root+"/completion/authority/queue",headers:seniorFinance});
         expect(pendingQueue.statusCode,pendingQueue.body).toBe(200);
         expect(pendingQueue.json().items).toContainEqual({id:cloneId,kind:"WAIVER"});
+        if (f06) {
+          const waiverHistory = await db.auditLog.findMany({
+            where: { action: "SYNTHETIC_FINANCIAL_WAIVER", target: cloneId },
+            orderBy: { createdAt: "asc" },
+          });
+          expect(waiverHistory.slice(-2).map(({ actorId, activeRole }) => [actorId, activeRole])).toEqual([
+            [personaId("ppsk"), "PPSK"], [personaId("kewangan"), "KEWANGAN"],
+          ]);
+          checkpoints.waiver = cloneId;
+          break financialWaiver;
+        }
         const approved = await waive(seniorFinance,{action:"APPROVE",waiverId:second.waiverId,reason:"Diluluskan oleh pegawai kewangan berkuasa."});
         expect(approved.statusCode,approved.body).toBe(200);
         expect(approved.json().balances.find(({stage}:{stage:number})=>stage===2))
@@ -1730,7 +1763,7 @@ it.runIf(Boolean(kitFile))(
         expect((await db.$transaction((tx)=>reconcileInvoiceVersions(tx,legacy,false))).conflicts).toEqual([{stage:2,version:1,reason:"NO_SOURCE"}]);
       }
 
-      {
+      registeredTransfer: {
         // K10: transfer of a registered case. The source PPSK requests; a
         // different PPSK appointed in the destination district (with MFA)
         // accepts. The reference number, journal and SLA clocks are kept; the
@@ -1767,6 +1800,24 @@ it.runIf(Boolean(kitFile))(
         await db.syntheticFinancialEntry.createMany({data:[
           {submissionId:moving,invoiceId,stage:1,event:"INVOICE",amountSen:5000},
           {submissionId:moving,invoiceId,stage:1,event:"RECEIPT",amountSen:5000}]});
+        if (f06) {
+          // The billing view replays audit events; the transfer fixture also
+          // needs that trail alongside its version and financial entry rows.
+          const source = await db.$transaction((tx) => legacyFirstPayment(tx, id));
+          const paidInvoice = source.invoices.at(-1)!;
+          const settlement = source.settlements[0];
+          const mover = await db.syntheticSubmission.findUniqueOrThrow({ where: { id: moving } });
+          expect(paidInvoice.amountSen).toBe(5000);
+          expect(settlement.invoiceId).toBe(paidInvoice.id);
+          await db.auditLog.createMany({ data: [
+            { target: moving, action: "SYNTHETIC_PORTAL_INVOICE_ISSUED",
+              actorId: accountOf("ppsk"), activeRole: "PPSK",
+              metadata: { ...paidInvoice, id: invoiceId, submissionId: moving, caseId: mover.draftId } },
+            { target: moving, action: "SYNTHETIC_PORTAL_INVOICE_SETTLED",
+              actorId: accountOf("kewangan"), activeRole: "KEWANGAN",
+              metadata: { ...settlement, invoiceId, eventId: invoiceId, providerReference: `SYNTHETIC-${invoiceId}` } },
+          ] });
+        }
         const flag = process.env.STAYLINK_SYNTHETIC_REGISTERED_TRANSFERS;
         process.env.STAYLINK_SYNTHETIC_CASE_TRANSFERS = "true";
         delete process.env.STAYLINK_SYNTHETIC_REGISTERED_TRANSFERS;
@@ -1807,6 +1858,16 @@ it.runIf(Boolean(kitFile))(
           expect(offered.json()).toMatchObject({phase:"REGISTERED",status:"PENDING",source_officer_id:accountOf("ppsk"),
             target_officer_id:accountOf("ppsk-spt"),requested_by:accountOf("ppsk")});
           const transferId = offered.json().id;
+          if (f06) {
+            checkpoints.transfer = transferId;
+            checkpoints.moving = moving;
+            const rejectedCase = await fixture(0);
+            const rejectedOffer = await offer(rejectedCase, ppsk);
+            expect(rejectedOffer.statusCode, rejectedOffer.body).toBe(200);
+            checkpoints.rejectTransfer = rejectedOffer.json().id;
+            checkpoints.rejectCase = rejectedCase;
+            break registeredTransfer;
+          }
           const decision = root + "/case-transfers/" + transferId + "/decision";
           const accept = (headers: typeof owner) => app.inject({method:"POST",url:decision,headers,
             payload:{version:1,action:"ACCEPT",reason:"Diterima oleh PPSK daerah sasaran"}});
@@ -1875,6 +1936,108 @@ it.runIf(Boolean(kitFile))(
           else process.env.STAYLINK_SYNTHETIC_REGISTERED_TRANSFERS = flag;
         }
       }
+      if (f06) {
+        expect(Object.keys(checkpoints).sort()).toEqual([
+          "moving", "rejectCase", "rejectTransfer", "reopen", "transfer", "waiver",
+        ]);
+        async function submitScenario(label: string, withRevision = false) {
+          const scenario = kit.scenarios.find(({ id }) => id === label)!;
+          const draftId = scenario.draftPath.split("/")[3];
+          const url = root + "/drafts/" + draftId;
+          const draftState = await app.inject({ url, headers: owner });
+          expect(draftState.statusCode).toBe(200);
+          const clean = await app.inject({
+            method: "POST", url: url + "/evidence", headers: owner,
+            payload: { version: draftState.json().draftVersion, verdict: "CLEAN" },
+          });
+          expect(clean.statusCode, clean.body).toBe(200);
+          async function submit(previousId: string | null) {
+            const { draftVersion, declaration, policyFingerprint } =
+              (await app.inject({ url, headers: owner })).json();
+            const submitted = await app.inject({
+              method: "POST", url: url + "/submit", headers: owner,
+              payload: { version: draftVersion, declarationVersion: declaration.version,
+                policyFingerprint, accepted: true, key: randomUUID(), previousId },
+            });
+            expect(submitted.statusCode, submitted.body).toBe(200);
+            return { id: submitted.json<{ id: string }>().id, draftVersion };
+          }
+          const original = await submit(null);
+          if (!withRevision) return original.id;
+          const returned = await app.inject({
+            method: "POST", url: root + "/reviews/" + original.id, headers: pic,
+            payload: { action: "REQUEST_CORRECTION", version: 1, reason: "Pembetulan sintetik WP02-F06." },
+          });
+          expect(returned.statusCode, returned.body).toBe(200);
+          const edited = await app.inject({
+            method: "PATCH", url: "/api/application-drafts/" + draftId, headers: owner,
+            payload: { capacity: "INDIVIDUAL", version: original.draftVersion, notes: "Versi sintetik disemak." },
+          });
+          expect(edited.statusCode, edited.body).toBe(200);
+          checkpoints.predecessor = original.id;
+          return (await submit(original.id)).id;
+        }
+        checkpoints["district-spt"] = await submitScenario("district-spt");
+        checkpoints["district-sps"] = await submitScenario("district-sps");
+        checkpoints.revised = await submitScenario("multiple-units", true);
+        const offered = await app.inject({
+          method: "POST", url: root + "/case-transfers", headers: ppsk,
+          payload: { submissionId: checkpoints.revised, expectedVersion: 0,
+            sourceDistrict: "SPU", targetDistrict: "SPT",
+            targetOfficerId: kit.accounts.find(({label}) => label === "pic-spt")!.id,
+            reason: "Pindah serahan yang dibetulkan untuk latihan WP02-F06" },
+        });
+        expect(offered.statusCode, offered.body).toBe(200);
+        expect(offered.json()).toMatchObject({ phase: "PRE_REGISTRATION", status: "PENDING" });
+        checkpoints.picTransfer = offered.json().id;
+        if (negativeControls) {
+          const actor = (label: string, headers: typeof owner) => {
+            const account = kit.accounts.find((item) => item.label === label)!;
+            return { id: account.id, role: account.role, headers };
+          };
+          await verifyWp02NegativeControls(app, {
+            waiver: checkpoints.waiver, reopen: checkpoints.reopen,
+            companyDraft: kit.scenarios.find(({ id }) => id === "company-active")!.draftPath.split("/")[3],
+          }, {
+            supervisor: actor("ppsk", ppsk), finance: actor("kewangan", finance), records: actor("rekod", recordsOfficer),
+            senior: actor("kewangan-kanan", seniorFinance), director: actor("pengarah", director),
+            representative: actor("wakil", other),
+          }, join(dirname(kitFile!), "wp02-f06-negative.json"));
+          const protectedEvents = Object.values(authorityDenialActions);
+          const mandatory = await db.auditLog.findMany({
+            where: { action: { in: protectedEvents }, target: { in: [checkpoints.waiver, checkpoints.reopen] }, outcome: "DENIED" },
+          });
+          expect(mandatory).toEqual(expect.arrayContaining([
+            expect.objectContaining({
+              actorId: personaId("ppsk"), action: authorityDenialActions.K22, target: checkpoints.reopen,
+              metadata: expect.objectContaining({ classification: "JUSTIFICATION_REQUIRED" }),
+            }),
+            ...protectedEvents.map((action) => expect.objectContaining({
+              action, metadata: expect.objectContaining({ classification: "REVIEW_REQUIRED" }),
+            })),
+          ]));
+          const shortJustification = await app.inject({
+            method: "POST", url: root + "/completion/" + checkpoints.reopen + "/records", headers: ppsk,
+            payload: { action: "REQUEST_EXCEPTIONAL_REOPEN", version: 0, reason: "Pendek" },
+          });
+          expect(shortJustification.statusCode).toBe(400);
+          const auditAdmin = await signIn("pentadbir");
+          const personalHistory = await app.inject({ url: "/api/audit", headers: ppsk });
+          const restrictedHistory = await app.inject({ url: "/api/audit", headers: auditAdmin });
+          expect(personalHistory.statusCode).toBe(200);
+          expect(restrictedHistory.statusCode).toBe(200);
+          expect(personalHistory.json().some(({ action }: { action: string }) =>
+            protectedEvents.some((event) => event === action))).toBe(false);
+          expect(restrictedHistory.json()).toEqual(expect.arrayContaining([
+            expect.objectContaining({
+              actorId: personaId("ppsk"), action: authorityDenialActions.K22, target: checkpoints.reopen,
+              outcome: "DENIED", metadata: expect.objectContaining({ classification: "JUSTIFICATION_REQUIRED" }),
+            }),
+          ]));
+        }
+        await writeFile(join(dirname(kitFile!), "wp02-f06.json"),
+          JSON.stringify({ ...checkpoints, registeredSpu: id }), { mode: 0o600, flag: "wx" });
+      }
     } finally {
       await app.close();
       flags.forEach((key,index)=>{
@@ -1883,7 +2046,7 @@ it.runIf(Boolean(kitFile))(
       });
     }
   },
-  150_000,
+  negativeControls ? 240_000 : 150_000,
 );
 
 afterAll(async () => {

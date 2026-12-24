@@ -15,6 +15,7 @@ export type StaffScope =
   | { globalOnly: true };
 
 export type AuditWrite = {
+  id?: string;
   actorId?: string | null;
   activeRole?: string | null;
   action: string;

@@ -2694,12 +2694,15 @@ describe("Issue 31 integrated synthetic portal", () => {
 
   it.runIf(enabled)(
     "isolates roles and drafts and persists the correction-to-reconciliation journey",
+    { timeout: 60_000 },
     async () => {
       const { createHmac } = await import("node:crypto");
       process.env.STAYLINK_SYNTHETIC_PIC_ID = pic.id;
       process.env.STAYLINK_SYNTHETIC_SUPERVISOR_ID = ppsk.id;
       const other = await actor("PEMOHON");
-      const outsider = await actor("PIC_KAWASAN", "SPT");
+      // An officer without a district can never acquire K10 queue access.
+      // The SPT officers below exercise the distinct transferred-case policy.
+      const outsider = await actor("PIC_KAWASAN");
       const newDraft = await request(
         applicant,
         "/api/application-drafts",
@@ -2862,7 +2865,33 @@ describe("Issue 31 integrated synthetic portal", () => {
       try {
         expect((await request(pic,movedReview+"/precheck")).statusCode).toBe(200);
         expect((await request(newPic,movedReview+"/precheck")).statusCode).toBe(404);
-        expect((await request(newPic,reviewList)).statusCode).toBe(404);
+        // Fresh PICs share the district queue for existing registered transfers (K10).
+        // Neither can see a pre-registration case assigned to someone else.
+        const before = await request(unrelatedPic, reviewList);
+        expect([200, 404]).toContain(before.statusCode);
+        const beforeIds = before.statusCode === 200
+          ? before.json().reviews.map(({ id }: { id: string }) => id)
+          : [];
+        if (before.statusCode === 200) {
+          expect(beforeIds.length).toBeGreaterThan(0);
+          const registered = await db.$queryRaw<{ id: string }[]>`
+            SELECT current.id
+            FROM synthetic_submissions current
+            JOIN LATERAL (
+              SELECT transfer.phase, transfer.target_district
+              FROM synthetic_submissions revision
+              JOIN synthetic_case_transfers transfer ON transfer.submission_id = revision.id
+              WHERE revision."draftId" = current."draftId" AND transfer.status = 'ACCEPTED'
+              ORDER BY revision."draftVersion" DESC, transfer.version DESC LIMIT 1
+            ) assignment ON true
+            WHERE assignment.phase = 'REGISTERED' AND assignment.target_district = 'SPT'
+          `;
+          expect(registered.map(({ id }) => id)).toEqual(expect.arrayContaining(beforeIds));
+        }
+        expect(beforeIds).not.toContain(movable.id);
+        const recipientBefore = await request(newPic, reviewList);
+        expect(recipientBefore.statusCode).toBe(before.statusCode);
+        expect(recipientBefore.json()).toEqual(before.json());
         expect((await request(pic,transferPath,"POST",offer)).statusCode).toBe(403);
         expect((await request(ppsk,transferPath,"POST",{...offer,sourceDistrict:"SPT"})).statusCode).toBe(403);
         await db.$executeRaw`CREATE FUNCTION transfer_rollback_fixture() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -2929,11 +2958,44 @@ describe("Issue 31 integrated synthetic portal", () => {
         expect((await request(unrelatedPic,movedReview+"/precheck")).statusCode).toBe(404);
         const targetPpsk = await actor("PPSK", "SPT");
         expect((await request(targetPpsk,movedReview+"/precheck")).statusCode).toBe(200);
-        expect((await request(newPic,reviewList)).json().reviews.map((r:{id:string})=>r.id)).toEqual([movable.id]);
+        const movedBilling = movedReview + "/billing";
+        const issue = { action: "ISSUE" };
+        const unregistered = await request(
+          targetPpsk, movedBilling, "POST", issue,
+        );
+        expect(unregistered.statusCode, unregistered.body).toBe(409);
+        expect(unregistered.json().message).toBe(
+          "Daftar keputusan sintetik dahulu.",
+        );
+        expect((await request(ppsk, movedBilling, "POST", issue)).statusCode).toBe(404);
+        for (const flag of ["false", undefined]) {
+          if (flag === undefined) delete process.env.STAYLINK_SYNTHETIC_CASE_TRANSFERS;
+          else process.env.STAYLINK_SYNTHETIC_CASE_TRANSFERS = flag;
+          const hidden = await request(targetPpsk, movedBilling, "POST", issue);
+          expect(hidden.statusCode).toBe(404);
+          const missing = await request(
+            targetPpsk, `${reviewList}/${randomUUID()}/billing`, "POST", issue,
+          );
+          expect(missing.statusCode).toBe(404);
+          expect(hidden.json()).toEqual(missing.json());
+          expect((await request(ppsk, movedBilling, "POST", issue)).statusCode).toBe(404);
+          const baseline = await request(ppsk, `${reviewList}/${first}/billing`, "POST", issue);
+          expect(baseline.statusCode, baseline.body).toBe(409);
+          expect(baseline.json().message).toBe("Daftar keputusan sintetik dahulu.");
+          expect(await db.syntheticInvoiceVersion.count({
+            where: { submissionId: { in: [first, movable.id] } },
+          })).toBe(0);
+        }
+        process.env.STAYLINK_SYNTHETIC_CASE_TRANSFERS = "true";
+        const received = await request(newPic, reviewList + "?search=" + movable.id);
+        expect(received.statusCode).toBe(200);
+        expect(received.json().reviews.map(({id}:{id:string})=>id)).toEqual([movable.id]);
         const unmatched = await request(newPic, reviewList + "?search=" + randomUUID());
         expect(unmatched.statusCode).toBe(200);
         expect(unmatched.json().reviews).toEqual([]);
-        expect((await request(unrelatedPic,reviewList)).statusCode).toBe(404);
+        const unrelatedAfter = await request(unrelatedPic, reviewList);
+        expect(unrelatedAfter.statusCode).toBe(before.statusCode);
+        expect(unrelatedAfter.json()).toEqual(before.json());
         expect((await request(newPic,movedReview+"/precheck","POST",{
           mode:"MANUAL", version:1,reason:"Tugasan diterima dan sudah disemak.",
         })).statusCode).toBe(200);
@@ -2946,9 +3008,24 @@ describe("Issue 31 integrated synthetic portal", () => {
           ...movable,id:randomUUID(),key:randomUUID(),previousId:movable.id,draftVersion:movable.draftVersion+1,
           snapshot:movable.snapshot as Prisma.InputJsonValue,
         }});
-        expect((await request(newPic,reviewList)).json().reviews.map((r:{id:string})=>r.id)).toEqual([corrected.id]);
+        const revisions = await request(newPic, reviewList + "?search=" + corrected.id);
+        expect(revisions.statusCode).toBe(200);
+        expect(revisions.json().reviews.map(({id}:{id:string})=>id)).toEqual([corrected.id]);
         expect((await request(newPic,movedReview+"/precheck")).statusCode).toBe(404);
         expect((await request(newPic,`${reviewList}/${corrected.id}/comparison`)).statusCode).toBe(200);
+        const southPic = await actor("PIC_KAWASAN", "SPS");
+        const secondOffer = await request(targetPpsk, transferPath, "POST", {
+          ...offer, submissionId: corrected.id, sourceDistrict: "SPT", targetDistrict: "SPS",
+          targetOfficerId: southPic.id,
+        });
+        expect(secondOffer.statusCode, secondOffer.body).toBe(200);
+        const rejected = await request(southPic, `${transferPath}/${secondOffer.json().id}/decision`, "POST", {
+          version: 1, action: "REJECT", reason: "Tolak serah tugas latihan.",
+        });
+        expect(rejected.statusCode, rejected.body).toBe(200);
+        expect(rejected.json().status).toBe("REJECTED");
+        expect(await db.$transaction((tx) => caseDistrict(tx, corrected.id))).toBe("SPT");
+        expect((await request(southPic, `${reviewList}/${corrected.id}/precheck`)).statusCode).toBe(404);
         delete process.env.STAYLINK_SYNTHETIC_CASE_TRANSFERS;
         expect((await request(pic,`${reviewList}/${corrected.id}/precheck`)).statusCode).toBe(404);
       } finally {
@@ -2975,8 +3052,9 @@ describe("Issue 31 integrated synthetic portal", () => {
           expect.objectContaining({version:1,result:expect.objectContaining({source:"MANUAL"})}),
         ]),
       );
-      const current = (await request(pic, `${root}/reviews`)).json().reviews.find((r: {id:string}) => r.id === first);
-      expect(current).toMatchObject({version:1,status:"SUBMITTED"});
+      const submitted = await request(pic, `${root}/reviews?search=${first}`);
+      expect(submitted.statusCode, submitted.body).toBe(200);
+      expect(submitted.json().reviews).toMatchObject([{id:first,version:1,status:"SUBMITTED"}]);
 
       expect(
         (
@@ -2988,7 +3066,7 @@ describe("Issue 31 integrated synthetic portal", () => {
       const correction = {
         action: "REQUEST_CORRECTION",
         version: 1,
-        reason: "Kemaskini latihan.",
+        reason: "WP02-H05-1 Kemaskini latihan.",
       };
       expect(
         (await request(ppsk, firstPath, "POST", correction)).statusCode,
@@ -3036,9 +3114,9 @@ describe("Issue 31 integrated synthetic portal", () => {
         if (previousReminderFlag === undefined) delete process.env.STAYLINK_SYNTHETIC_REMINDERS;
         else process.env.STAYLINK_SYNTHETIC_REMINDERS = previousReminderFlag;
       }
-      const second = next.json().id as string;
-      const secondPath = `${root}/reviews/${second}`;
-      const comparison = await request(pic, secondPath + "/comparison");
+      const intermediate = next.json().id as string;
+      const intermediatePath = `${root}/reviews/${intermediate}`;
+      const comparison = await request(pic, intermediatePath + "/comparison");
       expect(comparison.statusCode, comparison.body).toBe(200);
       expect(comparison.json()).toMatchObject({
         previous: { draftVersion: version, floorCount: 2, unitCount: 1 },
@@ -3050,11 +3128,36 @@ describe("Issue 31 integrated synthetic portal", () => {
         unitChanges: [],
       });
       expect(
-        (await request(applicant, secondPath + "/comparison")).statusCode,
+        (await request(applicant, intermediatePath + "/comparison")).statusCode,
       ).toBe(403);
       expect((await request(pic, firstPath + "/comparison")).statusCode).toBe(
         404,
       );
+      const returnedAgain = await request(pic, intermediatePath, "POST", {
+        ...correction,
+        reason: "WP02-H05-2 Semakan kedua memerlukan pembetulan latihan.",
+      });
+      expect(returnedAgain.statusCode, returnedAgain.body).toBe(200);
+      const revised = await request(
+        applicant,
+        `/api/application-drafts/${id}`,
+        "PATCH",
+        { capacity: "INDIVIDUAL", version: reedited.json().version, notes: "Pembetulan kedua." },
+      );
+      expect(revised.statusCode, revised.body).toBe(200);
+      const finalRevision = await request(applicant, `${path}/submit`, "POST", {
+        ...submit,
+        version: revised.json().version,
+        key: randomUUID(),
+        previousId: intermediate,
+      });
+      expect(finalRevision.statusCode, finalRevision.body).toBe(200);
+      const second = finalRevision.json().id as string;
+      const secondPath = `${root}/reviews/${second}`;
+      expect(await db.syntheticSubmission.findUnique({
+        where: { id: second }, select: { draftId: true, previousId: true },
+      })).toEqual({ draftId: id, previousId: intermediate });
+      expect((await request(pic, intermediatePath + "/comparison")).statusCode).toBe(404);
       const matched = await request(
         pic,
         `${root}/reviews?view=submitted&search=${second.slice(0, 8)}`,
@@ -3075,7 +3178,9 @@ describe("Issue 31 integrated synthetic portal", () => {
       expect(
         (await request(pic, firstPath, "POST", correction)).statusCode,
       ).toBe(404);
-      const reviews = (await request(pic, `${root}/reviews`)).json().reviews;
+      const revisedList = await request(pic, `${root}/reviews?search=${second}`);
+      expect(revisedList.statusCode, revisedList.body).toBe(200);
+      const reviews = revisedList.json().reviews;
       expect(
         reviews.find((row: { id: string }) => row.id === second),
       ).toMatchObject({
@@ -3106,7 +3211,8 @@ describe("Issue 31 integrated synthetic portal", () => {
         where: { id: document.id },
         data: { scanStatus: "FAILED" },
       });
-      const restricted = await request(pic, `${root}/reviews`);
+      const restricted = await request(pic, `${root}/reviews?search=${second}`);
+      expect(restricted.statusCode, restricted.body).toBe(200);
       expect(
         restricted
           .json()
@@ -3219,7 +3325,7 @@ describe("Issue 31 integrated synthetic portal", () => {
       expect(applicantDashboard.statusCode).toBe(200);
       expect(applicantDashboard.json().notifications.filter(
         (row: { type: string }) => row.type === "SYNTHETIC_REVIEW",
-      )).toHaveLength(3);
+      )).toHaveLength(4);
       const otherDashboard = await request(other, "/api/dashboard");
       expect(otherDashboard.statusCode).toBe(200);
       expect(otherDashboard.json().notifications.filter(
@@ -3355,8 +3461,9 @@ describe("Issue 31 integrated synthetic portal", () => {
           },
         ],
       };
+      const fixturePrefix = randomUUID().slice(0, 8);
       const records = Array.from({ length: 25 }, (_, index) => ({
-        id: randomUUID(),
+        id: fixturePrefix + randomUUID().slice(8),
         draftId: randomUUID(),
         actorId: applicant.id,
         draftVersion: 1,
@@ -3384,7 +3491,7 @@ describe("Issue 31 integrated synthetic portal", () => {
         })),
       });
       await db.syntheticSubmission.createMany({ data: records });
-      const queue = `${root}/reviews?view=action`;
+      const queue = `${root}/reviews?view=action&search=${fixturePrefix}`;
       expect(
         (await request(pic, `${queue}&cursor=bad_cursor`)).statusCode,
       ).toBe(400);
@@ -3396,6 +3503,8 @@ describe("Issue 31 integrated synthetic portal", () => {
         `${queue}&cursor=${first.json().nextCursor}`,
       );
       expect(next.statusCode, next.body).toBe(200);
+      expect(next.json().reviews).toHaveLength(3);
+      expect(next.json().nextCursor).toBeNull();
       const seen = [first, next].flatMap((response) =>
         response.json().reviews.map((row: { id: string }) => row.id),
       );

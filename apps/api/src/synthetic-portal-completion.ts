@@ -39,6 +39,8 @@ import {
 } from "../../../packages/shared/src/synthetic-completion.js";
 import { applicant } from "./application-drafts.js";
 import { authorize, fail, session } from "./auth.js";
+import { denyAuthority, withAuthorityDenialAudit } from "./synthetic-authority-denial.js";
+import type { AuthSession } from "./auth-repository.js";
 import { firstPaymentSettled } from "./synthetic-portal-billing.js";
 import { syntheticPaymentStanding } from "./synthetic-financial-adjustments.js";
 import {
@@ -542,9 +544,10 @@ function registerCompletion(api: FastifyInstance, config: Config) {
   // decisions); PPSK requests. K13: exceptional requests are decided by the
   // configured higher-level role. PIC keeps read-only access to its district.
   const exceptionRole = exceptionalReopenRole();
-  async function recordsOfficer(req:FastifyRequest) {
+  async function recordsOfficer(req:FastifyRequest, observe?: (actor: AuthSession) => void) {
     if (!recordsEnabled) fail(404, "Daftar rekod latihan tidak tersedia.");
     const initial = await session(req, true, syntheticAuth());
+    observe?.(initial);
     if (initial.activeRole === "REKOD") {
       const { officer, role } = await assigned(req);
       if (role !== "REKOD") fail(404, "Daftar rekod latihan tidak tersedia.");
@@ -665,46 +668,50 @@ function registerCompletion(api: FastifyInstance, config: Config) {
       return recordView(overlay, officer);
     },{isolationLevel:"RepeatableRead"});
   });
-  api.post("/completion/:id/records", {bodyLimit:4096}, async (req) => {
-    const officer = await recordsOfficer(req);
-    const {id} = idParam.parse(req.params);
-    const input = z.union([recordAction, reopenDecision, exceptionalReopenRequest, exceptionalReopenReview, exceptionalReopenDecision]).parse(req.body);
-    const approving = input.action === "APPROVE_REOPEN" || input.action === "APPROVE_EXCEPTIONAL_REOPEN";
-    return syntheticTransaction(async (raw) => {
-      const tx = asCore(raw);
-      const current = await closedRecord(tx,id,officer,true);
-      if (input.version !== current.version || current.version >= 100)
-        fail(409, "Versi daftar rekod latihan tidak tersedia.");
-      // Role and independence are checked against the locked register, so a
-      // concurrent change cannot widen what this officer may do.
-      if (!recordActions(current, officer).includes(input.action)) {
-        const owner = {PLACE_HOLD:"REKOD",RELEASE_HOLD:"REKOD",APPROVE_REOPEN:"REKOD",REJECT_REOPEN:"REKOD",
-          REQUEST_REOPEN:"PPSK",REQUEST_EXCEPTIONAL_REOPEN:"PPSK",REVIEW_EXCEPTIONAL_REOPEN:"REKOD",
-          APPROVE_EXCEPTIONAL_REOPEN:exceptionRole,REJECT_EXCEPTIONAL_REOPEN:exceptionRole}[input.action];
-        if (owner !== officer.role)
-          fail(403, "Peranan rekod latihan tidak membenarkan tindakan ini.");
-        if ((input.action.includes("APPROVE") || input.action.includes("REJECT") || input.action.includes("REVIEW")) &&
-            current.reopenStatus === "PENDING" &&
-            (current.requestedBy === officer.operator.userId || current.reviewedBy === officer.operator.userId))
-          fail(403, "Keputusan buka semula memerlukan pegawai bebas.");
-        fail(409, "Tindakan rekod telah direkodkan atau tidak sah.");
-      }
-      const successor = approving ? await createReopenedDraft(tx, id) : null;
-      if (successor) await tx.audit.append({
-        actorId: officer.operator.userId, activeRole: officer.role, target: successor.id,
-        action: "SYNTHETIC_REOPEN_SUCCESSOR_CREATED", metadata: { originalSubmissionId: id },
+  api.post("/completion/:id/records", {bodyLimit:4096}, (req) =>
+    withAuthorityDenialAudit(req, "K22", district, async (observe) => {
+      const officer = await recordsOfficer(req, observe);
+      const {id} = idParam.parse(req.params);
+      const input = z.union([recordAction, reopenDecision, exceptionalReopenRequest, exceptionalReopenReview, exceptionalReopenDecision]).parse(req.body);
+      const approving = input.action === "APPROVE_REOPEN" || input.action === "APPROVE_EXCEPTIONAL_REOPEN";
+      return syntheticTransaction(async (raw) => {
+        const tx = asCore(raw);
+        const current = await closedRecord(tx,id,officer,true);
+        if (input.version !== current.version || current.version >= 100)
+          fail(409, "Versi daftar rekod latihan tidak tersedia.");
+        // Role and independence are checked against the locked register, so a
+        // concurrent change cannot widen what this officer may do.
+        if (!recordActions(current, officer).includes(input.action)) {
+          const owner = {PLACE_HOLD:"REKOD",RELEASE_HOLD:"REKOD",APPROVE_REOPEN:"REKOD",REJECT_REOPEN:"REKOD",
+            REQUEST_REOPEN:"PPSK",REQUEST_EXCEPTIONAL_REOPEN:"PPSK",REVIEW_EXCEPTIONAL_REOPEN:"REKOD",
+            APPROVE_EXCEPTIONAL_REOPEN:exceptionRole,REJECT_EXCEPTIONAL_REOPEN:exceptionRole}[input.action];
+          if (owner !== officer.role)
+            denyAuthority(403, "Peranan rekod latihan tidak membenarkan tindakan ini.", "ROLE_FORBIDDEN");
+          if ((input.action.includes("APPROVE") || input.action.includes("REJECT") || input.action.includes("REVIEW")) &&
+              current.reopenStatus === "PENDING" &&
+              (current.requestedBy === officer.operator.userId || current.reviewedBy === officer.operator.userId))
+            denyAuthority(403, "Keputusan buka semula memerlukan pegawai bebas.", "SAME_ACTOR");
+          const awaitingReview = current.reopenKind === "EXCEPTIONAL" && current.reopenStatus === "PENDING" &&
+            current.reviewedBy === null && (input.action === "APPROVE_EXCEPTIONAL_REOPEN" || input.action === "REJECT_EXCEPTIONAL_REOPEN");
+          denyAuthority(409, "Tindakan rekod telah direkodkan atau tidak sah.", awaitingReview ? "REVIEW_REQUIRED" : "STATE_CONFLICT");
+        }
+        const successor = approving ? await createReopenedDraft(tx, id) : null;
+        if (successor) await tx.audit.append({
+          actorId: officer.operator.userId, activeRole: officer.role, target: successor.id,
+          action: "SYNTHETIC_REOPEN_SUCCESSOR_CREATED", metadata: { originalSubmissionId: id },
+        });
+        await tx.audit.append({
+          actorId:officer.operator.userId,activeRole:officer.role,target:id,
+          action:"SYNTHETIC_ARCHIVE_CONTROL",metadata:{...input,version:current.version+1,
+            ...(successor && {successorDraftId:successor.id}),
+          },
+        });
+        const overlay = await syntheticRecordOverlay(tx,id);
+        await tx.lockPortalSession(officer.operator,officer.role,officer.district);
+        return recordView(overlay, officer);
       });
-      await tx.audit.append({
-        actorId:officer.operator.userId,activeRole:officer.role,target:id,
-        action:"SYNTHETIC_ARCHIVE_CONTROL",metadata:{...input,version:current.version+1,
-          ...(successor && {successorDraftId:successor.id}),
-        },
-      });
-      const overlay = await syntheticRecordOverlay(tx,id);
-      await tx.lockPortalSession(officer.operator,officer.role,officer.district);
-      return recordView(overlay, officer);
-    });
-  });
+    }),
+  );
 
   api.post("/completion/:id", { bodyLimit: 390_000 }, async (req) => {
     const { id } = idParam.parse(req.params);
