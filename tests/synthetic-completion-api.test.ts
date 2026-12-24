@@ -14,8 +14,14 @@ import { legacyFirstPayment } from "../apps/api/src/synthetic-portal-billing";
 import { caseDistrict } from "../apps/api/src/synthetic-review-routing";
 import { technicalReferralDeadline } from "../packages/shared/src/synthetic-completion";
 import { inspectDemoHost } from "../apps/api/src/demo-host-config.mjs";
+import { verifyWp02NegativeControls } from "./helpers/wp02-negative-controls";
 
 const kitFile = process.env.STAYLINK_COMPLETION_KIT_FILE;
+const f06 = process.env.STAYLINK_WP02_F06_STAGE === "true";
+const negativeControls = process.env.STAYLINK_WP02_F06_NEGATIVE === "true";
+if (negativeControls && (!f06 || !kitFile)) {
+  throw new Error("WP02 negative controls require F06 staging and a private Completion kit.");
+}
 const root = "/api/synthetic-portal";
 type Credentials = {
   id: string;
@@ -43,7 +49,6 @@ it.runIf(Boolean(kitFile))(
       accounts: Credentials[];
       scenarios: { id: string; draftPath: string }[];
     };
-    const f06 = process.env.STAYLINK_WP02_F06_STAGE === "true";
     const checkpoints: Record<string, string> = {};
     const personaId = (label: string) => kit.accounts.find((account) => account.label === label)!.id;
     const flags = ["STAYLINK_SYNTHETIC_REOPEN","STAYLINK_SYNTHETIC_BKT","STAYLINK_SYNTHETIC_BKT_ATTACHMENTS","STAYLINK_SYNTHETIC_RECORDS","STAYLINK_SYNTHETIC_REMINDERS","STAYLINK_SYNTHETIC_LEDGER_BACKFILL","STAYLINK_SYNTHETIC_FINANCIAL_ADJUSTMENTS"] as const;
@@ -1984,6 +1989,20 @@ it.runIf(Boolean(kitFile))(
         expect(offered.statusCode, offered.body).toBe(200);
         expect(offered.json()).toMatchObject({ phase: "PRE_REGISTRATION", status: "PENDING" });
         checkpoints.picTransfer = offered.json().id;
+        if (negativeControls) {
+          const actor = (label: string, headers: typeof owner) => {
+            const account = kit.accounts.find((item) => item.label === label)!;
+            return { id: account.id, role: account.role, headers };
+          };
+          await verifyWp02NegativeControls(app, {
+            waiver: checkpoints.waiver, reopen: checkpoints.reopen,
+            companyDraft: kit.scenarios.find(({ id }) => id === "company-active")!.draftPath.split("/")[3],
+          }, {
+            supervisor: actor("ppsk", ppsk), finance: actor("kewangan", finance), records: actor("rekod", recordsOfficer),
+            senior: actor("kewangan-kanan", seniorFinance), director: actor("pengarah", director),
+            representative: actor("wakil", other),
+          }, join(dirname(kitFile!), "wp02-f06-negative.json"));
+        }
         await writeFile(join(dirname(kitFile!), "wp02-f06.json"),
           JSON.stringify({ ...checkpoints, registeredSpu: id }), { mode: 0o600, flag: "wx" });
       }
@@ -1995,7 +2014,7 @@ it.runIf(Boolean(kitFile))(
       });
     }
   },
-  150_000,
+  negativeControls ? 240_000 : 150_000,
 );
 
 afterAll(async () => {
