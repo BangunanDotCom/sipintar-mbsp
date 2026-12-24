@@ -14,6 +14,7 @@ import { legacyFirstPayment } from "../apps/api/src/synthetic-portal-billing";
 import { caseDistrict } from "../apps/api/src/synthetic-review-routing";
 import { technicalReferralDeadline } from "../packages/shared/src/synthetic-completion";
 import { inspectDemoHost } from "../apps/api/src/demo-host-config.mjs";
+import { authorityDenialActions } from "../apps/api/src/synthetic-authority-denial";
 import { verifyWp02NegativeControls } from "./helpers/wp02-negative-controls";
 
 const kitFile = process.env.STAYLINK_COMPLETION_KIT_FILE;
@@ -2002,6 +2003,37 @@ it.runIf(Boolean(kitFile))(
             senior: actor("kewangan-kanan", seniorFinance), director: actor("pengarah", director),
             representative: actor("wakil", other),
           }, join(dirname(kitFile!), "wp02-f06-negative.json"));
+          const protectedEvents = Object.values(authorityDenialActions);
+          const mandatory = await db.auditLog.findMany({
+            where: { action: { in: protectedEvents }, target: { in: [checkpoints.waiver, checkpoints.reopen] }, outcome: "DENIED" },
+          });
+          expect(mandatory).toEqual(expect.arrayContaining([
+            expect.objectContaining({
+              actorId: personaId("ppsk"), action: authorityDenialActions.K22, target: checkpoints.reopen,
+              metadata: expect.objectContaining({ classification: "JUSTIFICATION_REQUIRED" }),
+            }),
+            ...protectedEvents.map((action) => expect.objectContaining({
+              action, metadata: expect.objectContaining({ classification: "REVIEW_REQUIRED" }),
+            })),
+          ]));
+          const shortJustification = await app.inject({
+            method: "POST", url: root + "/completion/" + checkpoints.reopen + "/records", headers: ppsk,
+            payload: { action: "REQUEST_EXCEPTIONAL_REOPEN", version: 0, reason: "Pendek" },
+          });
+          expect(shortJustification.statusCode).toBe(400);
+          const auditAdmin = await signIn("pentadbir");
+          const personalHistory = await app.inject({ url: "/api/audit", headers: ppsk });
+          const restrictedHistory = await app.inject({ url: "/api/audit", headers: auditAdmin });
+          expect(personalHistory.statusCode).toBe(200);
+          expect(restrictedHistory.statusCode).toBe(200);
+          expect(personalHistory.json().some(({ action }: { action: string }) =>
+            protectedEvents.some((event) => event === action))).toBe(false);
+          expect(restrictedHistory.json()).toEqual(expect.arrayContaining([
+            expect.objectContaining({
+              actorId: personaId("ppsk"), action: authorityDenialActions.K22, target: checkpoints.reopen,
+              outcome: "DENIED", metadata: expect.objectContaining({ classification: "JUSTIFICATION_REQUIRED" }),
+            }),
+          ]));
         }
         await writeFile(join(dirname(kitFile!), "wp02-f06.json"),
           JSON.stringify({ ...checkpoints, registeredSpu: id }), { mode: 0o600, flag: "wx" });

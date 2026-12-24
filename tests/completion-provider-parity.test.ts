@@ -26,6 +26,7 @@ import { migrateOracle } from "../scripts/oracle/migrations";
 import { prepareOracleLab } from "../scripts/oracle/lab";
 import { trainingPersonas } from "../scripts/uat-preflight-kit";
 import { emptyPremises } from "../packages/shared/src/premises";
+import { authorityDenialActions } from "../apps/api/src/synthetic-authority-denial";
 import { completionEvent } from "../packages/shared/src/synthetic-completion-contract";
 
 const root = "/api/synthetic-portal";
@@ -252,6 +253,11 @@ for (const { name, enabled } of variants) {
               "x-csrf-token": csrf,
             };
           };
+          const authorityCheck = process.env.STAYLINK_WP02_AUTHORITY_ORACLE === "true" &&
+            oracle && capacity === "INDIVIDUAL";
+          const senior = authorityCheck ? await actor("PEGAWAI_KEWANGAN_KANAN") : undefined;
+          const director = authorityCheck ? await actor("PENGARAH_BANGUNAN") : undefined;
+          const auditAdmin = authorityCheck ? await actor("PENTADBIR_ICT", null) : undefined;
           const owner = await actor("PEMOHON", null, "pemohon");
           const other = await actor("PEMOHON");
           const pic = await actor("PIC_KAWASAN", "SPU", "pic-spu");
@@ -302,6 +308,8 @@ for (const { name, enabled } of variants) {
               PEGAWAI_PENANDATANGAN: signer.userId,
               KEWANGAN: financeOfficer.userId,
               REKOD: recordsOfficer.userId,
+              ...(senior && { PEGAWAI_KEWANGAN_KANAN: senior.userId }),
+              ...(director && { PENGARAH_BANGUNAN: director.userId }),
             }),
           );
           async function writeKit(draft: string, id: string) {
@@ -2464,6 +2472,122 @@ for (const { name, enabled } of variants) {
                 );
               expect(sent).toHaveLength(3);
               expect(new Set(sent).size).toBe(3);
+            }
+            if (ownerPool && senior && director && auditAdmin) {
+              const archive = completion + "/records";
+              const waiver = review + "/financial-waivers";
+              const reason = "Justifikasi sintetik untuk pengesahan audit kuasa latihan.";
+              const postArchive = (headers: typeof owner, version: number, action: string, extra: object = {}) =>
+                post(archive, headers, { version, action, reason, ...extra });
+              async function grant(officer: typeof owner, role: string, change: "expired" | "revoked" | "outside" | "restore") {
+                await ownerPool!.transaction((c) => c.execute(
+                  `UPDATE STL_USER_ROLE_ASSIGNMENTS SET STATUS=:status, DISTRICT_ID=:district,
+                    ENDS_AT=CASE WHEN :expired=1 THEN SYSTIMESTAMP-INTERVAL '1' SECOND ELSE NULL END
+                    WHERE USER_ID=:actor AND ROLE_ID=:role`,
+                  { status: change === "revoked" ? "REVOKED" : "ACTIVE", district: change === "outside" ? "SPT" : "SPU",
+                    expired: change === "expired" ? 1 : 0, actor: officer.userId, role },
+                ));
+              }
+              const effects = () => ownerPool.use((connection) => queryRows(connection,
+                `SELECT
+                  (SELECT COUNT(*) FROM STL_SYNTH_FINANCIAL_ENTRIES WHERE SUBMISSION_ID=:id) AS "settlements",
+                  (SELECT COUNT(*) FROM STL_SYNTH_REOPEN_LINKS WHERE SUBMISSION_ID=:id) AS "links",
+                  (SELECT COUNT(*) FROM STL_AUDIT_LOGS WHERE TARGET=:id AND OUTCOME='SUCCESS') AS "successes",
+                  (SELECT COUNT(*) FROM STL_NOTIFICATIONS) AS "notifications",
+                  (SELECT COUNT(*) FROM STL_TRAINING_REMINDER_OUTBOX) AS "outbox",
+                  (SELECT COUNT(*) FROM STL_EMAIL_DELIVERY_LOGS) AS "deliveries"
+                FROM DUAL`, { id }));
+              async function withAppointmentDenials(officer: typeof owner, role: string, deny: (status: number) => Promise<void>) {
+                const before = await effects();
+                try {
+                  for (const [context, status] of [["expired", 403], ["revoked", 403], ["outside", 404]] as const) {
+                    await grant(officer, role, context);
+                    await deny(status);
+                    expect(await effects()).toEqual(before);
+                  }
+                } finally {
+                  await grant(officer, role, "restore");
+                }
+              }
+              const approvedRefund = { ...adjustmentRequest, requestId: randomUUID(), amountSen: 1000 };
+              expect((await adjustment(adjustmentUrl, owner, approvedRefund)).statusCode).toBe(200);
+              for (const [officer, action] of [[financeOfficer, "REVIEW"], [ppsk, "APPROVE"]] as const) {
+                expect((await adjustment(adjustmentReview, officer, {
+                  requestId: approvedRefund.requestId, action, reason,
+                })).statusCode).toBe(200);
+              }
+              const proposed = await post(waiver, ppsk, { action: "PROPOSE", stage: 2, reason });
+              expect(proposed.statusCode, proposed.body).toBe(200);
+              const { waiverId } = proposed.json().waivers[0];
+              const waive = (headers: typeof owner, action: string) => post(waiver, headers, { action, waiverId, reason });
+              const financeBefore = (await adjustment(adjustmentReview, financeOfficer)).json();
+              for (let attempt = 0; attempt < 2; attempt++) {
+                const early = await waive(senior, "APPROVE");
+                expect(early.statusCode).toBe(409);
+                expect(early.json()).toEqual({ message: "Cadangan pengecualian tidak lagi sah." });
+              }
+              expect((await adjustment(adjustmentReview, financeOfficer)).json()).toEqual(financeBefore);
+              expect((await waive(financeOfficer, "REVIEW")).statusCode).toBe(200);
+              await withAppointmentDenials(senior, "PEGAWAI_KEWANGAN_KANAN", async (status) => {
+                const response = await waive(senior, "APPROVE");
+                expect(response.statusCode).toBe(status);
+                expect(response.json()).toEqual({ message: status === 404
+                  ? "Tugasan kewangan latihan tidak tersedia." : "Anda tidak mempunyai kebenaran untuk tindakan ini." });
+              });
+              const collection = review + "/financial-recollections";
+              const recollectionId = randomUUID();
+              expect((await post(collection, ppsk, { action: "ISSUE", recollectionId, stage: 2, amountSen: 1, reason })).statusCode).toBe(200);
+              const openFinance = (await adjustment(adjustmentReview, financeOfficer)).json();
+              const beforeRecollectionDenial = await effects();
+              const openRecollection = await waive(senior, "APPROVE");
+              expect(openRecollection.statusCode).toBe(409);
+              expect(openRecollection.json()).toEqual({ message: "Cadangan pengecualian tidak lagi sah." });
+              expect(await effects()).toEqual(beforeRecollectionDenial);
+              expect((await adjustment(adjustmentReview, financeOfficer)).json()).toEqual(openFinance);
+              expect((await post(collection, financeOfficer, { action: "CANCEL", recollectionId, reason })).statusCode).toBe(200);
+              expect((await waive(senior, "APPROVE")).json().waivers[0].status).toBe("APPROVED");
+              const duplicateDecision = await waive(senior, "APPROVE");
+              expect(duplicateDecision.statusCode).toBe(403);
+              expect(duplicateDecision.json()).toEqual({ message: "Pengesahan sendiri tidak dibenarkan." });
+
+              let archiveVersion = overlay.json().version;
+              for (let round = 0; round < 3; round++) {
+                if (round) expect((await postArchive(ppsk, archiveVersion++, "REQUEST_REOPEN")).statusCode).toBe(200);
+                expect((await postArchive(recordsOfficer, archiveVersion++, "REJECT_REOPEN")).statusCode).toBe(200);
+              }
+              expect((await postArchive(ppsk, archiveVersion, "REQUEST_EXCEPTIONAL_REOPEN", { reason: "Pendek" })).statusCode).toBe(400);
+              expect((await postArchive(ppsk, archiveVersion++, "REQUEST_EXCEPTIONAL_REOPEN")).statusCode).toBe(200);
+              expect((await postArchive(director, archiveVersion, "APPROVE_EXCEPTIONAL_REOPEN")).statusCode).toBe(409);
+              expect((await postArchive(recordsOfficer, archiveVersion++, "REVIEW_EXCEPTIONAL_REOPEN", { recommendation: "SUPPORT" })).statusCode).toBe(200);
+
+              const beforeDenials = (await app.inject({ url: archive, headers: director })).json();
+              await withAppointmentDenials(director, "PENGARAH_BANGUNAN", async (status) => {
+                const response = await postArchive(director, archiveVersion, "APPROVE_EXCEPTIONAL_REOPEN");
+                expect(response.statusCode).toBe(status);
+                expect(response.json()).toEqual({ message: status === 404
+                  ? "Daftar rekod latihan tidak tersedia." : "Anda tidak mempunyai kebenaran untuk tindakan ini." });
+              });
+              expect((await app.inject({ url: archive, headers: director })).json()).toEqual(beforeDenials);
+              const reopened = await postArchive(director, archiveVersion, "APPROVE_EXCEPTIONAL_REOPEN");
+              expect(reopened.statusCode, reopened.body).toBe(200);
+              expect(reopened.json()).toMatchObject({ reopenStatus: "APPROVED", successorDraftId: expect.any(String) });
+
+              const audit = await app.inject({ url: "/api/audit", headers: auditAdmin });
+              expect(audit.statusCode).toBe(200);
+              const rows = audit.json<{ id: string; action: string; target: string; outcome: string;
+                metadata: { requestId: string; classification: string } }[]>().filter((row) =>
+                row.target === id && (row.action === authorityDenialActions.K21 || row.action === authorityDenialActions.K22));
+              expect(rows.map((row) => row.metadata.classification).sort()).toEqual([
+                "APPOINTMENT_EXPIRED", "APPOINTMENT_EXPIRED", "APPOINTMENT_OUTSIDE_DISTRICT", "APPOINTMENT_OUTSIDE_DISTRICT",
+                "APPOINTMENT_REVOKED", "APPOINTMENT_REVOKED", "JUSTIFICATION_REQUIRED", "OPEN_RECOLLECTION",
+                "REVIEW_REQUIRED", "REVIEW_REQUIRED", "REVIEW_REQUIRED", "SAME_ACTOR",
+              ]);
+              expect(new Set(rows.map(({ id }) => id)).size).toBe(12);
+              expect(rows.every((row) => row.outcome === "DENIED" && row.id === row.metadata.requestId)).toBe(true);
+              const selfAudit = await app.inject({ url: "/api/audit", headers: ppsk });
+              expect(selfAudit.statusCode).toBe(200);
+              expect(selfAudit.json<{ action: string }[]>().some((row) => row.action === authorityDenialActions.K22)).toBe(false);
+              console.info("Oracle authority checks: twelve distinct denial records, both approvals, and audit visibility passed.");
             }
             if (companyId && proofId) {
               const revoked = await app.inject({

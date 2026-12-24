@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { expect } from "vitest";
 import { db } from "../../apps/api/src/core";
+import { authorityDenialActions } from "../../apps/api/src/synthetic-authority-denial";
 
 type Actor = { id: string; role: string; headers: Record<string, string> };
 type Control = "K21" | "K22";
@@ -172,7 +173,7 @@ export async function verifyWp02NegativeControls(
     denials: Array<{
       id: string; createdAt: Date; action: string; actorMatches: boolean; role: string | null; target: string;
     }>;
-    linkedDenial: boolean; before: Awaited<ReturnType<typeof businessDigest>>;
+    linkedDenial: boolean; classification?: string; before: Awaited<ReturnType<typeof businessDigest>>;
     after: Awaited<ReturnType<typeof businessDigest>>;
   }> = [];
   async function denied(
@@ -194,21 +195,38 @@ export async function verifyWp02NegativeControls(
       role: entry.activeRole,
       target: entry.target === target.id ? "case" : entry.target === "profile" ? "profile" : "other",
     }));
-    // Generic profile denials show which guard fired. Case/action-level evidence
-    // must additionally identify this workflow operation and affected case.
-    const linkedDenial = newDenials.some((entry) => {
-      const event = entry.metadata;
-      const details = event && typeof event === "object" && !Array.isArray(event) ? event : {};
-      return entry.actorId === actor.id && entry.activeRole === actor.role && entry.target === target.id &&
-        (entry.action === action || details.action === action || details.operation === action ||
-          (control === "K21" && details.waiverAction === action));
-    });
+    const matches = newDenials.filter((entry) => entry.action === authorityDenialActions[control]);
+    const entry = matches[0];
+    const event = entry?.metadata ? metadata(entry.metadata) : undefined;
+    const classification = typeof event?.classification === "string" ? event.classification : undefined;
+    const expectedClassification = scenario.includes("appointment")
+      ? { expired: "APPOINTMENT_EXPIRED", revoked: "APPOINTMENT_REVOKED", "wrong-district": "APPOINTMENT_OUTSIDE_DISTRICT" }[scenario.split(" ")[0]]
+      : scenario === "open recollection after review" ? "OPEN_RECOLLECTION" : "SAME_ACTOR";
+    const linkedDenial = matches.length === 1 && entry.actorId === actor.id && entry.activeRole === actor.role &&
+      entry.target === target.id && event?.action === action;
     results.push({
       control, scenario, action, status: response.statusCode, message: response.json().message,
       caseId: target.id, actorId: actor.id, role: actor.role, sentAt, receivedAt,
-      denials, linkedDenial, before, after,
+      denials, linkedDenial, classification, before, after,
     });
     const label = `${control}: ${scenario} (${action})`;
+    if (process.env.STAYLINK_WP02_REQUIRE_DENIAL_AUDIT === "true") {
+      expect.soft(matches, label).toHaveLength(1);
+      expect.soft(event, label).toEqual({
+        action, status, requestId: entry?.id, classification: expectedClassification,
+        appointment: {
+          district: scenario === "wrong-district appointment" ? "SPT" : "SPU",
+          status: scenario === "revoked appointment" ? "REVOKED" : "ACTIVE",
+          startsAt: expect.any(String),
+          endsAt: scenario === "expired appointment" ? expect.any(String) : null,
+        },
+      });
+      expect.soft(entry?.id, label).toMatch(/^[0-9a-f-]{36}$/);
+      if (entry) {
+        expect.soft(entry.createdAt.getTime(), label).toBeGreaterThanOrEqual(sentAt.getTime() - 1_000);
+        expect.soft(entry.createdAt.getTime(), label).toBeLessThanOrEqual(receivedAt.getTime() + 1_000);
+      }
+    }
     expect.soft(response.statusCode, label).toBe(status);
     expect.soft(response.json(), label).toEqual({ message });
     for (const [name, protectedState] of Object.entries(before)) {
@@ -324,7 +342,7 @@ export async function verifyWp02NegativeControls(
       control: row.control, scenario: row.scenario, action: row.action, status: row.status,
       message: row.message,
       denials: row.denials.map(({ action, actorMatches, role, target }) => ({ action, actorMatches, role, target })),
-      linkedDenial: row.linkedDenial, changed,
+      linkedDenial: row.linkedDenial, classification: row.classification, changed,
     }));
     if (process.env.STAYLINK_WP02_REQUIRE_DENIAL_AUDIT === "true") {
       expect.soft(row.linkedDenial, `${row.control} ${row.scenario} ${row.action}: missing case/action denial audit`).toBe(true);
