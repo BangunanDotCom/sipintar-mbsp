@@ -308,8 +308,8 @@ for (const { name, enabled } of variants) {
               PEGAWAI_PENANDATANGAN: signer.userId,
               KEWANGAN: financeOfficer.userId,
               REKOD: recordsOfficer.userId,
-              ...(senior && { PEGAWAI_KEWANGAN_KANAN: senior.userId }),
-              ...(director && { PENGARAH_BANGUNAN: director.userId }),
+              PEGAWAI_KEWANGAN_KANAN: senior?.userId ?? browserAccounts.find(({ label }) => label === "kewangan-kanan")?.id,
+              PENGARAH_BANGUNAN: director?.userId ?? browserAccounts.find(({ label }) => label === "pengarah")?.id,
             }),
           );
           async function writeKit(draft: string, id: string) {

@@ -101,9 +101,9 @@ function smtp(port: number) {
     port,
     secure: false,
     ignoreTLS: true,
-    connectionTimeout: 2500,
-    greetingTimeout: 2500,
-    socketTimeout: 2500,
+    connectionTimeout: 8_000,
+    greetingTimeout: 8_000,
+    socketTimeout: 8_000,
   });
 }
 
@@ -483,7 +483,7 @@ describe.skipIf(process.env.STAYLINK_TEST_ORACLE_SKB_MAILPIT !== "true")(
 
     async function expectOneMail(entry: Case, id: string) {
       await expect
-        .poll(() => mailbox(entry))
+        .poll(() => mailbox(entry), { timeout: 5_000 })
         .toEqual([
           expect.objectContaining({
             MessageID: `staylink-training-${id}@example.test`,
@@ -632,14 +632,22 @@ describe.skipIf(process.env.STAYLINK_TEST_ORACLE_SKB_MAILPIT !== "true")(
       const entry = await fixture(pastExpiry);
       const [{ id, availableAt }] = await rows(entry);
       expect(availableAt).toEqual(new Date(pastExpiry));
-      await Promise.all(
-        workers.map((pool) =>
-          createOracleTrainingReminders(pool).deliver(sender(transport!)),
-        ),
-      );
-      await expectOneMail(entry, id);
+      const deliveryErrors: { code?: string; command?: string; responseCode?: number }[] = [];
+      const send = sender(transport!);
+      await Promise.all(workers.map((pool) =>
+        createOracleTrainingReminders(pool).deliver(async (mail) => {
+          try {
+            await send(mail);
+          } catch (error) {
+            const failure = error as (typeof deliveryErrors)[number];
+            deliveryErrors.push({ code: failure.code, command: failure.command, responseCode: failure.responseCode });
+            throw error;
+          }
+        }),
+      ));
       const [handled] = await rows(entry);
-      expect(handled).toMatchObject({ status: "SENT", attempts: 1 });
+      expect(handled, JSON.stringify(deliveryErrors)).toMatchObject({ status: "SENT", attempts: 1, lastError: null });
+      await expectOneMail(entry, id);
       expect(handled.sentAt!.getTime()).toBeGreaterThanOrEqual(observed);
       expect(handled.sentAt!.getTime()).toBeLessThanOrEqual(await actualTime());
       expect(await notificationCount(entry)).toBe(1);

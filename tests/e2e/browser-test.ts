@@ -3,6 +3,7 @@ import { open } from "node:fs/promises";
 import { createServer } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { test as base } from "@playwright/test";
+import { oracleConfig } from "../../apps/api/src/oracle/config";
 
 export { expect } from "@playwright/test";
 
@@ -18,15 +19,24 @@ export const test = base.extend<{
         return;
       }
       const origin = new URL(baseURL ?? "");
-      const database = new URL(process.env.TEST_DATABASE_URL ?? "");
+      const oracle = process.env.STAYLINK_ORACLE_LAB_HTTP === "true";
+      const database = oracle ? undefined : new URL(process.env.TEST_DATABASE_URL ?? "");
+      if (oracle) {
+        const provider = oracleConfig(process.env, "runtime");
+        if (process.env.NODE_ENV !== "test" || process.env.STAYLINK_DEMO_HOST === "true" ||
+            process.env.STAYLINK_ORACLE_LAB_SYNTHETIC !== "true" || provider.service !== "FREEPDB1" ||
+            process.env.ORACLE_LAB_API_PORT !== process.env.API_PORT) {
+          throw Error("Oracle browser isolation requires the loopback synthetic runtime profile.");
+        }
+      }
       const port = Number(process.env.API_PORT ?? "3001");
       if (
         !["localhost", "127.0.0.1"].includes(origin.hostname) ||
         origin.origin !== process.env.APP_ORIGIN ||
-        database.protocol !== "postgresql:" ||
-        database.hostname !== "127.0.0.1" ||
-        !/^\/staylink_[a-z0-9_]+_test$/.test(database.pathname) ||
-        database.href !== process.env.DATABASE_URL ||
+        (database && (database.protocol !== "postgresql:" ||
+          database.hostname !== "127.0.0.1" ||
+          !/^\/staylink_[a-z0-9_]+_test$/.test(database.pathname) ||
+          database.href !== process.env.DATABASE_URL)) ||
         !["test", "development"].includes(process.env.NODE_ENV ?? "") ||
         !Number.isInteger(port) ||
         port < 1024 ||
@@ -53,7 +63,7 @@ export const test = base.extend<{
       const log = await open(testInfo.outputPath("api.log"), "w", 0o600);
       const child = spawn(
         process.execPath,
-        ["--import", "tsx", "apps/api/src/index.ts"],
+        ["--import", "tsx", oracle ? "scripts/oracle/serve-lab.ts" : "apps/api/src/index.ts"],
         {
           stdio: ["ignore", log.fd, log.fd],
           env: sourcePicId

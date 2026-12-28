@@ -86,3 +86,27 @@ Use `WP02_INVALID_POSTGRES_URL` for a fresh synthetic clone with one extra colum
 ## Targeted remediation
 
 Use the [WP-02 targeted remediation rehearsal](REHEARSAL.md) for the current generation and verification procedure. It supersedes the commands in the preserved rehearsal notes above.
+
+## Final stabilisation evidence
+
+The scenario checks below ran against both restored copies in the preserved targeted rehearsal at commit `a96ee9132dbc7e7e55906a4d114aa69fc1e927be`. The imported snapshot and both restores populated all 40 tables and shared digest `5c19715ecbf76fcd477b054216de7e382f6d3ab96b3096e7591f5275b55eb530`. These are retained results. The final stabilisation adds targeted verification around H04, H06, H12 and H13. [Rehearsal and exact assertions](REHEARSAL.md#2-validate-positive-and-negative-restores) · [Executable restored-state checks](../../scripts/wp02/assert-restored-history.ts)
+
+| Fixture | Evidence retained on both restores | Final stabilisation check |
+| --- | --- | --- |
+| H01 | Eight identity records, 163 sessions, 16 factors and eight recovery codes were restored. Consumed activation, reset and recovery records preserve user links. A retained MFA factor decrypts to its synthetic probe digest. | Oracle browser kit uses the same synthetic key for creation and verification. |
+| H02 | The 192 assignment rows retain acting, temporary, expired and revoked history and user/role relationships. | The existing K21/K22 authority evidence at `7659ad1c0bdc063f6a57005cdb8208930957d42c` includes expiry, revocation and district denial. |
+| H03 | SPU, SPT and SPS exist with three time-bounded area assignments and retained district bindings. | Enriched queue regression preserves the distinction between accepted registered ownership and a private pre-registration offer. |
+| H04 | Thirty delegation documents and 14 invitations were restored. Direct and delegated mandate evidence, version binding and accepted invitation survive. Twenty-nine payload hashes match and the targeted corpus retains one mismatched LEGACY row. | Both archived LEGACY records from the earlier continuation corpus were copied into a disposable test as-is. Applicant, unrelated user and reviewer downloads stayed concealed and the source rows and copied hashes and bytes matched their original values. |
+| H05 | Two marked PIC correction decisions link an original, intermediate and final submission. Both capacities and repeated corrections are asserted. | The enriched-source regression also executes the correction chain. |
+| H06 | Fifteen units, 24 unit/floor links, 19 document metadata rows and 19 document scopes were restored. Cross-floor identity and scope survive. | A separate local quarantine recovery restores synthetic bytes from an independent backup. Missing, substituted and other-draft objects fail integrity or scope checks. The historical external payloads remain outside the database evidence. |
+| H07 | Planning and Engineering referral and returned comments are reconstructed from audit history. | Oracle registered Completion browser acceptance exercises referral and Planning's returned comment. |
+| H08 | SK, SKB, TANGGUH and TOLAK are present. The marked TOLAK journal replays with its next-version signature by a different officer. | Oracle registered browser signs a mixed decision and downloads the applicant letter. |
+| H09 | Both BKT byte digests match and all four attachment-to-paper bindings are retained. | Oracle browser checks received BKT before referral. |
+| H10 | Twelve invoice versions, 19 ledger entries, 22 adjustment rows and eight recollection rows were restored. Assertions cover void/replacement and original receipt binding. | See the final Oracle and PostgreSQL results in the stabilisation report. |
+| H11 | Two persisted reopen links were restored. Legal hold, archive controls and the distinct immutable succession remain recoverable. | See the final Oracle and PostgreSQL results in the stabilisation report. |
+| H12 | Eleven transfer rows include repeated transfers and accepted, pending and rejected states, with district, source, recipient and lineage. | A separate Oracle registered transfer check covers the pending and accepted billing boundaries. |
+| H13 | Forty-three reminder entries and 34 email delivery rows were restored. Deduplication and durable outcomes survive. | The controlled SKB/Mailpit comparison retains its transport failures separately from the preserved snapshot evidence. |
+| H14 | Sixteen template definitions, four template versions and one versioned configuration record were restored. Latest JSON configuration replays correctly. | Both historical restore results are retained. |
+| H15 | Denied outcomes and the 501-event retained journal are recovered and replayable. | Existing K21/K22 strict tests verified that denial audit commits separately from the denied mutation. |
+
+[Final stabilisation report](FINAL-STABILISATION.md)
