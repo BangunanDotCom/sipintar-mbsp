@@ -39,7 +39,14 @@ The second command uses the existing PostgreSQL import and Oracle restore paths.
 
 The source combined the packaged Completion API fixture with rows produced by the general PostgreSQL API suite on a disposable copy. The standalone Completion API case passed. On the populated copy, the general API suite reported 105 passes, one failure and one skip. The Issue 31 review-list case expected HTTP 404 with a populated recipient district and received HTTP 200. A separate clean control reported 106 passes and one fixture-gated skip. The populated copy is useful for transport rehearsal, with the combined-fixture review assertion still open.
 
-All 40 canonical tables contained rows after import and after each independent Oracle Free 23.26.4 restore. The digest matched across all three schemas.
+The earlier historical corpus populated all 40 canonical tables after import and after each independent Oracle Free 23.26.4 restore. Its digest matched across all three schemas. This remains separate evidence:
+
+- Historical audit count: 1,096 audit rows.
+- Historical three-schema digest: `0ce8ddc9e7ec6bbfb7384fc744301ea0f2f3a4add0e095add5230e03ae33a0b9`.
+
+This entry did not establish Oracle restoration of the new 1,170-row corpus.
+
+All 40 canonical tables contained rows after import and after each independent Oracle Free 23.26.4 restore. The historical digest matched across all three schemas.
 `0ce8ddc9e7ec6bbfb7384fc744301ea0f2f3a4add0e095add5230e03ae33a0b9`.
 
 The imported history includes 22 financial adjustments, eight recollections, two reopening links, two BKT attachments with four paper bindings, nine transfers, 33 outbox rows, 15 MFA factors and eight recovery codes. The canonical audit inventory contains 1,149 baseline records, 10 K21 denial records and 11 K22 denial records, for 1,170 total. The retained H15 journal replayed 501 events on PostgreSQL and on both restored Oracle schemas. The H15 journal is reconciled separately and is not counted among the 21 K21/K22 records.
