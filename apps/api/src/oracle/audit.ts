@@ -10,6 +10,7 @@ import {
 import type { OraclePool } from "./pool.js";
 
 export interface AuditEntry {
+  id?: string;
   actorId?: string | null;
   activeRole?: string | null;
   action: string;
@@ -26,7 +27,7 @@ export function createOracleAuditRepository(pool: OraclePool) {
   async function append(connection: Connection, entry: AuditEntry) {
     if (!entry.action.trim() || entry.outcome === "")
       throw Error("Tindakan dan hasil audit diperlukan.");
-    const id = newOracleId();
+    const id = entry.id ?? newOracleId();
     await connection.execute(
       `INSERT INTO ${table}
         (ID, ACTOR_ID, ACTIVE_ROLE, ACTION, TARGET, OUTCOME, METADATA, CREATED_AT)
@@ -44,7 +45,13 @@ export function createOracleAuditRepository(pool: OraclePool) {
             : oracleJson(entry.metadata),
         createdAt: oracleInstant(entry.createdAt ?? new Date()),
       },
-    );
+    ).catch((error: unknown) => {
+      // The audit table's only unique key is ID. An explicit ID denotes
+      // the same immutable event if persistence is retried.
+      if (!entry.id || !(error instanceof Error) || !("code" in error) || error.code !== "ORA-00001") {
+        throw error;
+      }
+    });
     return id;
   }
   return {

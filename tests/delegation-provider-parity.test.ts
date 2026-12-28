@@ -272,6 +272,68 @@ for (const oracle of [false, true]) {
       );
     }
 
+    it.runIf(oracle && Boolean(process.env.STAYLINK_WP02_LEGACY_SOURCE_ENV))(
+      "keeps both historical LEGACY payloads private and preserves their stored hashes",
+      async () => {
+        const archive = await pool(process.env.STAYLINK_WP02_LEGACY_SOURCE_ENV!, "install");
+        try {
+          expect(archive.owner).toMatch(/^STL_LAB_WP02[A-Z0-9_]+$/);
+          const source = () => archive.use(async (connection) => {
+            const rows = await queryRows<{ id: string; sha256: string; content: oracledb.Lob }>(
+              connection, `SELECT ID AS "id", SHA256 AS "sha256", CONTENT AS "content"
+                FROM STL_DELEGATION_DOCUMENTS WHERE SCAN_STATUS='LEGACY' ORDER BY ID`, {},
+            );
+            return Promise.all(rows.map(async ({ content, ...row }) => ({ ...row, content: await content.getData() })));
+          });
+          const originals = await source();
+          expect(originals).toHaveLength(2);
+          const f = await fixture();
+          const outsider = await actor();
+          const before = await proof(f.rep);
+          const auditBefore = await decisions(f.rep);
+          const copies = [];
+          for (const original of originals) {
+            expect(Buffer.isBuffer(original.content)).toBe(true);
+            const id = randomUUID();
+            await sql(
+              `INSERT INTO STL_DELEGATION_DOCUMENTS
+                (ID,COMPANY_ID,UPLOADED_BY,FILE_NAME,MIME_TYPE,CONTENT,SHA256,SCAN_STATUS)
+                VALUES (:id,:company,:userId,'restored-legacy.pdf','application/pdf',:content,:sha256,'LEGACY')`,
+              { id, company: f.companyId, userId: f.applicant.id, sha256: original.sha256,
+                content: { val: original.content, type: oracledb.BLOB } },
+            );
+            for (const [who, path] of [
+              [f.applicant, `/api/documents/${id}`],
+              [outsider, `/api/documents/${id}`],
+              [f.reviewer, `/api/representation-documents/${id}`],
+            ] as const) {
+              const denied = await request(who, path);
+              const missing = await request(who, path.replace(id, randomUUID()));
+              expect(denied.statusCode).toBe(404);
+              expect(denied.json()).toEqual(missing.json());
+              expect(denied.headers["content-disposition"]).toBeUndefined();
+            }
+            expect((await f.verify(id, before.verificationRevision)).statusCode).toBe(404);
+            copies.push({ id, sha256: original.sha256, content: original.content });
+          }
+          expect(await proof(f.rep)).toEqual(before);
+          expect(await decisions(f.rep)).toBe(auditBefore);
+          expect(await source()).toEqual(originals);
+          for (const copy of copies) {
+            expect(await owner!.use(async (connection) => {
+              const rows = await queryRows<{ sha256: string; content: oracledb.Lob; status: string }>(connection,
+                `SELECT SHA256 AS "sha256", CONTENT AS "content", SCAN_STATUS AS "status"
+                 FROM STL_DELEGATION_DOCUMENTS WHERE ID=:id`, { id: copy.id },
+              );
+              return Promise.all(rows.map(async ({ content, ...row }) => ({ ...row, content: await content.getData() })));
+            })).toEqual([{ sha256: copy.sha256, content: copy.content, status: "LEGACY" }]);
+          }
+        } finally {
+          await archive.close();
+        }
+      },
+    );
+
     it("A-N01/A-N02/A-N03/A-N05/A-P01 enforce release, integrity, authority and audit on both byte routes", async () => {
       const f = await fixture();
       const applicantPath = `/api/documents/${f.id}`;

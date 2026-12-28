@@ -1,5 +1,8 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./browser-test";
 import { readFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { trainingPersonas } from "../../scripts/uat-preflight-kit";
+import { awaitDraftRequestBudget } from "./request-budget";
 
 test("applicant can open the closed training case and download both decision letters", async ({
   page,
@@ -253,11 +256,12 @@ test("officers complete a registered case through the browser", async ({
   test.skip(
     !filename || process.env.STAYLINK_COMPLETION_PARITY_UI_FLOW !== "true",
   );
-  test.setTimeout(150_000);
+  test.setTimeout(240_000);
   const { totp } = await import("../../apps/api/src/auth");
   const kit = JSON.parse(await readFile(filename!, "utf8")) as {
     accounts: {
       label: string;
+      id: string;
       role: string;
       email: string;
       password: string;
@@ -265,17 +269,36 @@ test("officers complete a registered case through the browser", async ({
     }[];
     scenarios: { submissionId: string; draftPath: string }[];
   };
-  expect(kit.accounts).toHaveLength(11);
-  const { submissionId, draftPath } = kit.scenarios[0];
+  const personas = trainingPersonas("staylink_issue62_personal_completionci_test");
+  expect(kit.accounts.map(({ label, role }) => ({ label, role }))).toEqual(
+    expect.arrayContaining(personas.map(({ label, role }) => ({ label, role }))),
+  );
+  expect(kit.accounts).toHaveLength(personas.length);
+  expect(process.env.STAYLINK_SYNTHETIC_BKT, "Apply the registered kit BKT setting").toBe("true");
+  expect(process.env.STAYLINK_SYNTHETIC_DISTRICT).toBe("SPU");
+  for (const [variable, label] of [
+    ["STAYLINK_SYNTHETIC_PIC_ID", "pic-spu"],
+    ["STAYLINK_SYNTHETIC_SUPERVISOR_ID", "ppsk"],
+    ["STAYLINK_PERSONAL_PIC_SPT_ID", "pic-spt"],
+    ["STAYLINK_PERSONAL_PIC_SPS_ID", "pic-sps"],
+  ]) {
+    expect(process.env[variable], `${variable} must match the registered kit`)
+      .toBe(kit.accounts.find((account) => account.label === label)?.id);
+  }
+  const technical = JSON.parse(process.env.STAYLINK_SYNTHETIC_COMPLETION_ASSIGNMENTS ?? "{}");
+  for (const label of ["perancang", "kejuruteraan", "urus-setia", "penandatangan", "kewangan", "rekod"]) {
+    const account = kit.accounts.find((entry) => entry.label === label)!;
+    expect(technical[account.role], `Completion appointment for ${label}`).toBe(account.id);
+  }
+  const scenario = kit.scenarios.find((item) => item.submissionId);
+  expect(scenario, "Use the private kit generated with the registered-case parity fixture").toBeDefined();
+  const { submissionId, draftPath } = scenario!;
   const contexts: Awaited<ReturnType<typeof browser.newContext>>[] = [];
   async function login(label: string) {
     const account = kit.accounts.find((item) => item.label === label)!;
     const context = await browser.newContext({
       baseURL: test.info().project.use.baseURL,
       ignoreHTTPSErrors: true,
-      extraHTTPHeaders: {
-        "x-staylink-demo-client": "192.0.2." + (contexts.length + 1),
-      },
     });
     context.setDefaultTimeout(12_000);
     contexts.push(context);
@@ -290,7 +313,7 @@ test("officers complete a registered case through the browser", async ({
     );
     await page.getByRole("button", { name: /^Log masuk$/i }).click();
     expect((await signedIn).status()).toBe(200);
-    await page.goto("/dashboard");
+    await page.waitForURL("**/dashboard");
     if (account.mfaSecretBase32) {
       await page
         .getByLabel("Kod pengesah 6 digit")
@@ -318,6 +341,23 @@ test("officers complete a registered case through the browser", async ({
   }
 
   type Page = Awaited<ReturnType<typeof login>>;
+  const oracleExtension = process.env.STAYLINK_WP02_ORACLE_EXTENDED_BROWSER === "true";
+  const apiRoot = "/api/synthetic-portal";
+  const reviewRoute = `${apiRoot}/reviews/${submissionId}`;
+  const csrfByPage = new Map<Page, string>();
+  async function workflowPost(page: Page, path: string, data: object, status = 200) {
+    if (!csrfByPage.has(page)) {
+      const session = await page.request.get("/api/auth/me");
+      expect(session.status()).toBe(200);
+      csrfByPage.set(page, (await session.json()).csrf);
+    }
+    const response = await page.request.post(path, {
+      headers: { Origin: new URL(page.url()).origin, "X-CSRF-Token": csrfByPage.get(page)! }, data,
+    });
+    expect(response.status(), await response.text()).toBe(status);
+    return response.json();
+  }
+
   type Locator = ReturnType<Page["getByText"]>;
   function caseCard(page: Page, manager = false) {
     return manager
@@ -326,8 +366,19 @@ test("officers complete a registered case through the browser", async ({
           .locator("section.company-record")
           .filter({ has: page.getByText(submissionId, { exact: true }) });
   }
+  async function expectPicReferralReady(page: Page) {
+    const path = "/api/synthetic-portal";
+    const billing = await page.request.get(`${path}/reviews/${submissionId}/billing`);
+    expect(billing.status(), "The configured SPU PIC must have direct case access").toBe(200);
+    expect((await billing.json()).invoice, "The registered fixture must be settled").toMatchObject({ status: "SETTLED" });
+    const state = await page.request.get(`${path}/completion/${submissionId}`);
+    expect(state.status()).toBe(200);
+    const view = await state.json();
+    expect(view).toMatchObject({ version: 1, referral: null });
+    expect(view.bkt).toBeTruthy();
+  }
   async function act(page: Page, button: Locator) {
-    await expect(button).toBeEnabled();
+    await expect(button).toBeEnabled({ timeout: 20_000 });
     const result = page.waitForResponse(
       (response) =>
         response
@@ -351,6 +402,48 @@ test("officers complete a registered case through the browser", async ({
   }
 
   try {
+    if (process.env.STAYLINK_WP02_ORACLE_TRANSFER_ONLY === "true") {
+      const source = await login("ppsk");
+      const recipient = await login("ppsk-spt");
+      const route = apiRoot + "/case-transfers";
+      const billing = reviewRoute + "/billing";
+      const original = await source.request.get(billing);
+      expect(original.status()).toBe(200);
+      const { invoice } = await original.json();
+      expect(invoice).toMatchObject({ status: "SETTLED" });
+
+      async function handoff(from: Page, to: Page, version: number, sourceDistrict: string, targetDistrict: string, label: string) {
+        const offer = await workflowPost(from, route, {
+          submissionId, expectedVersion: version, sourceDistrict, targetDistrict,
+          targetOfficerId: kit.accounts.find((account) => account.label === label)!.id,
+          reason: "Serah tugas kes berdaftar Oracle untuk penerimaan sintetik.",
+        });
+        expect(offer).toMatchObject({ phase: "REGISTERED", status: "PENDING" });
+        expect((await to.request.get(billing)).status()).toBe(404);
+        const panel = to.getByRole("region", { name: "Serah tugas kes latihan" });
+        await panel.getByLabel("Daerah serah tugas").selectOption(targetDistrict);
+        const transfer = panel.getByRole("article").filter({
+          has: to.getByRole("heading", { name: new RegExp(`Versi ${offer.version} · Kes berdaftar`) }),
+        });
+        await transfer.getByLabel("Sebab keputusan").fill("Terima pindahan sintetik dengan pengasingan daerah.");
+        const accepted = to.waitForResponse((response) =>
+          response.url().endsWith(`/${offer.id}/decision`) && response.request().method() === "POST");
+        await transfer.getByRole("button", { name: "Terima serah tugas" }).click();
+        const decision = await accepted;
+        expect(decision.status(), await decision.text()).toBe(200);
+        expect((await decision.json()).status).toBe("ACCEPTED");
+        expect((await from.request.get(billing)).status()).toBe(404);
+        const moved = await to.request.get(billing);
+        expect(moved.status()).toBe(200);
+        expect((await moved.json()).invoice).toEqual(invoice);
+        return offer.version;
+      }
+
+      const version = await handoff(source, recipient, 0, "SPU", "SPT", "ppsk-spt");
+      await handoff(recipient, source, version, "SPT", "SPU", "ppsk");
+      return;
+    }
+
     const council = await login("urus-setia");
     await note(
       council,
@@ -359,6 +452,7 @@ test("officers complete a registered case through the browser", async ({
       "BKT latihan disahkan melalui pelayar.",
     );
     const pic = await login("pic-spu");
+    await expectPicReferralReady(pic);
     const review = caseCard(pic, true);
     await act(
       pic,
@@ -428,23 +522,82 @@ test("officers complete a registered case through the browser", async ({
       }),
     );
     const ppsk = await login("ppsk");
-    const registered = caseCard(ppsk, true);
-    for (const name of [
-      "Jana invois kedua tiruan",
-      "Simulasi rekonsiliasi kedua",
-      "Tutup permohonan latihan",
-    ])
-      await act(ppsk, registered.getByRole("button", { name }));
-    await expect(registered.getByText("Ditutup dalam simulasi")).toBeVisible();
-    const applicant = await login("pemohon");
-    await applicant.goto(draftPath);
-    const download = applicant.waitForEvent("download");
-    await applicant.getByRole("link", { name: "PDF induk LATIHAN v1" }).click();
+    const supervisorCase = caseCard(ppsk, true);
+    await act(ppsk, supervisorCase.getByRole("button", { name: "Jana invois kedua tiruan" }));
+    const settlement = "Simulasi rekonsiliasi kedua";
+    const closure = "Tutup permohonan latihan";
+    await expect(supervisorCase.getByRole("button", { name: settlement })).toHaveCount(0);
+    // The role-specific login allowance is separate from the shared API budget.
+    // Keep enough real requests for the final role sessions and decision download.
+    await awaitDraftRequestBudget(ppsk.request, 65);
+    const finance = await login("kewangan");
+    const financeCase = caseCard(finance);
+    await act(finance, financeCase.getByRole("button", { name: settlement }));
+    await expect(financeCase.getByRole("button", { name: closure })).toHaveCount(0);
+    await ppsk.reload();
+    await expect(supervisorCase.getByRole("button", { name: closure })).toHaveCount(0);
+    const applicant = oracleExtension ? await login("pemohon") : undefined;
+    if (applicant) {
+      await awaitDraftRequestBudget(ppsk.request, 50);
+      const reason = "Pelarasan kewangan sintetik untuk penerimaan Oracle.";
+      const adjustment = { requestId: randomUUID(), stage: 2, kind: "REFUND", amountSen: 1234, reason };
+      const draft = draftPath.split("/")[3];
+      await workflowPost(applicant, `${apiRoot}/drafts/${draft}/financial-adjustments`, adjustment);
+      await workflowPost(finance, reviewRoute + "/financial-adjustments", {
+        action: "REVIEW", requestId: adjustment.requestId, reason,
+      });
+      const reversed = await workflowPost(ppsk, reviewRoute + "/financial-adjustments", {
+        action: "APPROVE", requestId: adjustment.requestId, reason,
+      });
+      expect(reversed.balances).toContainEqual(expect.objectContaining({ stage: 2, reversedSen: 1234, fullyReversed: true }));
+      const recollection = { recollectionId: randomUUID(), stage: 2, amountSen: 100, reason };
+      await workflowPost(ppsk, reviewRoute + "/financial-recollections", { action: "ISSUE", ...recollection });
+      const recollected = await workflowPost(finance, reviewRoute + "/financial-recollections", {
+        action: "SETTLE", recollectionId: recollection.recollectionId,
+      });
+      expect(recollected.recollections).toContainEqual(expect.objectContaining({ recollectionId: recollection.recollectionId, status: "SETTLED" }));
+
+      const proposed = await workflowPost(ppsk, reviewRoute + "/financial-waivers", { action: "PROPOSE", stage: 2, reason });
+      const { waiverId } = proposed.waivers.find(({ status }: { status: string }) => status === "PROPOSED");
+      await workflowPost(finance, reviewRoute + "/financial-waivers", { action: "REVIEW", waiverId, reason });
+      await workflowPost(finance, reviewRoute + "/financial-waivers", { action: "APPROVE", waiverId, reason }, 403);
+      const senior = await login("kewangan-kanan");
+      const waiverCard = senior.getByRole("article", { name: `Tugasan WAIVER ${submissionId}` });
+      await waiverCard.getByText("Permintaan dan penyata pelarasan latihan", { exact: true }).click();
+      await waiverCard.getByLabel("Alasan keputusan pengecualian").fill(reason);
+      const allowed = senior.waitForResponse((response) =>
+        response.url().endsWith("/financial-waivers") && response.request().method() === "POST");
+      await waiverCard.getByRole("button", { name: "Luluskan pengecualian" }).click();
+      const approval = await allowed;
+      expect(approval.status(), await approval.text()).toBe(200);
+      expect((await approval.json()).waivers).toContainEqual(expect.objectContaining({
+        waiverId, status: "APPROVED", amountSen: 1134,
+      }));
+    }
+    const records = await login("rekod");
+    const recordsCase = caseCard(records);
+    await act(records, recordsCase.getByRole("button", { name: closure }));
+    await expect(recordsCase.getByText("Ditutup dalam simulasi")).toBeVisible();
+    const owner = applicant ?? await login("pemohon");
+    await owner.goto(draftPath);
+    const download = owner.waitForEvent("download");
+    await owner.getByRole("link", { name: "PDF induk LATIHAN v1" }).click();
     expect((await download).suggestedFilename()).toBe(
       "staylink-latihan-v1.pdf",
     );
-    for (const label of ["wakil", "pentadbir", "pic-spt", "pic-sps"])
-      await login(label);
+    if (oracleExtension) {
+      await awaitDraftRequestBudget(records.request, 32);
+      const archive = `${apiRoot}/completion/${submissionId}/records`;
+      const state = await ppsk.request.get(archive).then((response) => response.json());
+      const reason = "Semakan semula rekod sintetik melalui pelayar Oracle.";
+      const requested = await workflowPost(ppsk, archive, { version: state.version, action: "REQUEST_REOPEN", reason });
+      const approval = { version: requested.version, action: "APPROVE_REOPEN", reason };
+      await workflowPost(ppsk, archive, approval, 403);
+      const reopened = await workflowPost(records, archive, approval);
+      expect(reopened).toMatchObject({ reopenStatus: "APPROVED", successorDraftId: expect.any(String) });
+      const original = await ppsk.request.get(`${apiRoot}/completion/${submissionId}`);
+      expect((await original.json()).closed).toBe(true);
+    }
   } finally {
     await Promise.all(contexts.map((context) => context.close()));
   }

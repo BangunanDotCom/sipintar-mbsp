@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./browser-test";
 import { randomBytes } from "node:crypto";
 // Visibility deliberately reveals an ephemeral test value. Do not save traces or
 // screenshots of that state; review screenshots below contain empty fields only.

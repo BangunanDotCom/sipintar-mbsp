@@ -19,16 +19,17 @@ export function postgresCore(tx: Prisma.TransactionClient): SyntheticCoreTx {
       assertStaffAuthority(tx, operator, permission, scope),
     audit: {
       async append(entry) {
-        await tx.auditLog.create({
-          data: {
-            actorId: entry.actorId ?? null,
-            activeRole: entry.activeRole ?? null,
-            action: entry.action,
-            target: entry.target ?? null,
-            outcome: entry.outcome ?? "SUCCESS",
-            metadata: (entry.metadata ?? undefined) as Prisma.InputJsonValue | undefined,
-          },
-        });
+        const data = {
+          ...(entry.id ? { id: entry.id } : {}),
+          actorId: entry.actorId ?? null,
+          activeRole: entry.activeRole ?? null,
+          action: entry.action,
+          target: entry.target ?? null,
+          outcome: entry.outcome ?? "SUCCESS",
+          metadata: (entry.metadata ?? undefined) as Prisma.InputJsonValue | undefined,
+        };
+        if (entry.id) await tx.auditLog.createMany({ data, skipDuplicates: true });
+        else await tx.auditLog.create({ data });
       },
       async list(target, actions, limit) {
         return (await tx.auditLog.findMany({

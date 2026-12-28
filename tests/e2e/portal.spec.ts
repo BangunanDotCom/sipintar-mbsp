@@ -445,17 +445,21 @@ test("Phase 2A: one applicant manages two companies, a private PDF and an invite
     await expect(recipientPage.getByRole("status")).toContainText(
       "Perwakilan diterima",
     );
+    const dashboardResponse = recipientPage.waitForResponse((response) =>
+      new URL(response.url()).pathname === "/api/dashboard" &&
+      response.request().method() === "GET",
+    );
     await recipientPage.getByRole("button", { name: "Ke dashboard" }).click();
+    const dashboard = await dashboardResponse;
+    expect(dashboard.status()).toBe(200);
+    expect(dashboard.headers()["cache-control"]).toContain("no-store");
+    expect(await dashboard.text()).not.toContain(documentId);
     await expect(
       recipientPage.getByText(unrelatedCompany, { exact: true }),
     ).toHaveCount(0);
     await expect(
       recipientPage.getByText("surat-kuasa-ujian.pdf", { exact: true }),
     ).toHaveCount(0);
-    const dashboard = await recipientPage.request.get("/api/dashboard");
-    expect(dashboard.status()).toBe(200);
-    expect(dashboard.headers()["cache-control"]).toContain("no-store");
-    expect(await dashboard.text()).not.toContain(documentId);
 
     await recipientPage
       .getByRole("button", { name: "Syarikat & wakil" })

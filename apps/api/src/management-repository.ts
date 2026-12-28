@@ -1,3 +1,4 @@
+import { authorityDenialActions } from "./synthetic-authority-denial.js";
 import { db } from "./core.js";
 import {
   withStaffAuthority,
@@ -61,6 +62,7 @@ export const postgresManagement = {
     });
     return db.auditLog.findMany({
       where: {
+        action: { notIn: Object.values(authorityDenialActions) },
         OR: [
           { actorId: userId },
           {

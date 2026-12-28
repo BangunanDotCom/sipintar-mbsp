@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./browser-test";
 import { totp } from "../../apps/api/src/auth";
 
 test("seven private accounts exercise staged cases and district boundaries on HTTPS", async ({

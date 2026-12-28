@@ -10,6 +10,8 @@ import { z } from "zod";
 import { applicant } from "./application-drafts.js";
 import { fail } from "./auth.js";
 import { session } from "./auth.js";
+import { denyAuthority, withAuthorityDenialAudit } from "./synthetic-authority-denial.js";
+import type { AuthSession } from "./auth-repository.js";
 import {
   type FinanceRole,
   lockFinanceCase,
@@ -450,7 +452,7 @@ export async function recordFinancialWaiver(
   input: z.infer<typeof waiverInput>,
 ) {
   const { role } = operator;
-  if (!waiverRoles(input.action).includes(role)) fail(403, separation);
+  if (!waiverRoles(input.action).includes(role)) denyAuthority(403, separation, "ROLE_FORBIDDEN");
   const tx = asCore(transaction);
   const current = await statement(tx, id);
   let metadata: z.infer<typeof waiverEvent>;
@@ -458,22 +460,25 @@ export async function recordFinancialWaiver(
     const balance = current.balances.find(({ stage }) => stage === input.stage);
     if (!balance || !balance.fullyReversed || balance.waiverPending || balance.reservedSen > 0 ||
         balance.recollectionOpen)
-      fail(409, "Pengecualian hanya untuk peringkat yang dibalikkan sepenuhnya tanpa permintaan atau kutipan semula menunggu.");
+      denyAuthority(409, "Pengecualian hanya untuk peringkat yang dibalikkan sepenuhnya tanpa permintaan atau kutipan semula menunggu.",
+        balance?.recollectionOpen ? "OPEN_RECOLLECTION" : "STATE_CONFLICT");
     metadata = { waiverId: randomUUID(), stage: input.stage, receiptId: balance.id,
       amountSen: balance.outstandingSen, event: "PROPOSED", reason: input.reason };
   } else {
     const items = current.waivers.get(input.waiverId);
-    if (!items) fail(404, "Cadangan pengecualian tidak ditemui.");
+    if (!items) denyAuthority(404, "Cadangan pengecualian tidak ditemui.", "OBJECT_UNAVAILABLE");
     const latest = items.at(-1)!;
     if (items.some(({ actorId }) => actorId === operator.userId))
-      fail(403, "Pengesahan sendiri tidak dibenarkan.");
+      denyAuthority(403, "Pengesahan sendiri tidak dibenarkan.", "SAME_ACTOR");
     const expected = input.action === "REVIEW" || (input.action === "REJECT" && role === "KEWANGAN")
       ? "PROPOSED" : "REVIEWED";
     const proposal = items[0];
     const balance = current.balances.find(({ id: receiptId }) => receiptId === proposal.receiptId);
     if (latest.event !== expected || !balance || !balance.fullyReversed ||
         balance.outstandingSen !== proposal.amountSen || balance.recollectionOpen)
-      fail(409, "Cadangan pengecualian tidak lagi sah.");
+      denyAuthority(409, "Cadangan pengecualian tidak lagi sah.",
+        balance?.recollectionOpen ? "OPEN_RECOLLECTION" :
+          expected === "REVIEWED" && latest.event === "PROPOSED" ? "REVIEW_REQUIRED" : "STATE_CONFLICT");
     metadata = { waiverId: proposal.waiverId, stage: proposal.stage, receiptId: proposal.receiptId,
       amountSen: proposal.amountSen, reason: input.reason,
       event: input.action === "REVIEW" ? "REVIEWED" : input.action === "APPROVE" ? "APPROVED" : "REJECTED" };
@@ -717,9 +722,16 @@ export async function syntheticFinancialAdjustmentRoutes(
   // statutory waiver authority is assumed: synthetic record only, pending a
   // formal MBSP delegation.
   const approverRole = waiverApproverRole();
-  async function caseOfficer(req: Parameters<typeof session>[0], roles: readonly string[]) {
-    const activeRole = (await session(req, true, syntheticAuth())).activeRole ?? "";
-    if (!roles.includes(activeRole)) fail(403, separation);
+  async function caseOfficer(
+    req: Parameters<typeof session>[0], roles: readonly string[], observe?: (actor: AuthSession) => void,
+  ) {
+    const authenticated = await session(req, true, syntheticAuth());
+    observe?.(authenticated);
+    const activeRole = authenticated.activeRole ?? "";
+    if (!roles.includes(activeRole)) {
+      if (observe) denyAuthority(403, separation, "ROLE_FORBIDDEN");
+      fail(403, separation);
+    }
     if (activeRole === "PPSK") {
       const reviewer = await syntheticReviewOfficer(req);
       if (reviewer.role !== "PPSK") fail(403, separation);
@@ -730,19 +742,21 @@ export async function syntheticFinancialAdjustmentRoutes(
     return { operator: finance.operator, role: finance.role as string,
       relock: (tx: AnyTx, id: string, forWrite: boolean) => lockFinanceCase(tx, id, finance, { forWrite }) };
   }
-  portal.post("/reviews/:id/financial-waivers", { bodyLimit: 2048 }, async (req) => {
-    const { id } = caseParams.parse(req.params);
-    const input = waiverInput.parse(req.body);
-    const officer = await caseOfficer(req, waiverRoles(input.action, approverRole));
-    const { operator, role } = officer;
-    return syntheticTransaction(async (tx) => {
-      requireRegistered((await officer.relock(tx, id, true)).state.status);
-      const updated = await recordFinancialWaiver(tx, id, { userId: operator.userId, role }, input);
-      // Database-time authority again before commit (rollback if revoked).
-      await officer.relock(tx, id, false);
-      return updated;
-    });
-  });
+  portal.post("/reviews/:id/financial-waivers", { bodyLimit: 2048 }, (req) =>
+    withAuthorityDenialAudit(req, "K21", process.env.STAYLINK_SYNTHETIC_DISTRICT, async (observe) => {
+      const { id } = caseParams.parse(req.params);
+      const input = waiverInput.parse(req.body);
+      const officer = await caseOfficer(req, waiverRoles(input.action, approverRole), observe);
+      const { operator, role } = officer;
+      return syntheticTransaction(async (tx) => {
+        requireRegistered((await officer.relock(tx, id, true)).state.status);
+        const updated = await recordFinancialWaiver(tx, id, { userId: operator.userId, role }, input);
+        // Database-time authority again before commit (rollback if revoked).
+        await officer.relock(tx, id, false);
+        return updated;
+      });
+    }),
+  );
 
   // K21 recollection: PPSK issues a replacement payment obligation for the
   // outstanding amount of a fully reversed stage (full or partial, one open

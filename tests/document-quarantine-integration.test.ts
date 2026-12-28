@@ -1,11 +1,11 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PrismaClient } from "@prisma/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createPrivateDocumentKey } from "../apps/api/src/private-document-keys.js";
 import { LocalQuarantineDocumentStore } from "../apps/api/src/local-quarantine-document-store.js";
-import { storeQuarantinedDocument } from "../apps/api/src/private-document-store.js";
+import { readVerifiedQuarantinedDocument, storeQuarantinedDocument } from "../apps/api/src/private-document-store.js";
 import { processPendingDocumentScan } from "../apps/api/src/document-scan-worker.js";
 
 const draftId = "550e8400-e29b-41d4-a716-446655440000";
@@ -46,6 +46,42 @@ describe("local quarantine to scan worker integration", () => {
     expect(f.updateMany).toHaveBeenLastCalledWith(expect.objectContaining({
       data: { scanStatus: "CLEAN", scanLeaseToken: null, scanLeaseExpiresAt: null },
     }));
+  });
+
+  it("recovers payloads separately from metadata and rejects an incomplete or corrupt restore", async () => {
+    const f = await fixture();
+    const recovery = await mkdtemp(join(tmpdir(), "staylink-object-recovery-"));
+    directories.push(recovery);
+    const backupRoot = join(recovery, "backup");
+    const restoreRoot = join(recovery, "restore");
+    await mkdir(backupRoot, { mode: 0o700 });
+    await mkdir(restoreRoot, { mode: 0o700 });
+    const backup = new LocalQuarantineDocumentStore(backupRoot);
+    const restored = new LocalQuarantineDocumentStore(restoreRoot);
+    const metadata = Object.freeze({
+      draftId, storageKey: f.storageKey, expectedSha256: f.document.sha256,
+      expectedByteSize: f.document.byteSize, expectedMimeType: f.document.mimeType,
+    });
+    const recover = () => readVerifiedQuarantinedDocument(restored, metadata);
+    await expect(recover()).rejects.toThrow();
+
+    await backup.putQuarantined({
+      key: f.storageKey, content: await readVerifiedQuarantinedDocument(f.store, metadata), mimeType: f.document.mimeType,
+    });
+    await restored.putQuarantined({
+      key: f.storageKey, content: await readVerifiedQuarantinedDocument(backup, metadata), mimeType: f.document.mimeType,
+    });
+    await expect(recover()).resolves.toEqual(f.bytes);
+    await expect(readVerifiedQuarantinedDocument(restored, {
+      ...metadata, draftId: "550e8400-e29b-41d4-a716-446655440002",
+    })).rejects.toThrow("tidak sepadan");
+
+    await restored.deleteQuarantined(f.storageKey);
+    const altered = Buffer.from(f.bytes);
+    altered[altered.length - 1] ^= 1;
+    await restored.putQuarantined({ key: f.storageKey, content: altered, mimeType: f.document.mimeType });
+    await expect(recover()).rejects.toThrow("Integriti");
+    await expect(readVerifiedQuarantinedDocument(backup, metadata)).resolves.toEqual(f.bytes);
   });
 
   it("fails closed if stored bytes change after metadata was prepared", async () => {
