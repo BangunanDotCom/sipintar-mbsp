@@ -41,6 +41,15 @@ The generator uses the repository CI fixture settings and overrides both databas
 3. Clone the finished API stage once. Run only PostgreSQL individual Completion parity with `STAYLINK_WP02_H08=true` and the new parity database suffix. The fixture stops after checking the signed rejection letter and its access boundary. The normal Completion parity suite keeps its full later stages.
 4. Clone to the canonical source. Add one H15 journal containing 501 events and one synthetic MFA probe. The generator also creates separate malformed-mapping and accumulated-history sources for negative checks. Keys, kits and logs stay private.
 
+The canonical audit inventory is reconciled separately from the 501-event H15 journal:
+
+- 1,149 baseline audit records.
+- 10 `SYNTHETIC_K21_DENIED` records with outcome `DENIED`.
+- 11 `SYNTHETIC_K22_DENIED` records with outcome `DENIED`.
+- 1,170 records in the final canonical `STL_AUDIT_LOGS` inventory.
+
+The reconciliation utility at `scripts/wp02/audit-reconciliation.ts` requires exact category counts, exact total count, unique IDs, the `DENIED` outcome and a baseline count of 1,149. It does not infer individual HTTP-request attribution. The 21 K21/K22 records retain the IDs and contents established by the packed Completion stage; H15 is a separate synthetic journal and does not add to these 21 records.
+
 The file `scripts/wp02/expected-history.json` fixes every table count. The H01–H15 business assertions run in addition to exact row counts. The reproducible inventory contains 30 delegation rows. Twenty-nine match the bytes. The one `LEGACY` row has no version, stored SHA-256 `c49fea7425fa7f8699897a97c159c6690267d9003bb78c53fafa8fc15c325d84` and byte SHA-256 `1434643e4cacf49f9844b52074abdb282c4ed6751061e127660a25e324efe25d`. Both BKT byte hashes match. Earlier PR #95 rehearsals used a different corpus and retain their original legacy counts and evidence. Application document metadata is checked in the logical snapshot. External object payloads are outside that snapshot.
 
 ## 2. Validate positive and negative restores

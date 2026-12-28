@@ -4,6 +4,7 @@ import { decrypt } from "../../apps/api/src/core.js";
 import { completionEvent } from "../../packages/shared/src/synthetic-completion-contract.js";
 import type { TableData } from "../oracle/snapshot.js";
 import expectedHistory from "./expected-history.json" with { type: "json" };
+import { reconcileAuditInventory } from "./audit-reconciliation.js";
 
 type Row = Record<string, string | null>;
 
@@ -195,6 +196,7 @@ export function assertRestoredHistory(tables: TableData[]) {
     table("SYNTHETIC_SUBMISSIONS").map((row) => [row.ID, row]),
   );
   const audits = table("AUDIT_LOGS");
+  const auditReconciliation = reconcileAuditInventory(audits);
   const corrections = audits.filter(
     ({ ACTION, OUTCOME, METADATA }) =>
       ACTION === "SYNTHETIC_PORTAL_CORRECTION_REQUESTED" &&
@@ -541,6 +543,7 @@ export function assertRestoredHistory(tables: TableData[]) {
 
   return {
     mfaVerified: true,
+    auditReconciliation,
     h08CaseId: markedDecisions[0].row.TARGET!,
     markedCorrectionRevisions: 3,
     markedSignedRejections: 1,

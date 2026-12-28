@@ -42,7 +42,7 @@ The source combined the packaged Completion API fixture with rows produced by th
 All 40 canonical tables contained rows after import and after each independent Oracle Free 23.26.4 restore. The digest matched across all three schemas.
 `0ce8ddc9e7ec6bbfb7384fc744301ea0f2f3a4add0e095add5230e03ae33a0b9`.
 
-The imported history included 22 financial adjustments, eight recollections, two reopening links, two BKT attachments with four paper bindings, nine transfers, 33 outbox rows, 15 MFA factors, eight recovery codes and 1,096 audit rows. The retained H15 journal replayed 501 events on PostgreSQL and on both restored Oracle schemas. These results establish populated-table and H15 replay coverage. Each other row in the matrix still needs its provider-specific restored-state assertions before WP-02 acceptance.
+The imported history includes 22 financial adjustments, eight recollections, two reopening links, two BKT attachments with four paper bindings, nine transfers, 33 outbox rows, 15 MFA factors and eight recovery codes. The canonical audit inventory contains 1,149 baseline records, 10 K21 denial records and 11 K22 denial records, for 1,170 total. The retained H15 journal replayed 501 events on PostgreSQL and on both restored Oracle schemas. The H15 journal is reconciled separately and is not counted among the 21 K21/K22 records.
 
 ## Team 4 coordination
 
