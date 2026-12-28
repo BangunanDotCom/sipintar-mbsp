@@ -100,6 +100,8 @@ rg -q 'Tests +1 passed' "$out/h08.log"
 new_db -T "$h08_db" "$history_db"
 profile api "$history_db"
 source "$out/keys.sh"
+node --import tsx scripts/wp02/retain-long-history.ts >"$out/h15.json"
+node --import tsx scripts/wp02/seed-restore-mfa.ts >"$out/mfa-probe.env"
 (
   node --import tsx scripts/wp02/capture-audit-denials.ts "$out/final-audit-denials.json"
 )
@@ -109,8 +111,6 @@ node --import tsx scripts/wp02/compare-audit-stages.ts \
   "$out/h08-audit-denials.json" \
   "$out/final-audit-denials.json" \
   >"$out/audit-stage-reconciliation.json"
-node --import tsx scripts/wp02/retain-long-history.ts >"$out/h15.json"
-node --import tsx scripts/wp02/seed-restore-mfa.ts >"$out/mfa-probe.env"
 
 new_db -T "$history_db" "$invalid_db"
 docker exec "$WP02_PG_CONTAINER" psql -U "$WP02_PG_ADMIN" -d "$invalid_db" -v ON_ERROR_STOP=1 \

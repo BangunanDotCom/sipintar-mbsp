@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  auditRowDigest,
   reconcileAuditStages,
   reconcileAuditInventory,
   type AuditReconciliationRow,
@@ -32,7 +33,61 @@ function metadataText(row: AuditReconciliationRow) {
   return typeof row.METADATA === "string" ? row.METADATA : JSON.stringify(row.METADATA);
 }
 
+function prismaFixtures(): AuditReconciliationRow[] {
+  const base = fixtures();
+  return base.map((row, index) => ({
+    id: row.ID,
+    actorId: index < 1149 ? `actor-baseline-${index}` : `actor-${index}`,
+    activeRole: index < 1149 ? "PPSK" : index < 1159 ? "KEWANGAN" : "PENGARAH_BANGUNAN",
+    action: row.ACTION,
+    target: `target-${index}`,
+    outcome: row.OUTCOME,
+    metadata:
+      typeof row.METADATA === "string"
+        ? JSON.parse(row.METADATA)
+        : row.METADATA ?? null,
+    createdAt: new Date(`2026-12-28T08:${String(index % 60).padStart(2, "0")}:00.000Z`),
+  }));
+}
+
 describe("WP-02 audit inventory reconciliation", () => {
+  it("accepts realistic lowercase Prisma AuditLog records", () => {
+    expect(reconcileAuditInventory(prismaFixtures())).toEqual({
+      baseline: 1149,
+      k21Denied: 10,
+      k22Denied: 11,
+      total: 1170,
+    });
+  });
+
+  it("rejects missing lowercase Prisma IDs and normalizes canonical metadata", () => {
+    const rows = prismaFixtures();
+    rows[1149].id = null;
+    expect(() => reconcileAuditInventory(rows)).toThrow(/missing, empty or invalid audit IDs/);
+
+    const oracleDenial: AuditReconciliationRow = {
+      ID: "00000000-0000-4000-8000-000000001149",
+      ACTOR_ID: "actor-1",
+      ACTIVE_ROLE: "KEWANGAN",
+      ACTION: "SYNTHETIC_K21_DENIED",
+      TARGET: "target-1",
+      OUTCOME: "DENIED",
+      METADATA: JSON.stringify({ classification: "SAME_ACTOR", nested: { z: 1, a: 2 } }),
+      CREATED_AT: "2026-12-28T08:20:00.000Z",
+    };
+    const prismaDenial: AuditReconciliationRow = {
+      id: "00000000-0000-4000-8000-000000001149",
+      actorId: "actor-1",
+      activeRole: "KEWANGAN",
+      action: "SYNTHETIC_K21_DENIED",
+      target: "target-1",
+      outcome: "DENIED",
+      metadata: { classification: "SAME_ACTOR", nested: { z: 1, a: 2 } },
+      createdAt: new Date("2026-12-28T08:20:00.000Z"),
+    };
+    expect(auditRowDigest(oracleDenial)).toBe(auditRowDigest(prismaDenial));
+  });
+
   it("accepts the canonical 1149 baseline plus 10 K21 and 11 K22 records", () => {
     expect(reconcileAuditInventory(fixtures())).toEqual({
       baseline: 1149,
@@ -85,9 +140,9 @@ describe("WP-02 audit inventory reconciliation", () => {
   });
 
   it("detects same-count record substitution or content alteration", () => {
-    const packed = fixtures();
-    const substitute = fixtures();
-    substitute[1149].METADATA = JSON.stringify({ classification: "ALTERED", k21Fixture: 0 });
+    const packed = prismaFixtures();
+    const substitute = prismaFixtures();
+    substitute[1149].metadata = { classification: "ALTERED", k21Fixture: 0 };
     expect(() => reconcileAuditStages(packed, substitute, packed, packed))
       .toThrow(/api altered K21\/K22 denial record/);
 
@@ -99,7 +154,7 @@ describe("WP-02 audit inventory reconciliation", () => {
   });
 
   it("preserves exact canonical K21/K22 IDs and contents through every stage", () => {
-    const rows = fixtures();
+    const rows = prismaFixtures();
     expect(reconcileAuditStages(rows, rows, rows, rows)).toEqual({
       packedDigest: expect.stringMatching(/^[0-9a-f]{64}$/),
       recordCount: 21,

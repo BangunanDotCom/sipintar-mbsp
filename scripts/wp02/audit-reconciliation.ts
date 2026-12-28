@@ -4,6 +4,7 @@ export type AuditReconciliationRow = {
   ID?: string | null;
   ACTION?: string | null;
   OUTCOME?: string | null;
+  id?: string | null;
   action?: string | null;
   outcome?: string | null;
   ACTOR_ID?: string | null;
@@ -34,23 +35,29 @@ function canonicalJson(value: unknown): unknown {
   return value;
 }
 
+function canonicalMetadata(value: unknown) {
+  if (typeof value !== "string")
+    return JSON.stringify(canonicalJson(value ?? null));
+  try {
+    return JSON.stringify(canonicalJson(JSON.parse(value)));
+  } catch {
+    return value;
+  }
+}
+
 export function canonicalAuditRow(row: AuditReconciliationRow) {
   const first = (upper: unknown, lower: unknown) =>
     upper === undefined ? lower : upper;
   const metadata = first(row.METADATA, row.metadata);
-  const canonicalMetadata =
-    typeof metadata === "string"
-      ? metadata
-      : JSON.stringify(canonicalJson(metadata ?? null));
   const createdAt = first(row.CREATED_AT, row.createdAt);
   return {
-    id: first(row.ID, undefined) as string | null | undefined,
+    id: first(row.ID, row.id) as string | null | undefined,
     actorId: first(row.ACTOR_ID, row.actorId) as string | null | undefined,
     activeRole: first(row.ACTIVE_ROLE, row.activeRole) as string | null | undefined,
-    action: first(row.ACTION, undefined) as string | null | undefined,
+    action: first(row.ACTION, row.action) as string | null | undefined,
     target: first(row.TARGET, row.target) as string | null | undefined,
-    outcome: first(row.OUTCOME, undefined) as string | null | undefined,
-    metadata: canonicalMetadata,
+    outcome: first(row.OUTCOME, row.outcome) as string | null | undefined,
+    metadata: canonicalMetadata(metadata),
     createdAt:
       createdAt instanceof Date
         ? createdAt.toISOString()
@@ -119,32 +126,45 @@ export function reconcileAuditInventory(
   rows: readonly AuditReconciliationRow[],
   manifest: AuditReconciliation = reconciliation,
 ) {
+  const actionOf = (row: AuditReconciliationRow) =>
+    row.ACTION ?? row.action;
+  const outcomeOf = (row: AuditReconciliationRow) =>
+    row.OUTCOME ?? row.outcome;
+  const idOf = (row: AuditReconciliationRow) =>
+    row.ID ?? row.id;
   const k21 = rows.filter(
-    ({ ACTION, OUTCOME }) =>
-      ACTION === manifest.k21Action && OUTCOME === manifest.deniedOutcome,
+    (row) =>
+      actionOf(row) === manifest.k21Action &&
+      outcomeOf(row) === manifest.deniedOutcome,
   );
   const k22 = rows.filter(
-    ({ ACTION, OUTCOME }) =>
-      ACTION === manifest.k22Action && OUTCOME === manifest.deniedOutcome,
+    (row) =>
+      actionOf(row) === manifest.k22Action &&
+      outcomeOf(row) === manifest.deniedOutcome,
   );
   const k21WrongOutcome = rows.filter(
-    ({ ACTION, OUTCOME }) =>
-      ACTION === manifest.k21Action && OUTCOME !== manifest.deniedOutcome,
+    (row) =>
+      actionOf(row) === manifest.k21Action &&
+      outcomeOf(row) !== manifest.deniedOutcome,
   );
   const k22WrongOutcome = rows.filter(
-    ({ ACTION, OUTCOME }) =>
-      ACTION === manifest.k22Action && OUTCOME !== manifest.deniedOutcome,
+    (row) =>
+      actionOf(row) === manifest.k22Action &&
+      outcomeOf(row) !== manifest.deniedOutcome,
   );
   const ids = rows
-    .map(({ ID }) => ID)
+    .map(idOf)
     .filter((id): id is string => typeof id === "string" && id.length > 0);
   const duplicateIds = [...new Set(
     ids.filter((id, index) => ids.indexOf(id) !== index),
   )];
   const invalidIds = rows
-    .filter(({ ID }) => typeof ID !== "string" ||
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(ID))
-    .map(({ ID }) => ID ?? "<missing>");
+    .filter((row) => {
+      const id = idOf(row);
+      return typeof id !== "string" ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id);
+    })
+    .map((row) => idOf(row) ?? "<missing>");
 
   const failures: string[] = [];
   if (rows.length !== manifest.finalAuditRecords)
