@@ -63,6 +63,12 @@ npm run db:seed >"$out/seed.log" 2>&1
   node --env-file="$kit/portal.env" node_modules/vitest/vitest.mjs run tests/synthetic-completion-api.test.ts >"$out/packed.log" 2>&1
 )
 
+(
+  profile completion "$packed_db"
+  source "$out/keys.sh"
+  node --import tsx scripts/wp02/capture-audit-denials.ts "$out/packed-audit-denials.json"
+)
+
 new_db -T "$packed_db" "$api_db"
 (
   profile api "$api_db"
@@ -71,6 +77,11 @@ new_db -T "$packed_db" "$api_db"
   npm test -- tests/api.test.ts >"$out/api.log" 2>&1
 )
 rg -q 'Tests +106 passed' "$out/api.log"
+(
+  profile api "$api_db"
+  source "$out/keys.sh"
+  node --import tsx scripts/wp02/capture-audit-denials.ts "$out/api-audit-denials.json"
+)
 
 new_db -T "$api_db" "$h08_db"
 (
@@ -80,12 +91,26 @@ new_db -T "$api_db" "$h08_db"
   npm test -- tests/completion-provider-parity.test.ts -t 'PostgreSQL.*INDIVIDUAL' >"$out/h08.log" 2>&1
 )
 rg -q 'Tests +1 passed' "$out/h08.log"
+(
+  profile completion "$h08_db"
+  source "$out/keys.sh"
+  node --import tsx scripts/wp02/capture-audit-denials.ts "$out/h08-audit-denials.json"
+)
 
 new_db -T "$h08_db" "$history_db"
 profile api "$history_db"
 source "$out/keys.sh"
 node --import tsx scripts/wp02/retain-long-history.ts >"$out/h15.json"
 node --import tsx scripts/wp02/seed-restore-mfa.ts >"$out/mfa-probe.env"
+(
+  node --import tsx scripts/wp02/capture-audit-denials.ts "$out/final-audit-denials.json"
+)
+node --import tsx scripts/wp02/compare-audit-stages.ts \
+  "$out/packed-audit-denials.json" \
+  "$out/api-audit-denials.json" \
+  "$out/h08-audit-denials.json" \
+  "$out/final-audit-denials.json" \
+  >"$out/audit-stage-reconciliation.json"
 
 new_db -T "$history_db" "$invalid_db"
 docker exec "$WP02_PG_CONTAINER" psql -U "$WP02_PG_ADMIN" -d "$invalid_db" -v ON_ERROR_STOP=1 \

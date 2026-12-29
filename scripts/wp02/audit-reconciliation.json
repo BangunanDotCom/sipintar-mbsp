@@ -1,0 +1,9 @@
+{
+  "baselineAuditRecords": 1149,
+  "k21DeniedRecords": 10,
+  "k22DeniedRecords": 11,
+  "finalAuditRecords": 1170,
+  "k21Action": "SYNTHETIC_K21_DENIED",
+  "k22Action": "SYNTHETIC_K22_DENIED",
+  "deniedOutcome": "DENIED"
+}
