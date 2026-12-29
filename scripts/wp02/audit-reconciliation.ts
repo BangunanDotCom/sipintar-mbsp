@@ -45,11 +45,28 @@ function canonicalMetadata(value: unknown) {
   }
 }
 
+function canonicalTimestamp(value: Date | string | null | undefined) {
+  if (value == null) return null;
+  const input = value instanceof Date ? value.toISOString() : value;
+  const match = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?(?:Z|([+-])([01]\d|2[0-3])(?::?([0-5]\d))?)?$/.exec(input);
+  if (!match) throw Error("Invalid audit timestamp.");
+
+  // The PostgreSQL import and Oracle snapshot formats emit UTC without a
+  // suffix. Preserve sub-millisecond digits separately from the Date value.
+  const [, date, time, fraction = "", sign, hours, minutes = "00"] = match;
+  const clock = `${date}T${time}`;
+  const local = new Date(clock + "Z");
+  if (!Number.isFinite(local.getTime()) || local.toISOString().slice(0, 19) !== clock)
+    throw Error("Invalid audit timestamp.");
+
+  const utc = sign ? new Date(`${clock}${sign}${hours}:${minutes}`) : local;
+  return `${utc.toISOString().slice(0, -5)}.${fraction.padEnd(6, "0")}Z`;
+}
+
 export function canonicalAuditRow(row: AuditReconciliationRow) {
   const first = (upper: unknown, lower: unknown) =>
     upper === undefined ? lower : upper;
   const metadata = first(row.METADATA, row.metadata);
-  const createdAt = first(row.CREATED_AT, row.createdAt);
   return {
     id: first(row.ID, row.id) as string | null | undefined,
     actorId: first(row.ACTOR_ID, row.actorId) as string | null | undefined,
@@ -58,10 +75,9 @@ export function canonicalAuditRow(row: AuditReconciliationRow) {
     target: first(row.TARGET, row.target) as string | null | undefined,
     outcome: first(row.OUTCOME, row.outcome) as string | null | undefined,
     metadata: canonicalMetadata(metadata),
-    createdAt:
-      createdAt instanceof Date
-        ? createdAt.toISOString()
-        : createdAt ?? null,
+    createdAt: canonicalTimestamp(
+      row.CREATED_AT === undefined ? row.createdAt : row.CREATED_AT,
+    ),
   };
 }
 

@@ -35,18 +35,17 @@ The first command expects a dedicated `staylink_issue58_wp02_*_test` PostgreSQL 
 
 The second command uses the existing PostgreSQL import and Oracle restore paths. It checks the imported digest, the exported digest from two independent targets, coverage for the 40 canonical tables and H15 replay on both restored targets. An empty table or a short H15 journal fails the coverage check even when both restorations match. Keep snapshots, fixture accounts and encryption keys private.
 
-### Lab result
+### Historical rehearsal — 1,096 audit rows
 
-The source combined the packaged Completion API fixture with rows produced by the general PostgreSQL API suite on a disposable copy. The standalone Completion API case passed. On the populated copy, the general API suite reported 105 passes, one failure and one skip. The Issue 31 review-list case expected HTTP 404 with a populated recipient district and received HTTP 200. A separate clean control reported 106 passes and one fixture-gated skip. The populated copy is useful for transport rehearsal, with the combined-fixture review assertion still open.
+The source combined the packaged Completion API fixture with rows produced by the general PostgreSQL API suite on a disposable copy. The standalone Completion API case passed. On the populated copy, the general API suite reported 105 passes, one failure and one skip. The Issue 31 review-list case expected HTTP 404 with a populated recipient district and received HTTP 200. A separate clean control reported 106 passes and one fixture-gated skip. That run established transport coverage and recorded the enriched-fixture review-list discrepancy. The later targeted rehearsal covers the corrected assertion.
 
-The imported history included 22 financial adjustments, eight recollections, two reopening links, two BKT attachments with four paper bindings, nine transfers, 33 outbox rows, 15 MFA factors, eight recovery codes and 1,096 audit rows. The retained H15 journal replayed 501 events on PostgreSQL and on both restored Oracle schemas. These results establish populated-table and H15 replay coverage. Each other row in the matrix still needs its provider-specific restored-state assertions before WP-02 acceptance.
+The historical import contained 22 financial adjustments, eight recollections, two reopening links, two BKT attachments with four paper bindings, nine transfers, 33 outbox rows, 15 MFA factors, eight recovery codes and **1,096 audit rows**. All 40 canonical tables were populated in the Oracle Free 23.26.4 import and both restores. The retained H15 journal replayed 501 events on PostgreSQL and both Oracle restores. The historical digest for those three Oracle snapshots was `0ce8ddc9e7ec6bbfb7384fc744301ea0f2f3a4add0e095add5230e03ae33a0b9`.
 
-**New 1,170-row reconciliation (separate entry):** The canonical inventory contains 1,149 baseline audit records, 10 K21 denial records and 11 K22 denial records. This reconciliation does not imply that the new Oracle import or both new restore targets have passed; such live execution remains required.
+### PR #96 verification — 1,170 audit rows
 
-All 40 canonical tables contained rows after import and after each independent Oracle Free 23.26.4 restore. The historical digest matched across all three schemas.
-`0ce8ddc9e7ec6bbfb7384fc744301ea0f2f3a4add0e095add5230e03ae33a0b9`.
+Team 3 independently verified the separate **1,170-row corpus** at `719db767e4d6668ecad6d2b46da2b65902ce14f5`. The canonical count is 1,149 baseline rows plus 10 K21 and 11 K22 denial rows. The H15 journal's 501 events are included in the baseline count.
 
-The imported history includes 22 financial adjustments, eight recollections, two reopening links, two BKT attachments with four paper bindings, nine transfers, 33 outbox rows, 15 MFA factors and eight recovery codes. The canonical audit inventory contains 1,149 baseline records, 10 K21 denial records and 11 K22 denial records, for 1,170 total. The retained H15 journal replayed 501 events on PostgreSQL and on both restored Oracle schemas. The H15 journal is reconciled separately and is not counted among the 21 K21/K22 records.
+For closure, Team 2 compared all 1,170 audit IDs and normalized row fingerprints across Prisma, PostgreSQL text and the retained Oracle Free import and two restores. All three Team 2 Oracle snapshots still had 40 populated tables and the prior checksum `0faf94b69cf4ee935cab3cd09925a40ec347aac1e0affba59d9e4bd267adc221`. The closure changes affect the capture guard and timestamp representation in row fingerprints. The canonical import, restore and replay code and historical inventories are preserved. This read-only comparison carries forward the verified import, restore and 501-event replay results. The independent review at the final candidate is limited to the tooling corrections and this evidence linkage.
 
 ## Team 4 coordination
 

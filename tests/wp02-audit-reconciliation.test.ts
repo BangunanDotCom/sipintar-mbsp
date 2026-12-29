@@ -1,6 +1,9 @@
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   auditRowDigest,
+  canonicalAuditRow,
   reconcileAuditStages,
   reconcileAuditInventory,
   type AuditReconciliationRow,
@@ -73,7 +76,7 @@ describe("WP-02 audit inventory reconciliation", () => {
       TARGET: "target-1",
       OUTCOME: "DENIED",
       METADATA: JSON.stringify({ classification: "SAME_ACTOR", nested: { z: 1, a: 2 } }),
-      CREATED_AT: "2026-12-28T08:20:00.000Z",
+      CREATED_AT: "2026-12-28T08:20:00.000000",
     };
     const prismaDenial: AuditReconciliationRow = {
       id: "00000000-0000-4000-8000-000000001149",
@@ -86,6 +89,27 @@ describe("WP-02 audit inventory reconciliation", () => {
       createdAt: new Date("2026-12-28T08:20:00.000Z"),
     };
     expect(auditRowDigest(oracleDenial)).toBe(auditRowDigest(prismaDenial));
+  });
+
+  it("fingerprints equivalent PostgreSQL and Oracle timestamps without dropping microseconds", () => {
+    const row = { ...prismaFixtures()[1149], createdAt: "2026-12-28T00:20:00.123456" };
+    const postgres = { ...row, createdAt: "2026-12-27 19:20:00.123456-05" };
+    const offset = { ...row, createdAt: "2026-12-28T08:20:00.123456+08:00" };
+    expect(canonicalAuditRow(postgres).createdAt).toBe("2026-12-28T00:20:00.123456Z");
+    expect(auditRowDigest(postgres)).toBe(auditRowDigest(row));
+    expect(auditRowDigest(offset)).toBe(auditRowDigest(row));
+    expect(auditRowDigest({ ...row, createdAt: "2026-12-28T00:20:00.123457" }))
+      .not.toBe(auditRowDigest(row));
+  });
+
+  it("rejects invalid or overprecise timestamps instead of silently rolling or truncating them", () => {
+    for (const createdAt of [
+      "2026-02-30T08:20:00.000000",
+      "2026-12-28T24:00:00.000000",
+      "2026-12-28T08:20:00.0000001",
+    ]) {
+      expect(() => canonicalAuditRow({ createdAt })).toThrow(/invalid audit timestamp/i);
+    }
   });
 
   it("accepts the canonical 1149 baseline plus 10 K21 and 11 K22 records", () => {
@@ -169,5 +193,53 @@ describe("WP-02 audit inventory reconciliation", () => {
       OUTCOME: "DENIED",
     });
     expect(() => reconcileAuditInventory(rows)).toThrow(/baseline audit records|expected 1170/);
+  });
+});
+
+
+describe("WP-02 audit capture connection guard", () => {
+  const capture = fileURLToPath(new URL("../scripts/wp02/capture-audit-denials.ts", import.meta.url));
+  const fixtureUrl = "postgresql://fixture:fixture@127.0.0.1:1/staylink_issue58_wp02_guard_test";
+  it.each(["test", "development"])("rejects divergent database URLs in %s mode before connecting", (mode) => {
+    const result = spawnSync(process.execPath,
+      ["--import", "tsx", capture, "unused-audit-capture.json"],
+      {
+        env: { ...process.env, NODE_ENV: mode, TEST_DATABASE_URL: fixtureUrl,
+          DATABASE_URL: fixtureUrl.replace("_guard_test", "_different_test") },
+        encoding: "utf8",
+        timeout: 10_000,
+      },
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("DATABASE_URL and TEST_DATABASE_URL must point to the same loopback");
+  });
+
+  it("rejects malformed URLs without echoing credentials", () => {
+    const url = "postgresql://fixture:synthetic-secret@[/staylink_issue58_wp02_guard_test";
+    const result = spawnSync(process.execPath,
+      ["--import", "tsx", capture, "unused-audit-capture.json"],
+      {
+        env: { ...process.env, NODE_ENV: "test", TEST_DATABASE_URL: url, DATABASE_URL: url },
+        encoding: "utf8",
+        timeout: 10_000,
+      },
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("DATABASE_URL and TEST_DATABASE_URL must point to the same loopback");
+    expect(result.stderr).not.toContain("synthetic-secret");
+  });
+
+  it("rejects matching URLs that name a nonsynthetic database", () => {
+    const url = fixtureUrl.replace("staylink_issue58_wp02_guard_test", "postgres");
+    const result = spawnSync(process.execPath,
+      ["--import", "tsx", capture, "unused-audit-capture.json"],
+      {
+        env: { ...process.env, NODE_ENV: "test", TEST_DATABASE_URL: url, DATABASE_URL: url },
+        encoding: "utf8",
+        timeout: 10_000,
+      },
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("DATABASE_URL and TEST_DATABASE_URL must point to the same loopback");
   });
 });
