@@ -28,6 +28,8 @@ export default defineConfig({
   use: {
     baseURL: "http://localhost:5173",
     headless: true,
+    actionTimeout: 15000,
+    navigationTimeout: 30000,
     // Use Playwright's installed Chromium. No user browser profile or real data.
     trace: "off",
     screenshot: "off",

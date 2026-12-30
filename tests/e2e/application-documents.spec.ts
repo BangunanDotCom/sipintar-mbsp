@@ -341,9 +341,7 @@ test("real upload quarantine scan and officer browser review with safety regress
     const download = await downloadPromise;
     expect(await download.failure()).toBeNull();
     expect(await readFile((await download.path())!)).toEqual(clean);
-    await card
-      .getByLabel("Keputusan", { exact: true })
-      .selectOption("VERIFIED");
+    await card.getByRole("combobox").selectOption("VERIFIED");
     await card
       .getByLabel("Catatan semakan")
       .fill("DATA UJIAN: fail dan butiran telah disemak pegawai.");
@@ -415,9 +413,7 @@ test("real upload quarantine scan and officer browser review with safety regress
       .getByRole("article")
       .filter({ hasText: "synthetic-clean-v2.pdf" });
     await expect(card).toBeVisible();
-    await card
-      .getByLabel("Keputusan", { exact: true })
-      .selectOption("REJECTED");
+    await card.getByRole("combobox").selectOption("REJECTED");
     await card
       .getByLabel("Catatan semakan")
       .fill("DATA UJIAN: pembetulan dokumen diperlukan.");
@@ -555,6 +551,6 @@ test("real upload quarantine scan and officer browser review with safety regress
       ),
     });
   } finally {
-    await Promise.all(contexts.map((context) => context.close()));
+    await Promise.all(contexts.map((context) => context.close().catch(() => undefined)));
   }
 });
