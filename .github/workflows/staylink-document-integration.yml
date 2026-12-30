@@ -31,7 +31,6 @@ jobs:
       STAYLINK_DOCUMENT_UPLOAD_ENABLED: "true"
       STAYLINK_DOCUMENT_STORE: local
       STAYLINK_LOCAL_DOCUMENT_STORE_ENABLED: "true"
-      STAYLINK_LOCAL_DOCUMENT_ROOT: ${{ github.workspace }}/work/document-integration-quarantine
       STAYLINK_DOCUMENT_SCAN_BATCH_ENABLED: "true"
       STAYLINK_CLAMAV_ENABLED: "true"
       STAYLINK_CLAMAV_HOST: 127.0.0.1
@@ -68,8 +67,10 @@ jobs:
           set -euo pipefail
           echo "MFA_ENCRYPTION_KEY=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
           echo "IDENTITY_DATA_KEY=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
-          mkdir -p "$STAYLINK_LOCAL_DOCUMENT_ROOT"
-          chmod 700 "$STAYLINK_LOCAL_DOCUMENT_ROOT"
+          task_quarantine="$RUNNER_TEMP/staylink-document-integration-quarantine"
+          mkdir -p "$task_quarantine"
+          chmod 700 "$task_quarantine"
+          echo "STAYLINK_LOCAL_DOCUMENT_ROOT=$task_quarantine" >> "$GITHUB_ENV"
       - run: npm ci
       - run: npm run db:generate
       - name: Migrate disposable PostgreSQL test database

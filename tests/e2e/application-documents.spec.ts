@@ -295,6 +295,9 @@ test("real upload quarantine scan and officer browser review with safety regress
         .digest("hex"),
     ).toBe(record.sha256);
     expect((await guest.request.get(filePath(first.id))).status()).toBe(401);
+    const directFile = await guest.request.get(`/@fs${location}`);
+    expect(directFile.status()).not.toBe(200);
+    expect(await directFile.body()).not.toEqual(clean);
     expect(
       (await applicantContext.request.get(filePath(first.id))).status(),
     ).toBe(403);
