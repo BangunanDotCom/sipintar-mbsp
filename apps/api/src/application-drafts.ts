@@ -250,6 +250,10 @@ export async function applicationDraftRoutes(app: FastifyInstance) {
           409,
           "Draf telah dikemas kini dalam tab lain. Muat semula sebelum menyimpan.",
         );
+      if ((d.capacity !== data.capacity || d.companyId !== data.companyId ||
+          d.officialApplicantUserId !== data.officialApplicantUserId) &&
+          await tx.applicationDocument.findFirst({ where: { draftId: id }, select: { id: true } }))
+        fail(409, "Identiti pemohon tidak boleh ditukar selepas dokumen dimuat naik. Cipta draf baharu.");
       await tx.auditLog.create({
         data: {
           actorId: s.userId,

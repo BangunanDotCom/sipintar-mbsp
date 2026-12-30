@@ -100,6 +100,7 @@ export function isDocumentApiRecord(value: unknown): value is DocumentApiRecord 
 export function validatedDocumentResponse(value: unknown, expectedDraftId?: string, expectedCapacity?: "INDIVIDUAL" | "COMPANY"): {
   documents: DocumentApiRecord[];
   uploadPolicy: DocumentUploadPolicy[];
+  uploadEnabled: boolean;
 } | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const response = value as Record<string, unknown>;
@@ -113,12 +114,12 @@ export function validatedDocumentResponse(value: unknown, expectedDraftId?: stri
   if (!Array.isArray(response.uploadPolicy)) return null;
   // Feature flags must be explicit. Never infer permission to upload or submit.
   if (typeof response.uploadEnabled !== "boolean" || typeof response.submissionEnabled !== "boolean") return null;
-  // This read-only interface has no upload or submission workflow. Fail closed
-  // if the API unexpectedly advertises either feature as enabled.
-  if (response.uploadEnabled || response.submissionEnabled) return null;
+  // Submission remains a separate, disabled workflow.
+  if (response.submissionEnabled) return null;
   return {
     documents: response.documents,
     uploadPolicy: unambiguousDocumentUploadPolicies(response.uploadPolicy),
+    uploadEnabled: response.uploadEnabled,
   };
 }
 

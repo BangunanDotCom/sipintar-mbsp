@@ -16,7 +16,7 @@ export type RoleId = keyof typeof roles;
 export const permissions: Record<RoleId, string[]> = {
   PEMOHON: ["profile", "companies", "applications.draft"],
   WAKIL_SYARIKAT: ["profile", "companies", "applications.draft"],
-  PIC_KAWASAN: ["profile", "areas.read", "representation.verify"],
+  PIC_KAWASAN: ["profile", "areas.read", "representation.verify", "application.documents.verify"],
   PPSK: ["profile", "areas.read", "areas.assign", "audit.operations"],
   PERANCANG_BANDAR: ["profile"],
   KEJURUTERAAN: ["profile"],

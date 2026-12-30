@@ -1,4 +1,5 @@
 import React from "react";
+import { OfficerApplicationDocuments } from "./OfficerApplicationDocuments";
 import { Link, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useForm } from "react-hook-form";
@@ -254,6 +255,7 @@ export default function Dashboard() {
     );
   const actions = permissions[me.activeRole as keyof typeof permissions] || [];
   const menus = [
+    ["application-documents", "Dokumen permohonan", ShieldCheck, actions.includes("application.documents.verify")],
     ["overview", "Ringkasan", LayoutDashboard, true],
     ["profile", "Profil saya", UserRound, true],
     ["companies", "Syarikat & wakil", Building2, actions.includes("companies")],
@@ -740,6 +742,7 @@ export default function Dashboard() {
             {tab === "audit" && <Audit />}
             {tab === "services" && <ServiceStatus />}
             {tab === "representations" && <Representations />}
+            {tab === "application-documents" && actions.includes("application.documents.verify") && <OfficerApplicationDocuments key={me.user.id} userId={me.user.id} />}
           </>
         )}
       </main>
