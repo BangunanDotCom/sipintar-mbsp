@@ -1,3 +1,4 @@
+export function demoDatabaseProfile(env?: NodeJS.ProcessEnv): "laboratory" | "office-windows";
 export function inspectDemoHost(
   env?: NodeJS.ProcessEnv,
   options?: { requireKit?: boolean },

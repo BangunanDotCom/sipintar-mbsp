@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { verifyOfficeDatabase } from "../apps/api/src/office-demo-database.mjs";
 import { createConnection } from "node:net";
 import { parseArgs } from "node:util";
 import argon2 from "argon2";
@@ -69,6 +70,7 @@ export async function runPreflight(args: string[]) {
     );
 
   const expected = fixtureEnvironment();
+  await verifyOfficeDatabase();
   const people = trainingPersonas(expected.database);
   const cases = trainingScenarios(expected.database);
   const hosted = expected.database.startsWith("staylink_issue62_");

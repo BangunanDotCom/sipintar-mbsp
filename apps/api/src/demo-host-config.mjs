@@ -14,9 +14,42 @@ export function personalDistrictAssignments(env) {
     { district: "SPS", id: env.STAYLINK_PERSONAL_PIC_SPS_ID },
   ];
 }
+// Office markers must never fall back to the laboratory connection. Treat
+// even an empty marker as intentional configuration until it is corrected.
+export function demoDatabaseProfile(env = process.env) {
+  const requested = env.STAYLINK_DEMO_PROFILE;
+  const officeMarker = Object.entries(env).some(
+    ([key, value]) => /^STAYLINK_OFFICE_/i.test(key) && value !== undefined,
+  );
+  const demoTarget = requested !== undefined || env.STAYLINK_DEMO_HOST === "true" ||
+    env.STAYLINK_SYNTHETIC_PORTAL === "true";
+  const officePort = demoTarget && [env.DATABASE_URL, env.TEST_DATABASE_URL].some((value) => {
+    try {
+      const url = new URL(value);
+      return url.hostname === "127.0.0.1" && url.port === "5433";
+    } catch {
+      return false;
+    }
+  });
+  if (requested !== "office-windows" && (officeMarker || officePort))
+    throw Error("Konfigurasi PostgreSQL pejabat memerlukan profil office-windows.");
+  if (requested === undefined || requested === "laboratory") return "laboratory";
+  if (requested === "office-windows") return requested;
+  throw Error("Profil demo tidak disokong.");
+}
+
 // Shared by the static preflight and the hosted-demo runtime. Never returns secrets.
 export function inspectDemoHost(env = process.env, { requireKit = true } = {}) {
   const failures = [];
+  let office;
+  try {
+    office = demoDatabaseProfile(env) === "office-windows";
+  } catch (error) {
+    return { failures: [error.message], database: null, origin: null };
+  }
+  const port = office ? "5433" : "5432";
+  if (office && !/^[0-9]{16,20}$/.test(env.STAYLINK_OFFICE_PG_SYSTEM_ID ?? ""))
+    failures.push("Profil pejabat memerlukan identiti sistem PostgreSQL 16 yang disahkan.");
   if (
     env.STAYLINK_DEMO_HOST !== "true" ||
     env.NODE_ENV !== "development" ||
@@ -48,12 +81,15 @@ export function inspectDemoHost(env = process.env, { requireKit = true } = {}) {
       env.DATABASE_URL === env.TEST_DATABASE_URL &&
       url.protocol === "postgresql:" &&
       url.hostname === "127.0.0.1" &&
-      url.port === "5432" &&
+      url.port === port &&
       url.username &&
       url.password &&
       !url.search &&
       !url.hash &&
-      /^\/staylink_issue62_[a-z0-9_]{1,36}_test$/.test(url.pathname)
+      (office
+        ? url.username === "staylink_local_demo" &&
+          /^\/staylink_issue62_personal_(local|completion)[a-f0-9]{10}_test$/.test(url.pathname)
+        : /^\/staylink_issue62_[a-z0-9_]{1,36}_test$/.test(url.pathname))
     )
       database = url.pathname.slice(1);
   } catch {
@@ -61,7 +97,7 @@ export function inspectDemoHost(env = process.env, { requireKit = true } = {}) {
   }
   if (!database)
     failures.push(
-      "Kedua-dua URL mesti sama dan menggunakan PostgreSQL 127.0.0.1:5432 dengan DB staylink_issue62_<sesi>_test.",
+      `Kedua-dua URL mesti sama dan menggunakan PostgreSQL 127.0.0.1:${port} dengan DB staylink_issue62_<sesi>_test.`,
     );
 
   const keys = ["MFA_ENCRYPTION_KEY", "IDENTITY_DATA_KEY"];

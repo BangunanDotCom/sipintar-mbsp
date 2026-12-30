@@ -1,3 +1,4 @@
+import { verifyOfficeDatabase } from "../apps/api/src/office-demo-database.mjs";
 import { departments, districts } from "./reference-data.js";
 import { db } from "../apps/api/src/core.js";
 import {
@@ -6,6 +7,7 @@ import {
   templateCategories,
 } from "../packages/shared/src/index.js";
 export async function seed() {
+  await verifyOfficeDatabase();
   for (const [id, label] of Object.entries(roles)) {
     await db.role.upsert({
       where: { id },

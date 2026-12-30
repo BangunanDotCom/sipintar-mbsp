@@ -129,3 +129,52 @@ it("returns non-zero and redacts invalid values in the static CLI", () => {
   expect(result.stdout + result.stderr).not.toContain("PRIVATE-EXAMPLE");
   expect(result.stdout + result.stderr).not.toContain("postgresql://");
 });
+
+const officeUrl =
+  "postgresql://staylink_local_demo:synthetic@127.0.0.1:5433/staylink_issue62_personal_local0123456789_test";
+const office = {
+  ...settings,
+  APP_ORIGIN: "https://localhost:5444",
+  STAYLINK_DEMO_PROFILE: "office-windows",
+  STAYLINK_OFFICE_PG_SYSTEM_ID: "7600000000000000001",
+  DATABASE_URL: officeUrl,
+  TEST_DATABASE_URL: officeUrl,
+};
+
+it.each(["local", "completion"])("permits only the selected synthetic office endpoint for %s", (fixture) => {
+  const endpoint = officeUrl.replace("local0123456789", fixture + "0123456789");
+  const env = { ...office, DATABASE_URL: endpoint, TEST_DATABASE_URL: endpoint };
+  expect(inspectDemoHost(env, { requireKit: false }).failures).toEqual([]);
+  expect(syntheticPortalDatabase(env)).toBe(new URL(endpoint).pathname.slice(1));
+  expect(syntheticPortalDatabase({ ...env, STAYLINK_DEMO_PROFILE: "laboratory" })).toBeNull();
+});
+
+it.each([
+  officeUrl.replace(":5433/", ":5432/"),
+  officeUrl.replace("127.0.0.1", "localhost"),
+  officeUrl.replace("127.0.0.1", "127.0.0.2"),
+  officeUrl.replace("127.0.0.1", "[::1]"),
+  officeUrl.replace("127.0.0.1", "db.example.test"),
+  officeUrl.replace("staylink_local_demo", "postgres"),
+  officeUrl.replace(/\/staylink_issue62_.+$/, "/postgres"),
+  officeUrl + "?port=5432",
+  officeUrl + "#other",
+])("rejects disallowed office URL %s", (endpoint) => {
+  expect(syntheticPortalDatabase({ ...office, DATABASE_URL: endpoint, TEST_DATABASE_URL: endpoint })).toBeNull();
+});
+
+it("rejects invalid profile, missing cluster identity and disabled demo mode", () => {
+  expect(syntheticPortalDatabase({ ...office, STAYLINK_DEMO_PROFILE: "office" })).toBeNull();
+  expect(syntheticPortalDatabase({ ...office, STAYLINK_OFFICE_PG_SYSTEM_ID: "" })).toBeNull();
+  expect(syntheticPortalDatabase({ ...office, STAYLINK_DEMO_HOST: "false" })).toBeNull();
+});
+
+it.each([undefined, "laboratory", ""])("blocks conflicting office markers before the synthetic gate with profile %s", (profile) => {
+  const env = { ...settings, STAYLINK_DEMO_PROFILE: profile, STAYLINK_OFFICE_PG_SYSTEM_ID: "" };
+  expect(inspectDemoHost(env).database).toBeNull();
+  expect(syntheticPortalDatabase(env)).toBeNull();
+  expect(syntheticPortalDatabase({ ...env, STAYLINK_DEMO_HOST: "false",
+    DATABASE_URL: settings.DATABASE_URL.replace("issue62", "issue58"),
+    TEST_DATABASE_URL: settings.TEST_DATABASE_URL.replace("issue62", "issue58"),
+  })).toBeNull();
+});
