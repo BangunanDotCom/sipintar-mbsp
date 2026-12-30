@@ -163,7 +163,7 @@ test.beforeAll(async () => {
   });
   draftId = draft.id;
 });
-test.afterAll(async (_fixtures, testInfo) => {
+test.afterAll(async ({ browserName: _browserName }, testInfo) => {
   try {
     if (s3) {
       try {
