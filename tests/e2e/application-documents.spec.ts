@@ -4,12 +4,15 @@ import { readFile, stat, realpath, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import argon2 from "argon2";
 import type { PrismaClient } from "@prisma/client";
+import { S3IntegrationStorage } from "./s3-integration-storage";
 
 // No mocks: real PostgreSQL, private filesystem, ClamAV TCP and browser sessions.
 let db: PrismaClient;
 let draftId: string;
 let owner: { id: string; email: string };
 let pic: { id: string; email: string };
+let s3: S3IntegrationStorage | undefined;
+let s3Evidence: Record<string, unknown> | undefined;
 const password = `Aa1!${randomBytes(24).toString("hex")}`;
 const csrfTokens = new WeakMap<Page, string>();
 function syntheticPdf(attachment?: string): Buffer {
@@ -56,28 +59,32 @@ test.beforeAll(async () => {
     );
   const parsed = new URL(url);
   if (
+    !["postgres:", "postgresql:"].includes(parsed.protocol) ||
     !parsed.pathname.endsWith("_test") ||
     !["localhost", "127.0.0.1"].includes(parsed.hostname)
   )
     throw new Error(
       "Only disposable loopback PostgreSQL _test databases are permitted.",
     );
-  if (
-    process.env.STAYLINK_DOCUMENT_STORE !== "local" ||
-    process.env.STAYLINK_CLAMAV_ENABLED !== "true"
-  )
-    throw new Error(
-      "Real local private storage and ClamAV must be configured.",
-    );
-  const root = process.env.STAYLINK_LOCAL_DOCUMENT_ROOT;
-  if (
-    !root ||
-    (await realpath(root)) !== resolve(root) ||
-    ((await stat(root)).mode & 0o077) !== 0
-  )
-    throw new Error(
-      "Canonical private quarantine directory with mode 0700 required.",
-    );
+  if (process.env.STAYLINK_CLAMAV_ENABLED !== "true")
+    throw new Error("Real ClamAV must be configured.");
+  if (process.env.STAYLINK_DOCUMENT_STORE === "local") {
+    const root = process.env.STAYLINK_LOCAL_DOCUMENT_ROOT;
+    if (
+      !root ||
+      (await realpath(root)) !== resolve(root) ||
+      ((await stat(root)).mode & 0o077) !== 0
+    )
+      throw new Error(
+        "Canonical private quarantine directory with mode 0700 required.",
+      );
+  } else if (process.env.STAYLINK_DOCUMENT_STORE === "s3") {
+    s3 = new S3IntegrationStorage();
+    s3Evidence = {
+      ...(await s3.preflight()),
+      ...(await s3.assertPrefixBoundary()),
+    };
+  } else throw new Error("Explicit real local or S3 test storage required.");
   ({ db } = await import("../../apps/api/src/core"));
   const actual = await db.$queryRaw<
     Array<{ name: string }>
@@ -156,8 +163,28 @@ test.beforeAll(async () => {
   });
   draftId = draft.id;
 });
-test.afterAll(async () => {
-  await db?.$disconnect();
+test.afterAll(async (_fixtures, testInfo) => {
+  try {
+    if (s3) {
+      try {
+        if (db && draftId) {
+          const documents = await db.applicationDocument.findMany({
+            where: { draftId },
+            select: { storageKey: true },
+          });
+          for (const doc of documents) await s3.track(doc.storageKey, draftId);
+        }
+      } finally {
+        await testInfo.attach("synthetic-s3-cleanup-manifest", {
+          contentType: "application/json",
+          body: Buffer.from(JSON.stringify(s3.manifest(), null, 2)),
+        });
+        await s3.cleanup();
+      }
+    }
+  } finally {
+    await db?.$disconnect();
+  }
 });
 
 async function login(page: Page, email: string) {
@@ -309,20 +336,31 @@ test("real upload quarantine scan and officer browser review with safety regress
     });
     expect(record.scanStatus).toBe("PENDING");
     expect(record.verificationStatus).toBe("UNVERIFIED");
-    const location = join(
-      process.env.STAYLINK_LOCAL_DOCUMENT_ROOT!,
-      ...record.storageKey.split("/"),
-    );
-    expect((await stat(location)).mode & 0o077).toBe(0);
+    const { configuredDocumentStore } =
+      await import("../../apps/api/src/document-store-config");
     expect(
       createHash("sha256")
-        .update(await readFile(location))
+        .update(
+          await configuredDocumentStore().readQuarantined(record.storageKey),
+        )
         .digest("hex"),
     ).toBe(record.sha256);
     expect((await guest.request.get(filePath(first.id))).status()).toBe(401);
-    const directFile = await guest.request.get(`/@fs${location}`);
-    expect(directFile.status()).not.toBe(200);
-    expect(await directFile.body()).not.toEqual(clean);
+    if (s3) {
+      s3Evidence = {
+        ...s3Evidence,
+        ...(await s3.observe(record.storageKey, draftId, clean.length)),
+      };
+    } else {
+      const location = join(
+        process.env.STAYLINK_LOCAL_DOCUMENT_ROOT!,
+        ...record.storageKey.split("/"),
+      );
+      expect((await stat(location)).mode & 0o077).toBe(0);
+      const directFile = await guest.request.get(`/@fs${location}`);
+      expect(directFile.status()).not.toBe(200);
+      expect(await directFile.body()).not.toEqual(clean);
+    }
     expect(
       (await applicantContext.request.get(filePath(first.id))).status(),
     ).toBe(403);
@@ -461,13 +499,17 @@ test("real upload quarantine scan and officer browser review with safety regress
     const tamperedRecord = await db.applicationDocument.findUniqueOrThrow({
       where: { id: tampered.id },
     });
-    await writeFile(
-      join(
-        process.env.STAYLINK_LOCAL_DOCUMENT_ROOT!,
-        ...tamperedRecord.storageKey.split("/"),
-      ),
-      Buffer.from("tampered synthetic content"),
-    );
+    if (s3) {
+      await s3.track(tamperedRecord.storageKey, draftId);
+      await s3.tamper(tamperedRecord.storageKey);
+    } else
+      await writeFile(
+        join(
+          process.env.STAYLINK_LOCAL_DOCUMENT_ROOT!,
+          ...tamperedRecord.storageKey.split("/"),
+        ),
+        Buffer.from("tampered synthetic content"),
+      );
     expect((await runConfiguredDocumentScanBatch(db)).failed).toBe(1);
     expect(
       (await officerContext.request.get(filePath(tampered.id))).status(),
@@ -559,7 +601,10 @@ test("real upload quarantine scan and officer browser review with safety regress
         JSON.stringify(
           {
             database: "isolated PostgreSQL _test",
-            storage: "real private filesystem (0700/0600)",
+            storage: s3
+              ? "real AWS S3 test bucket"
+              : "real private filesystem (0700/0600)",
+            s3Evidence,
             scanner: "real ClamAV TCP with EICAR detection",
             verified: first.id,
             rejected: second.id,

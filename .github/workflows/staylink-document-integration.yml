@@ -9,6 +9,7 @@ on:
       - "packages/shared/**"
       - "prisma/**"
       - "tests/e2e/application-documents.spec.ts"
+      - "tests/e2e/s3-integration-storage.ts"
       - "playwright.documents.config.ts"
       - "playwright.config.ts"
       - "package.json"
