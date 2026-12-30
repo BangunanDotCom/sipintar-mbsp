@@ -22,6 +22,8 @@ export function PreliminaryDocumentChecklist({ draftId, capacity, userId }: {
   const validated = query.isSuccess ? validatedDocumentResponse(query.data, draftId, capacity) : null;
   const validDocuments = validated !== null;
   const documents = validated?.documents ?? [];
+  const [uploading, setUploading] = useState(false);
+  const [uploadMessage, setUploadMessage] = useState("");
   const visible = documentChecklistRows(capacity, documents);
   const [statusFilter, setStatusFilter] = useState<DocumentStatusFilter>("ALL");
   const [documentSearch, setDocumentSearch] = useState("");
@@ -31,6 +33,7 @@ export function PreliminaryDocumentChecklist({ draftId, capacity, userId }: {
     setStatusFilter("ALL");
     setDocumentSearch("");
     setScopeFilter("ALL");
+    setUploadMessage("");
   }, [draftId, capacity, userId]);
   const filteredRows = filterDocumentChecklistRows(visible, statusFilter, documentSearch, scopeFilter);
   // Counts reflect the selected scope and keyword, but not the selected
@@ -52,7 +55,10 @@ export function PreliminaryDocumentChecklist({ draftId, capacity, userId }: {
   return (
     <section className="panel" aria-labelledby="supporting-documents-heading">
       <h2 id="supporting-documents-heading">Dokumen sokongan permohonan</h2>
-      <p>Senarai persediaan awal, bukan senarai syarat wajib rasmi MBSP. Muat naik dokumen permohonan belum diaktifkan.</p>
+      <p>Senarai persediaan awal, bukan senarai syarat wajib rasmi MBSP. {validated?.uploadEnabled
+        ? "Fail dimuat naik ke kuarantin persendirian untuk imbasan keselamatan sebelum semakan pegawai."
+        : "Muat naik dokumen permohonan belum diaktifkan."}</p>
+      {uploadMessage && <p role="status">{uploadMessage}</p>}
       {query.isPending && <p role="status">Memuatkan status dokumen...</p>}
       {query.isError && (
         <div role="alert">
@@ -178,11 +184,36 @@ export function PreliminaryDocumentChecklist({ draftId, capacity, userId }: {
                   <td>{policyByCategory.has(item.category) ? (
                     <>
                       {policyByCategory.get(item.category)!.mimeTypes.map(mimeLabel).join(", ")}
-                      {" · "}{policyByCategory.get(item.category)!.defaultMaxMiB} MiB (had lalai)
+                      {" · "}{policyByCategory.get(item.category)!.defaultMaxMiB} MiB (had semasa)
                     </>
                   ) : "Panduan belum tersedia"}</td>
                   <td>{current ? `Versi ${current.version} · ${current.fileName} · ` : ""}{documentStatusLabels[item.state]}</td>
-                  <td>{documentNextStepLabels[item.state]}</td>
+                  <td>{documentNextStepLabels[item.state]}
+                    {validated?.uploadEnabled && <form onSubmit={async event => {
+                      event.preventDefault();
+                      const form = event.currentTarget;
+                      const file = new FormData(form).get("file");
+                      if (!(file instanceof File) || !file.size) { setUploadMessage("Pilih fail dahulu."); return; }
+                      const policy = policyByCategory.get(item.category);
+                      if (!policy || !policy.mimeTypes.includes(file.type) || file.size > policy.defaultMaxMiB * 1024 * 1024) {
+                        setUploadMessage("Jenis atau saiz fail tidak dibenarkan. Semak panduan kategori."); return;
+                      }
+                      setUploading(true); setUploadMessage("Sedang memuat naik fail…");
+                      try {
+                        await api(`/application-drafts/${draftId}/documents/${item.category}`, "POST", file);
+                        form.reset();
+                        setUploadMessage("Fail diterima dalam kuarantin. Menunggu imbasan keselamatan dan pengesahan pegawai.");
+                        await query.refetch();
+                      } catch (error) { setUploadMessage(error instanceof Error ? error.message : "Muat naik gagal."); }
+                      finally { setUploading(false); }
+                    }}>
+                      <label>Fail untuk {item.label}<input type="file" name="file" required
+                        accept={policyByCategory.get(item.category)?.mimeTypes.join(",")} disabled={uploading} /></label>
+                      <button type="submit" className="button secondary small" disabled={uploading}>
+                        {uploading ? "Sedang memuat naik…" : current ? "Muat naik versi baharu" : "Muat naik dokumen"}
+                      </button>
+                    </form>}
+                  </td>
                 </tr>
               );
             })}
@@ -190,7 +221,7 @@ export function PreliminaryDocumentChecklist({ draftId, capacity, userId }: {
         </table>
         {filteredRows.length === 0 && <p>Tiada kategori dokumen bagi penapis yang dipilih.</p>}
       </div>}
-      <p><small>Saiz yang dipaparkan ialah had lalai untuk persediaan sahaja; had sebenar mungkin berubah mengikut tetapan pentadbir. Rekod fail bukan bukti penerimaan atau pengesahan. Penghantaran rasmi dan muat naik kekal tidak tersedia.</small></p>
+      <p><small>Had saiz tertakluk kepada tetapan pentadbir. Rekod fail bukan bukti penerimaan atau pengesahan. Penghantaran rasmi belum tersedia. Versi baharu memerlukan imbasan dan pengesahan pegawai semula.</small></p>
       <button className="button secondary small" type="button"
         onClick={() => void query.refetch()} disabled={query.isFetching}>
         {query.isFetching ? "Menyemak…" : "Semak semula senarai dokumen"}

@@ -61,3 +61,23 @@ it("waits for an in-flight mutation and does not replay a rejected write", async
   expect(fetch).toHaveBeenCalledTimes(3);
   expect(fetch.mock.calls[2][0]).toBe("/api/auth/me");
 });
+
+it("serializes a binary document upload after CSRF rotation without base64 encoding", async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json({ csrf: "upload-token" }))
+    .mockResolvedValueOnce(Response.json({ scanStatus: "PENDING" }));
+  vi.stubGlobal("fetch", fetch);
+  const { api } = await import("../apps/web/src/api");
+  const file = new File(["%PDF-1.7\nsynthetic"], "pelan lokasi.pdf", { type: "application/pdf" });
+  const refresh = api("/auth/me");
+  const upload = api("/application-drafts/test/documents/premises_plan", "POST", file);
+  await refresh;
+  await expect(upload).resolves.toEqual({ scanStatus: "PENDING" });
+  const [, options] = fetch.mock.calls[1];
+  expect(options?.body).toBe(file);
+  const headers = new Headers(options?.headers);
+  expect(headers.get("X-CSRF-Token")).toBe("upload-token");
+  expect(headers.get("Content-Type")).toBe("application/octet-stream");
+  expect(headers.get("X-File-Type")).toBe("application/pdf");
+  expect(headers.get("X-File-Name")).toBe("pelan%20lokasi.pdf");
+});
