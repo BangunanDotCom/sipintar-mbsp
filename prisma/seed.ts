@@ -1,3 +1,4 @@
+import { verifyOfficeDatabase } from "../apps/api/src/office-demo-database.mjs";
 import { departments, districts } from "./reference-data.js";
 import { db } from "../apps/api/src/core.js";
 import {
@@ -40,6 +41,7 @@ export async function seed() {
   }
 }
 if (process.argv[1]?.endsWith("seed.ts")) {
+  await verifyOfficeDatabase();
   await seed();
   await db.$disconnect();
 }

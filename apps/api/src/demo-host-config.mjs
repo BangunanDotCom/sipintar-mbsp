@@ -17,6 +17,13 @@ export function personalDistrictAssignments(env) {
 // Shared by the static preflight and the hosted-demo runtime. Never returns secrets.
 export function inspectDemoHost(env = process.env, { requireKit = true } = {}) {
   const failures = [];
+  const profile = env.STAYLINK_DEMO_PROFILE ?? "laboratory";
+  const office = profile === "office-windows";
+  const port = office ? "5433" : "5432";
+  if (profile !== "laboratory" && !office)
+    failures.push("Profil demo tidak disokong.");
+  if (office && !/^[0-9]{16,20}$/.test(env.STAYLINK_OFFICE_PG_SYSTEM_ID ?? ""))
+    failures.push("Profil pejabat memerlukan identiti sistem PostgreSQL 16 yang disahkan.");
   if (
     env.STAYLINK_DEMO_HOST !== "true" ||
     env.NODE_ENV !== "development" ||
@@ -48,12 +55,15 @@ export function inspectDemoHost(env = process.env, { requireKit = true } = {}) {
       env.DATABASE_URL === env.TEST_DATABASE_URL &&
       url.protocol === "postgresql:" &&
       url.hostname === "127.0.0.1" &&
-      url.port === "5432" &&
+      url.port === port &&
       url.username &&
       url.password &&
       !url.search &&
       !url.hash &&
-      /^\/staylink_issue62_[a-z0-9_]{1,36}_test$/.test(url.pathname)
+      (office
+        ? url.username === "staylink_local_demo" &&
+          /^\/staylink_issue62_personal_(local|completion)[a-f0-9]{10}_test$/.test(url.pathname)
+        : /^\/staylink_issue62_[a-z0-9_]{1,36}_test$/.test(url.pathname))
     )
       database = url.pathname.slice(1);
   } catch {
@@ -61,7 +71,7 @@ export function inspectDemoHost(env = process.env, { requireKit = true } = {}) {
   }
   if (!database)
     failures.push(
-      "Kedua-dua URL mesti sama dan menggunakan PostgreSQL 127.0.0.1:5432 dengan DB staylink_issue62_<sesi>_test.",
+      `Kedua-dua URL mesti sama dan menggunakan PostgreSQL 127.0.0.1:${port} dengan DB staylink_issue62_<sesi>_test.`,
     );
 
   const keys = ["MFA_ENCRYPTION_KEY", "IDENTITY_DATA_KEY"];

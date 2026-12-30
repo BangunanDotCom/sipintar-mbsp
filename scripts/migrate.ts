@@ -1,3 +1,4 @@
+import { verifyOfficeDatabase, officeConnection } from "../apps/api/src/office-demo-database.mjs";
 import "dotenv/config";
 import pg from "pg";
 import { readFile, readdir } from "node:fs/promises";
@@ -10,12 +11,16 @@ if (testMode) {
   if (!["postgres:", "postgresql:"].includes(url.protocol) || !url.pathname.endsWith("_test"))
     throw Error("Migrasi ujian hanya dibenarkan pada pangkalan data PostgreSQL berakhir _test.");
 }
+officeConnection();
 const client = new pg.Client({
   connectionString: testMode ? process.env.TEST_DATABASE_URL : process.env.DATABASE_URL,
 });
 await client.connect();
+let locked = false;
 try {
+  await verifyOfficeDatabase(process.env, client);
   await client.query("SELECT pg_advisory_lock(17345002)");
+  locked = true;
   await client.query(
     "CREATE TABLE IF NOT EXISTS _staylink_migrations (name text PRIMARY KEY, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now(), id uuid NOT NULL)",
   );
@@ -81,6 +86,6 @@ try {
     }
   }
 } finally {
-  await client.query("SELECT pg_advisory_unlock(17345002)");
+  if (locked) await client.query("SELECT pg_advisory_unlock(17345002)");
   await client.end();
 }

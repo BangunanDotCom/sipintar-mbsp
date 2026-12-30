@@ -1,3 +1,4 @@
+import { verifyOfficeDatabase } from "../apps/api/src/office-demo-database.mjs";
 import { scanBktAttachment } from "../apps/api/src/bkt-scan-worker";
 import type { Prisma } from "@prisma/client";
 import { deliverTrainingReminders } from "../apps/api/src/training-reminders";
@@ -36,6 +37,7 @@ type Credentials = {
 it.runIf(Boolean(kitFile))(
   "reconciles, refers, publishes partial and supplemental letters, and closes only after second settlement",
   async () => {
+    await verifyOfficeDatabase();
     const { database, origin, failures } = inspectDemoHost();
     if (
       failures.length ||

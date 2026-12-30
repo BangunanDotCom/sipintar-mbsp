@@ -1,3 +1,4 @@
+import { verifyOfficeDatabase } from "./office-demo-database.mjs";
 import { inspectDemoHost } from "./demo-host-config.mjs";
 import { loadSyntheticOwnerPolicy } from "./synthetic-owner-policy.js";
 import { buildApp } from "./app.js";
@@ -12,6 +13,7 @@ if (process.env.STAYLINK_DEMO_HOST === "true") {
     throw Error("Polisi demo mesti menggunakan semakan sintetik dan bil MOCK.");
 }
 encrypt("startup-key-validation");
+await verifyOfficeDatabase();
 const app = await buildApp();
 await app.listen({
   host: "127.0.0.1",

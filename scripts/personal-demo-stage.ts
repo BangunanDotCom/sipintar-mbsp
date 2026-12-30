@@ -1,3 +1,4 @@
+import { verifyOfficeDatabase } from "../apps/api/src/office-demo-database.mjs";
 import "dotenv/config";
 import { randomUUID } from "node:crypto";
 import { buildApp } from "../apps/api/src/app.js";
@@ -11,6 +12,7 @@ import { fixtureEnvironment, PreflightError } from "./uat-preflight-config.js";
 import { readTrainingKit } from "./uat-preflight-kit.js";
 
 async function stageExamples() {
+  await verifyOfficeDatabase();
   const [directory] = process.argv.slice(2);
   const { failures, database, origin } = inspectDemoHost();
   if (

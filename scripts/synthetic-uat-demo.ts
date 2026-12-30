@@ -1,3 +1,4 @@
+import { verifyOfficeDatabase } from "../apps/api/src/office-demo-database.mjs";
 import "dotenv/config";
 import { isPersonalDemoDatabase } from "../apps/api/src/demo-host-config.mjs";
 import { randomBytes } from "node:crypto";
@@ -21,6 +22,7 @@ import {
 import { syntheticPortalDatabase } from "../apps/api/src/synthetic-portal-gate.js";
 
 async function prepareDemo() {
+  await verifyOfficeDatabase();
   const expected = syntheticPortalDatabase();
   if (!expected || !/^staylink_issue(?:36|40|45|49|54|58|62)_/.test(expected))
     throw Error(
