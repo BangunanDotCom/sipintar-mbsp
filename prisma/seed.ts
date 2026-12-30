@@ -7,6 +7,7 @@ import {
   templateCategories,
 } from "../packages/shared/src/index.js";
 export async function seed() {
+  await verifyOfficeDatabase();
   for (const [id, label] of Object.entries(roles)) {
     await db.role.upsert({
       where: { id },
@@ -41,7 +42,6 @@ export async function seed() {
   }
 }
 if (process.argv[1]?.endsWith("seed.ts")) {
-  await verifyOfficeDatabase();
   await seed();
   await db.$disconnect();
 }

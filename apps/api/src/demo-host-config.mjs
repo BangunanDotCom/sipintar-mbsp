@@ -14,14 +14,40 @@ export function personalDistrictAssignments(env) {
     { district: "SPS", id: env.STAYLINK_PERSONAL_PIC_SPS_ID },
   ];
 }
+// Office markers must never fall back to the laboratory connection. Treat
+// even an empty marker as intentional configuration until it is corrected.
+export function demoDatabaseProfile(env = process.env) {
+  const requested = env.STAYLINK_DEMO_PROFILE;
+  const officeMarker = Object.entries(env).some(
+    ([key, value]) => /^STAYLINK_OFFICE_/i.test(key) && value !== undefined,
+  );
+  const demoTarget = requested !== undefined || env.STAYLINK_DEMO_HOST === "true" ||
+    env.STAYLINK_SYNTHETIC_PORTAL === "true";
+  const officePort = demoTarget && [env.DATABASE_URL, env.TEST_DATABASE_URL].some((value) => {
+    try {
+      const url = new URL(value);
+      return url.hostname === "127.0.0.1" && url.port === "5433";
+    } catch {
+      return false;
+    }
+  });
+  if (requested !== "office-windows" && (officeMarker || officePort))
+    throw Error("Konfigurasi PostgreSQL pejabat memerlukan profil office-windows.");
+  if (requested === undefined || requested === "laboratory") return "laboratory";
+  if (requested === "office-windows") return requested;
+  throw Error("Profil demo tidak disokong.");
+}
+
 // Shared by the static preflight and the hosted-demo runtime. Never returns secrets.
 export function inspectDemoHost(env = process.env, { requireKit = true } = {}) {
   const failures = [];
-  const profile = env.STAYLINK_DEMO_PROFILE ?? "laboratory";
-  const office = profile === "office-windows";
+  let office;
+  try {
+    office = demoDatabaseProfile(env) === "office-windows";
+  } catch (error) {
+    return { failures: [error.message], database: null, origin: null };
+  }
   const port = office ? "5433" : "5432";
-  if (profile !== "laboratory" && !office)
-    failures.push("Profil demo tidak disokong.");
   if (office && !/^[0-9]{16,20}$/.test(env.STAYLINK_OFFICE_PG_SYSTEM_ID ?? ""))
     failures.push("Profil pejabat memerlukan identiti sistem PostgreSQL 16 yang disahkan.");
   if (

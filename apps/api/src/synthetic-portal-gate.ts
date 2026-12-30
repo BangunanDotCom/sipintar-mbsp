@@ -1,7 +1,13 @@
-import { inspectDemoHost } from "./demo-host-config.mjs";
+import { demoDatabaseProfile, inspectDemoHost } from "./demo-host-config.mjs";
 
 export function syntheticPortalDatabase(env = process.env) {
-  if (env.STAYLINK_DEMO_HOST === "true" || env.STAYLINK_DEMO_PROFILE === "office-windows") {
+  let profile;
+  try {
+    profile = demoDatabaseProfile(env);
+  } catch {
+    return null;
+  }
+  if (env.STAYLINK_DEMO_HOST === "true" || profile === "office-windows") {
     const result = inspectDemoHost(env, { requireKit: false });
     return result.failures.length ? null : result.database;
   }

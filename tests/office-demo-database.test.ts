@@ -14,6 +14,7 @@ const url = "postgresql://staylink_local_demo:fixture@127.0.0.1:5433/" + databas
 const identity = {
   database, username: "staylink_local_demo", owner: "staylink_local_demo", address: "127.0.0.1",
   port: 5433, version: 160016, listeners: "127.0.0.1", system_id: "7600000000000000001",
+  timezone: "UTC", timezone_source: "configuration file",
   can_create: true, superuser: false, can_create_role: false, replication: false, bypass_rls: false,
 };
 const office = {
@@ -68,4 +69,43 @@ it("does not create a fixture on a different maintenance cluster", async () => {
   query.mockResolvedValue({ rows: [{ ...identity, database: "postgres", system_id: "7600000000000000002" }] });
   await expect(createOfficeDemoDatabase(office)).rejects.toThrow(/tidak sepadan/);
   expect(query).toHaveBeenCalledTimes(1);
+});
+
+it.each([undefined, "laboratory", "", "office", "office-windows"])(
+  "rejects office markers with profile %s on 5432 before any connection",
+  async (profile) => {
+    const endpoint = url.replace(":5433/", ":5432/");
+    const env = { ...office, STAYLINK_DEMO_PROFILE: profile, DATABASE_URL: endpoint, TEST_DATABASE_URL: endpoint };
+    await expect(verifyOfficeDatabase(env)).rejects.toThrow();
+    await expect(createOfficeDemoDatabase(env)).rejects.toThrow();
+    expect(client).not.toHaveBeenCalled();
+    expect(connect).not.toHaveBeenCalled();
+  },
+);
+
+it("treats a blank office marker as contradictory and preserves unmarked lab settings", async () => {
+  const endpoint = url.replace(":5433/", ":5432/");
+  const { STAYLINK_DEMO_PROFILE: _profile, STAYLINK_OFFICE_PG_SYSTEM_ID: _systemId, ...settings } = office;
+  const lab = { ...settings, DATABASE_URL: endpoint, TEST_DATABASE_URL: endpoint };
+  await expect(verifyOfficeDatabase({ ...lab, STAYLINK_OFFICE_PG_SYSTEM_ID: "" })).rejects.toThrow(/office-windows/);
+  await expect(verifyOfficeDatabase({ ...lab, staylink_office_pg_system_id: "" })).rejects.toThrow(/office-windows/);
+  await expect(verifyOfficeDatabase(lab)).resolves.toBeUndefined();
+  expect(client).not.toHaveBeenCalled();
+});
+
+it.each(["configuration file", "command line"])("accepts verified UTC from %s", async (source) => {
+  query.mockResolvedValue({ rows: [{ ...identity, timezone_source: source }] });
+  await expect(verifyOfficeDatabase(office)).resolves.toBeUndefined();
+});
+
+it.each([
+  { timezone: "Asia/Kuala_Lumpur" },
+  { timezone_source: "session" },
+  { timezone_source: "user" },
+  { timezone_source: "database" },
+])("refuses to create a database when effective timezone overrides are %j", async (changes) => {
+  query.mockResolvedValue({ rows: [{ ...identity, database: "postgres", ...changes }] });
+  await expect(createOfficeDemoDatabase(office)).rejects.toThrow(/UTC/);
+  expect(query).toHaveBeenCalledTimes(1);
+  expect(end).toHaveBeenCalledOnce();
 });

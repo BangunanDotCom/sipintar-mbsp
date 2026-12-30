@@ -168,3 +168,13 @@ it("rejects invalid profile, missing cluster identity and disabled demo mode", (
   expect(syntheticPortalDatabase({ ...office, STAYLINK_OFFICE_PG_SYSTEM_ID: "" })).toBeNull();
   expect(syntheticPortalDatabase({ ...office, STAYLINK_DEMO_HOST: "false" })).toBeNull();
 });
+
+it.each([undefined, "laboratory", ""])("blocks conflicting office markers before the synthetic gate with profile %s", (profile) => {
+  const env = { ...settings, STAYLINK_DEMO_PROFILE: profile, STAYLINK_OFFICE_PG_SYSTEM_ID: "" };
+  expect(inspectDemoHost(env).database).toBeNull();
+  expect(syntheticPortalDatabase(env)).toBeNull();
+  expect(syntheticPortalDatabase({ ...env, STAYLINK_DEMO_HOST: "false",
+    DATABASE_URL: settings.DATABASE_URL.replace("issue62", "issue58"),
+    TEST_DATABASE_URL: settings.TEST_DATABASE_URL.replace("issue62", "issue58"),
+  })).toBeNull();
+});

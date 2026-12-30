@@ -1,12 +1,14 @@
 import { URL } from "node:url";
 import pg from "pg";
-import { inspectDemoHost } from "./demo-host-config.mjs";
+import { demoDatabaseProfile, inspectDemoHost } from "./demo-host-config.mjs";
 
 const identityQuery = `
   SELECT current_database() AS database, session_user AS username,
     inet_server_addr()::text AS address, inet_server_port() AS port,
     current_setting('server_version_num')::int AS version,
     current_setting('listen_addresses') AS listeners,
+    current_setting('TimeZone') AS timezone,
+    (SELECT source FROM pg_settings WHERE name = 'TimeZone') AS timezone_source,
     pg_get_userbyid(d.datdba) AS owner,
     r.rolcreatedb AS can_create, r.rolsuper AS superuser,
     r.rolcreaterole AS can_create_role, r.rolreplication AS replication,
@@ -19,8 +21,7 @@ const identityQuery = `
 `;
 
 export function officeConnection(env = process.env, maintenance = false) {
-  if (env.STAYLINK_DEMO_PROFILE === undefined || env.STAYLINK_DEMO_PROFILE === "laboratory") return null;
-  if (env.STAYLINK_DEMO_PROFILE !== "office-windows") throw Error("Profil demo tidak disokong.");
+  if (demoDatabaseProfile(env) !== "office-windows") return null;
   const { failures, database } = inspectDemoHost(env, { requireKit: false });
   if (failures.length || !database)
     throw Error("Konfigurasi PostgreSQL demo pejabat ditolak sebelum sambungan.");
@@ -43,6 +44,11 @@ async function verifyIdentity(client, connection, maintenance) {
       row.listeners !== "127.0.0.1" || row.system_id !== connection.systemId ||
       !row.can_create || row.superuser || row.can_create_role || row.replication || row.bypass_rls)
     throw Error("Identiti atau skop pangkalan data PostgreSQL demo pejabat tidak sepadan.");
+  // The Prisma driver expects UTC for the wire representation of timestamptz.
+  // Reject session/role/database overrides even when they happen to say UTC.
+  if (row.timezone !== "UTC" ||
+      !["configuration file", "command line"].includes(row.timezone_source))
+    throw Error("Sesi PostgreSQL demo pejabat mesti menggunakan UTC daripada konfigurasi kluster.");
 }
 
 export async function verifyOfficeDatabase(env = process.env, existingClient) {
