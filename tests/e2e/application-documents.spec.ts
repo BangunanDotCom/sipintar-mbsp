@@ -12,9 +12,37 @@ let owner: { id: string; email: string };
 let pic: { id: string; email: string };
 const password = `Aa1!${randomBytes(24).toString("hex")}`;
 const csrfTokens = new WeakMap<Page, string>();
-const clean = Buffer.from(
-  "%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n",
-);
+function syntheticPdf(attachment?: string): Buffer {
+  const names = attachment
+    ? " /Names << /EmbeddedFiles << /Names [(eicar.txt) 5 0 R] >> >>"
+    : "";
+  const content = "q\nQ\n";
+  const objects = [
+    `<< /Type /Catalog /Pages 2 0 R${names} >>`,
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << >> /Contents 4 0 R >>",
+    `<< /Length ${Buffer.byteLength(content)} >>\nstream\n${content}endstream`,
+  ];
+  if (attachment)
+    objects.push(
+      "<< /Type /Filespec /F (eicar.txt) /EF << /F 6 0 R >> >>",
+      `<< /Type /EmbeddedFile /Subtype /text#2Fplain /Length ${Buffer.byteLength(attachment)} >>\nstream\n${attachment}\nendstream`,
+    );
+  let pdf = "%PDF-1.7\n";
+  const offsets: number[] = [];
+  objects.forEach((object, index) => {
+    offsets.push(Buffer.byteLength(pdf));
+    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
+  });
+  const xref = Buffer.byteLength(pdf);
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  pdf += offsets
+    .map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`)
+    .join("");
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(pdf);
+}
+const clean = syntheticPdf();
 
 test.beforeAll(async () => {
   const url = process.env.TEST_DATABASE_URL;
@@ -169,14 +197,12 @@ async function upload(
   fileName: string,
   category = "premises_plan",
 ) {
-  const table = page
-    .getByRole("table")
-    .filter({
-      has: page.getByRole("columnheader", {
-        name: "Rekod sistem",
-        exact: true,
-      }),
-    });
+  const table = page.getByRole("table").filter({
+    has: page.getByRole("columnheader", {
+      name: "Rekod sistem",
+      exact: true,
+    }),
+  });
   const label =
     category === "premises_plan"
       ? "Pelan lokasi dan premis"
@@ -184,13 +210,11 @@ async function upload(
   const row = table
     .getByRole("row")
     .filter({ has: page.getByRole("rowheader", { name: label, exact: true }) });
-  await row
-    .locator('input[type="file"]')
-    .setInputFiles({
-      name: fileName,
-      mimeType: "application/pdf",
-      buffer: bytes,
-    });
+  await row.locator('input[type="file"]').setInputFiles({
+    name: fileName,
+    mimeType: "application/pdf",
+    buffer: bytes,
+  });
   const response = page.waitForResponse(
     (r) =>
       r.url().endsWith(`/documents/${category}`) &&
@@ -362,14 +386,12 @@ test("real upload quarantine scan and officer browser review with safety regress
     await applicant
       .getByRole("button", { name: "Semak semula senarai dokumen" })
       .click();
-    const firstRow = applicant
-      .getByRole("row")
-      .filter({
-        has: applicant.getByRole("rowheader", {
-          name: "Pelan lokasi dan premis",
-          exact: true,
-        }),
-      });
+    const firstRow = applicant.getByRole("row").filter({
+      has: applicant.getByRole("rowheader", {
+        name: "Pelan lokasi dan premis",
+        exact: true,
+      }),
+    });
     await expect(firstRow).toContainText("Disahkan pegawai");
     await applicant.screenshot({
       path: testInfo.outputPath("applicant-verified.png"),
@@ -461,7 +483,9 @@ test("real upload quarantine scan and officer browser review with safety regress
       ).status,
     ).toBe(409);
 
-    const infectedBytes = Buffer.from(`%PDF-1.7\n% ${marker}\n%%EOF\n`);
+    // Preserve the canonical EICAR bytes as an actual PDF attachment. Prepending
+    // a PDF header/comment to EICAR changes the file and is not a valid test fixture.
+    const infectedBytes = syntheticPdf(marker);
     expect((await scanner.scan(infectedBytes)).status).toBe("INFECTED");
     const infected = await upload(
       applicant,
@@ -551,6 +575,8 @@ test("real upload quarantine scan and officer browser review with safety regress
       ),
     });
   } finally {
-    await Promise.all(contexts.map((context) => context.close().catch(() => undefined)));
+    await Promise.all(
+      contexts.map((context) => context.close().catch(() => undefined)),
+    );
   }
 });
