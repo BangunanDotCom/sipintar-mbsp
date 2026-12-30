@@ -65,8 +65,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          echo "MFA_ENCRYPTION_KEY=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
-          echo "IDENTITY_DATA_KEY=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
+          task_mfa_key="$(openssl rand -hex 32)"
+          task_identity_key="$(openssl rand -hex 32)"
+          echo "::add-mask::$task_mfa_key"
+          echo "::add-mask::$task_identity_key"
+          echo "MFA_ENCRYPTION_KEY=$task_mfa_key" >> "$GITHUB_ENV"
+          echo "IDENTITY_DATA_KEY=$task_identity_key" >> "$GITHUB_ENV"
           task_quarantine="$RUNNER_TEMP/staylink-document-integration-quarantine"
           mkdir -p "$task_quarantine"
           chmod 700 "$task_quarantine"

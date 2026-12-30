@@ -113,6 +113,7 @@ test.beforeAll(async () => {
           districtId: "SPT",
           latitude: 5.38,
           longitude: 100.42,
+          locationSource: "USER_PIN",
           buildingType: "DATA UJIAN",
           currentUse: "DATA UJIAN",
           involvedFloors: 1,
