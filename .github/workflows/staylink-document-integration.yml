@@ -10,6 +10,9 @@ on:
       - "prisma/**"
       - "tests/e2e/application-documents.spec.ts"
       - "playwright.documents.config.ts"
+      - "playwright.config.ts"
+      - "package.json"
+      - "package-lock.json"
       - ".github/workflows/staylink-document-integration.yml"
   workflow_dispatch:
 
