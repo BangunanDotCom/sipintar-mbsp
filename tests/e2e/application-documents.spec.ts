@@ -693,6 +693,16 @@ test("multiple attachments and local demo submission persist through reload", as
     await expect(page.getByRole("region", { name: "Penghantaran demo" })).toContainText(reference!);
     const receipt = await db.auditLog.findFirstOrThrow({ where: { target: created.id, action: "APPLICATION_DEMO_SUBMITTED" } });
     expect(receipt.metadata).toMatchObject({ demoOnly: true, officerValidationRequired: true });
+    await page.goto("/dashboard");
+    const sentList = page.getByRole("region", { name: "Permohonan dihantar untuk demo" });
+    await expect(sentList).toContainText(reference!);
+    await expect(sentList).toContainText("Menunggu pengesahan pegawai");
+    await expect(page.getByRole("region", { name: "Draf permohonan saya" })
+      .getByRole("heading", { name: "DATA UJIAN", exact: true })).toHaveCount(0);
+    await page.reload();
+    await expect(sentList).toContainText(reference!);
+    await page.screenshot({ path: testInfo.outputPath("applicant-dashboard-receipt.png"), fullPage: true });
+    await page.goto(`/permohonan/draf/${created.id}/semakan`);
     const officerContext = await browser.newContext({ baseURL: "http://localhost:5173", acceptDownloads: true });
     try {
       const officer = await officerContext.newPage();

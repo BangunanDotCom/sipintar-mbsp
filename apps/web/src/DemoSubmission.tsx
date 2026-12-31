@@ -1,11 +1,13 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { demoSubmissionsKey } from "./ApplicantSubmissions";
 import { api, malaysiaTime } from "./api";
 
 export function DemoSubmission({ draftId, userId }: { draftId: string; userId: string }) {
   const [declaration, setDeclaration] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const qc = useQueryClient();
   const q = useQuery({
     queryKey: ["demo-submission", userId, draftId],
     queryFn: () => api(`/application-drafts/${draftId}/demo-submission`),
@@ -26,6 +28,8 @@ export function DemoSubmission({ draftId, userId }: { draftId: string; userId: s
       try {
         await api(`/application-drafts/${draftId}/demo-submission`, "POST", { declaration });
         await q.refetch();
+        await qc.invalidateQueries({ queryKey: demoSubmissionsKey(userId) });
+        await qc.invalidateQueries({ queryKey: ["application-drafts", userId] });
       } catch (e) { setError(e instanceof Error ? e.message : "Penghantaran gagal."); await q.refetch(); }
       finally { setBusy(false); }
     }}>

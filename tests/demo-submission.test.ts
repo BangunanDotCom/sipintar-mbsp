@@ -41,7 +41,8 @@ beforeEach(async () => {
       byteSize: 10, mimeType: "application/pdf",
     })),
   };
-  f.tx = { $queryRaw: vi.fn(), applicationDraft: { findFirst: vi.fn(async () => f.draft) },
+  f.tx = { $queryRaw: vi.fn(), applicationDraft: { findFirst: vi.fn(async () => f.draft),
+    findMany: vi.fn().mockResolvedValue([{ id }]) },
     auditLog: { findFirst: vi.fn().mockResolvedValue(null), create: vi.fn(async ({ data }) => ({
       ...data, id: "receipt-id", createdAt: new Date("2026-12-31T00:00:00Z"),
     })) } };
@@ -51,6 +52,42 @@ afterEach(async () => { await app.close(); vi.unstubAllEnvs(); });
 const submit = (declaration = true) => app.inject({ method: "POST",
   url: `/api/application-drafts/${id}/demo-submission`, payload: { declaration } });
 describe("local demo submission", () => {
+  it("lists persisted receipts for the authenticated owner and marks changes requiring resubmission", async () => {
+    await submit();
+    const data = f.tx.auditLog.create.mock.calls[0][0].data;
+    f.tx.auditLog.findFirst.mockResolvedValue({ ...data, id: "receipt-id", createdAt: new Date("2026-12-31T00:00:00Z") });
+    const response = await app.inject("/api/application-demo-submissions");
+    expect(response.statusCode).toBe(200);
+    expect(response.headers["cache-control"]).toContain("no-store");
+    expect(response.json().submissions).toEqual([expect.objectContaining({
+      draftId: id, reference: "DEMO-receipt-id", current: true,
+      reviewStatus: "MENUNGGU_PENGESAHAN_PEGAWAI", documentCount: 4, verifiedDocumentCount: 0,
+    })]);
+    expect(f.tx.applicationDraft.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { initiatedByUserId: "550e8400-e29b-41d4-a716-446655440002", status: "DRAFT" },
+    }));
+    expect(JSON.stringify(response.json())).not.toContain("storageKey");
+    expect(JSON.stringify(response.json())).not.toContain("fingerprint");
+    for (const doc of f.draft.documents) doc.verificationStatus = "VERIFIED";
+    expect((await app.inject("/api/application-demo-submissions")).json().submissions[0].reviewStatus).toBe("DOKUMEN_DISAHKAN");
+    f.draft.documents[0].verificationStatus = "REJECTED";
+    expect((await app.inject("/api/application-demo-submissions")).json().submissions[0].reviewStatus).toBe("PERLU_PEMBETULAN");
+    f.draft.version++;
+    const changed = (await app.inject("/api/application-demo-submissions")).json().submissions[0];
+    expect(changed.reference).toBe("DEMO-receipt-id");
+    expect(changed.current).toBe(false);
+    expect(changed.reviewStatus).toBe("PERLU_HANTAR_SEMULA");
+  });
+  it("withholds receipts after ownership or company authority loss, and denies unauthorized sessions", async () => {
+    f.tx.applicationDraft.findFirst.mockResolvedValueOnce(null);
+    expect((await app.inject("/api/application-demo-submissions")).json().submissions).toEqual([]);
+    f.draft.capacity = "COMPANY"; f.draft.companyId = "550e8400-e29b-41d4-a716-446655440003";
+    f.draft.officialApplicantUserId = null;
+    f.authority.mockRejectedValue(Object.assign(new Error("revoked"), { statusCode: 403 }));
+    expect((await app.inject("/api/application-demo-submissions")).json().submissions).toEqual([]);
+    f.denied = true;
+    expect((await app.inject("/api/application-demo-submissions")).statusCode).toBe(403);
+  });
   it.each(["production", "staging", ""])("is disabled in %s even with its flag set", env => {
     vi.stubEnv("NODE_ENV", env); expect(demoSubmissionEnabled()).toBe(false);
   });

@@ -47,6 +47,22 @@ Officer validation remains mandatory before any approval. Officers review each
 clean attachment through the existing permission, district, MFA, integrity,
 audit and segregation-of-duties controls. No payment is performed.
 
+The applicant dashboard reads the existing persisted receipts through
+`GET /api/application-demo-submissions`. It shows the latest receipt for each of
+the owner's 50 most recently updated authorized drafts: DEMO reference, submission
+time, applicant/premises, review status, verified/active document counts and a link
+to the review/documents page. Current submissions are removed from the unsent draft
+list. Changed snapshots preserve their earlier receipt as a reference and clearly
+require resubmission. Document verification is never described as MBSP approval.
+Every listed record rechecks ownership, applicant context and current company
+authority; revoked/missing applications are omitted. Responses are private/no-store
+and never contain private object keys, hashes or receipt fingerprints. The UI
+invalidates the receipt/draft queries on submission and refreshes on dashboard mount.
+
+Obsolete future-phase registration/application banners have been removed across
+the portal, registration, guide, FAQ and dashboard. Demo identification and the
+boundaries for real payments and official decisions remain explicit.
+
 The document integration workflow enables the rehearsal only in its disposable
 loopback PostgreSQL test environment. Its original malware/tampering/replacement
 test remains, with explicit single-file replacement selection. An additional

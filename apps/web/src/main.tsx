@@ -192,14 +192,16 @@ const services = [
     title: "Permohonan Baharu",
     text: "Mulakan dengan akaun individu dan profil syarikat anda.",
     to: "/permohonan/baharu",
-    label: "Daftar akaun",
+    label: "Mulakan permohonan",
     ready: true,
   },
   {
     icon: Search,
     title: "Semakan Status",
     text: "Ikuti perkembangan permohonan anda dengan mudah.",
-    to: "/status",
+    to: "/dashboard",
+    label: "Lihat penghantaran",
+    ready: true,
   },
   {
     icon: FilePenLine,
@@ -293,24 +295,12 @@ function Home() {
           </span>
           <span>
             <span className="hero-portal-status">
-              <span className="dot" /> FASA 01
+              <span className="dot" /> PORTAL DEMO
             </span>{" "}
             <i /> SMART CITY. CONNECTED SERVICES.
           </span>
         </div>
       </section>
-      <div className="announcement container">
-        <span className="announcement-tag">
-          <span className="dot" /> MAKLUMAN
-        </span>
-        <p>
-          Pembangunan Fasa 1: pendaftaran akaun dan pengurusan profil. Modul
-          permohonan akan diperkenalkan pada fasa seterusnya.
-        </p>
-        <Link to="/panduan" aria-label="Baca maklumat fasa satu">
-          <ArrowRight size={19} />
-        </Link>
-      </div>
       <section className="section container" id="perkhidmatan">
         <div className="section-heading">
           <div>
@@ -333,7 +323,7 @@ function Home() {
               <h3>{s.title}</h3>
               <p>{s.text}</p>
               <span className={s.ready ? "service-action" : "phase-tag"}>
-                {s.ready ? s.label : "Fasa seterusnya"}
+                {s.ready ? s.label : "Maklumat demo"}
                 {s.ready && <ArrowRight size={15} />}
               </span>
             </Link>
@@ -375,7 +365,7 @@ function Home() {
               [
                 "04",
                 "Bersedia memohon",
-                "Modul permohonan menyusul dalam fasa seterusnya.",
+                "Lengkapkan premis, tingkat dan dokumen sebelum penghantaran demo.",
                 FilePlus2,
               ],
             ].map(([n, title, desc, Icon]: any) => (
@@ -445,7 +435,7 @@ function Home() {
               ],
               [
                 "Adakah permohonan dan bayaran sudah tersedia?",
-                "Modul permohonan, MBSPPay dan surat keputusan akan dibangunkan dalam fasa seterusnya. Fasa 1 menyediakan akaun, profil dan pentadbiran sistem.",
+                "Demo merangkumi permohonan, muat naik dokumen, resit penghantaran dan pengesahan pegawai. Bayaran sebenar MBSPPay dan surat keputusan rasmi tidak diaktifkan.",
               ],
               [
                 "Bagaimanakah saya mengaktifkan akaun?",
@@ -511,7 +501,7 @@ function Footer() {
           <ShieldCheck size={25} />
           <h4>Persekitaran pembangunan</h4>
           <p>
-            Fasa 1 • Untuk semakan dan pengujian.
+            Demo • Untuk semakan dan pengujian.
             <br />
             Belum diluluskan untuk kegunaan rasmi.
           </p>
@@ -644,12 +634,6 @@ function Auth({
             ? "Pendaftaran individu. Akaun pegawai diwujudkan oleh pentadbir sahaja."
             : "Gunakan maklumat akaun STAYLink MBSP anda."}
         </p>
-        {mode === "register" && !message && (
-          <p className="registration-phase-note">
-            <strong>Pendaftaran akaun Fasa 1.</strong> Penghantaran permohonan
-            penginapan akan tersedia dalam fasa seterusnya.
-          </p>
-        )}
         {error && <Notice error>{error}</Notice>}
         {message ? (
           <>
@@ -852,8 +836,8 @@ function Info({ type }: { type: string }) {
             ))}
           </div>
           <Notice>
-            Fasa 1: permohonan, pembetulan, bayaran dan penjanaan surat
-            keputusan belum tersedia.
+            Lengkapkan maklumat dan dokumen untuk penghantaran demo.
+            Pengesahan pegawai kekal wajib; tiada bayaran sebenar diproses.
           </Notice>
           <Link className="button" to="/daftar">
             Daftar Akaun <ArrowRight size={16} />
@@ -909,12 +893,12 @@ function Info({ type }: { type: string }) {
       ) : (
         <div className="empty-state">
           <Layers3 size={44} />
-          <span className="phase-tag">FASA SETERUSNYA</span>
-          <h2>Akan Tersedia Dalam Fasa Seterusnya</h2>
+          <span className="phase-tag">DEMO</span>
+          <h2>Ruang demo perkhidmatan</h2>
           <p>
-            Modul permohonan, semakan status, pembetulan, bil dan surat
-            keputusan belum diaktifkan. Tiada rekod permohonan sebenar tersedia
-            dalam Fasa 1.
+            Gunakan dashboard untuk melihat rujukan penghantaran, status semakan
+            dan dokumen permohonan demo. Bayaran sebenar MBSPPay serta surat
+            keputusan rasmi tidak diaktifkan dalam demo ini.
           </p>
           <Link className="button" to="/dashboard">
             Urus Akaun & Profil <ArrowRight size={16} />

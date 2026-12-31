@@ -544,15 +544,14 @@ export default function Dashboard() {
                   me.activeRole,
                 ) && (
                   <Notice>
-                    Ruang jabatan teknikal tersedia. Rujukan serentak dan ulasan
-                    mengikut unit/tingkat akan dilaksanakan dalam fasa
-                    seterusnya.
+                    Ruang jabatan teknikal tersedia. Rujukan dan ulasan
+                    mengikut unit/tingkat tertakluk kepada aliran semakan yang tersedia.
                   </Notice>
                 )}
                 <section className="panel">
                   <div className="panel-heading">
                     <h3>Ruang perkhidmatan</h3>
-                    <span className="phase-tag">FASA SETERUSNYA</span>
+                    <span className="phase-tag">DEMO</span>
                   </div>
                   <div className="module-grid">
                     {[
@@ -578,8 +577,8 @@ export default function Dashboard() {
                         <small>
                           {x === "Permohonan" &&
                           actions.includes("applications.draft")
-                            ? "Mulakan dan simpan draf PPTT"
-                            : "Akan Tersedia Dalam Fasa Seterusnya"}
+                            ? "Sediakan, hantar dan rujuk permohonan demo"
+                            : "Lihat maklumat demo"}
                         </small>
                       </Link>
                     ))}
@@ -595,7 +594,7 @@ export default function Dashboard() {
                 ) : (
                   <section className="panel">
                     <h3>Rekod permohonan</h3>
-                    <Empty text="Modul penghantaran permohonan belum tersedia." />
+                    <Empty text="Rekod pemohon dipaparkan dalam dashboard akaun pemohon." />
                   </section>
                 )}
               </>

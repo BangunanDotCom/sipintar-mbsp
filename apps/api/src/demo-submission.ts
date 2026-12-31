@@ -55,11 +55,52 @@ async function snapshot(tx: Prisma.TransactionClient, userId: string, id: string
     reference: `DEMO-${previous.id}`, submittedAt: previous.createdAt.toISOString(),
     status: "DITERIMA_UNTUK_DEMO", officerValidationRequired: true,
   } : null;
-  return { draft, active, fingerprint, receipt, ready: readiness.readyForNextStage && documents.ready,
+  const submission = previous ? {
+    draftId: id, reference: `DEMO-${previous.id}`, submittedAt: previous.createdAt.toISOString(),
+    current: saved?.fingerprint === fingerprint,
+    applicantName: typeof draft.applicantSnapshot === "object" && draft.applicantSnapshot !== null &&
+      !Array.isArray(draft.applicantSnapshot) && typeof draft.applicantSnapshot.name === "string"
+      ? draft.applicantSnapshot.name : "Pemohon",
+    premisesAddress: p?.address ?? null, districtId: p?.districtId ?? null,
+    documentCount: active.length,
+    verifiedDocumentCount: active.filter(d => d.scanStatus === "CLEAN" && d.verificationStatus === "VERIFIED").length,
+    reviewStatus: !receipt ? "PERLU_HANTAR_SEMULA"
+      : active.some(d => d.verificationStatus === "REJECTED" || !["CLEAN", "PENDING", "SCANNING"].includes(d.scanStatus))
+        ? "PERLU_PEMBETULAN"
+        : active.length > 0 && active.every(d => d.scanStatus === "CLEAN" && d.verificationStatus === "VERIFIED")
+          ? "DOKUMEN_DISAHKAN" : "MENUNGGU_PENGESAHAN_PEGAWAI",
+  } : null;
+  return { draft, active, fingerprint, receipt, submission, ready: readiness.readyForNextStage && documents.ready,
     issues: [...readiness.issues, ...(!documents.ready ? ["Lengkapkan dokumen; semua fail mesti lulus imbasan dan tidak ditolak pegawai."] : [])] };
 }
 
 export async function demoSubmissionRoutes(app: FastifyInstance) {
+  app.get("/api/application-demo-submissions", async (req, reply) => {
+    const s = await applicant(req);
+    reply.header("Cache-Control", "private, no-store");
+    if (!demoSubmissionEnabled()) return { enabled: false, submissions: [] };
+    return db.$transaction(async tx => {
+      const candidates = await tx.applicationDraft.findMany({
+        where: { initiatedByUserId: s.userId, status: "DRAFT" },
+        select: { id: true }, orderBy: [{ updatedAt: "desc" }, { id: "asc" }], take: 50,
+      });
+      const submissions = [];
+      for (const candidate of candidates) {
+        // Recheck ownership and current company authority for every receipt;
+        // knowing an audit reference never grants access to an application.
+        try {
+          await tx.$queryRaw`SELECT id FROM application_drafts WHERE id = ${candidate.id} FOR SHARE`;
+          const state = await snapshot(tx, s.userId, candidate.id);
+          if (state.submission) submissions.push(state.submission);
+        } catch (error) {
+          const status = (error as { statusCode?: number }).statusCode;
+          if (status !== 403 && status !== 404) throw error;
+        }
+      }
+      submissions.sort((a, b) => b.submittedAt.localeCompare(a.submittedAt));
+      return { enabled: true, submissions };
+    }, { timeout: 15000 });
+  });
   app.get("/api/application-drafts/:id/demo-submission", async (req, reply) => {
     const s = await applicant(req);
     const { id } = z.object({ id: z.uuid() }).parse(req.params);
