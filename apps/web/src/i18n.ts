@@ -2,7 +2,7 @@ export const messages = {
   ms: {
     brand: "STAYLink MBSP",
     tagline: "Digital Services, Practical Solutions.",
-    future: "Akan Tersedia Dalam Fasa Seterusnya",
+    future: "Maklumat demo",
     loading: "Sedang memuatkan…",
     empty: "Tiada rekod untuk dipaparkan.",
   },

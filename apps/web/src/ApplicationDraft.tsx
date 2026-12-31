@@ -19,6 +19,7 @@ import { api, ApiError, malaysiaTime } from "./api";
 import { applicationDraftSchema } from "../../../packages/shared/src/index";
 import { Loading, Notice } from "./main";
 import { DraftDocumentReadiness } from "./DraftDocumentReadiness";
+import { ApplicantSubmissions, demoSubmissionsKey, type ApplicantSubmissionsResponse } from "./ApplicantSubmissions";
 import "./application-draft.css";
 
 function ProfileDetails({ profile }: { profile: any }) {
@@ -58,33 +59,45 @@ function ProfileDetails({ profile }: { profile: any }) {
   );
 }
 export function DraftList({ userId }: { userId: string }) {
+  const receipts = useQuery<ApplicantSubmissionsResponse>({
+    queryKey: demoSubmissionsKey(userId), queryFn: () => api("/application-demo-submissions"),
+    retry: false, staleTime: 0, gcTime: 0, refetchOnMount: "always",
+  });
   const q = useQuery({
     queryKey: ["application-drafts", userId],
     queryFn: () => api("/application-drafts"),
     retry: false,
+    staleTime: 0, gcTime: 0, refetchOnMount: "always",
   });
+  const sent = receipts.isSuccess ? receipts.data.submissions : [];
+  const currentIds = new Set(sent.filter(s => s.current).map(s => s.draftId));
+  const drafts = q.isSuccess ? q.data.filter((d: any) => !currentIds.has(d.id)) : [];
   return (
+    <>
+    {receipts.isPending ? <p role="status">Memuatkan rekod penghantaran…</p> : receipts.isError
+      ? <Notice error>Rekod penghantaran tidak dapat diperoleh. Sila muat semula halaman.</Notice>
+      : receipts.data.enabled && <ApplicantSubmissions submissions={sent} />}
     <section className="panel draft-list" aria-labelledby="draft-list-title">
       <div className="panel-heading">
         <h2 id="draft-list-title">Draf permohonan saya</h2>
-        <span className="badge">Belum dihantar</span>
+        <span className="badge">Draf untuk dikemas kini</span>
       </div>
       {q.isPending ? (
         <p>Memuatkan draf…</p>
       ) : q.isError ? (
         <Notice error>{q.error.message}</Notice>
-      ) : q.data.length ? (
+      ) : receipts.isPending || receipts.isError ? <p>Status draf menunggu semakan rekod penghantaran.</p> : drafts.length ? (
         <>
           <p className="muted">
             Sehingga 50 draf terkini yang masih dalam kebenaran anda.
           </p>
-          {q.data.map((d: any) => (
+          {drafts.map((d: any) => (
             <article className="company-record draft-list-row" key={d.id}>
               <div>
                 <h3>{d.applicantSnapshot.name}</h3>
                 <p>
                   {d.capacity === "INDIVIDUAL" ? "Individu" : "Wakil syarikat"}{" "}
-                  · Draf
+                  · {sent.some(s => s.draftId === d.id) ? "Dikemas kini selepas penghantaran" : "Belum dihantar"}
                 </p>
                 <small>Disimpan {malaysiaTime(d.updatedAt)}</small>
               </div>
@@ -98,9 +111,11 @@ export function DraftList({ userId }: { userId: string }) {
           ))}
         </>
       ) : (
-        <p>Belum ada draf. Pilih kapasiti dan simpan untuk bermula.</p>
+        <p>{sent.length ? "Tiada draf yang memerlukan tindakan. Rujuk senarai penghantaran di atas."
+          : "Belum ada draf. Pilih kapasiti dan simpan untuk bermula."}</p>
       )}
     </section>
+    </>
   );
 }
 function DraftEditor({ context, draft }: { context: any; draft?: any }) {
@@ -128,8 +143,8 @@ function DraftEditor({ context, draft }: { context: any; draft?: any }) {
         </Link>
       </div>
       <Notice>
-        Fasa 2B.2 — Penyediaan draf sahaja. Penghantaran rasmi, nombor rujukan
-        MBSP dan semakan permohonan belum dibuka.
+        Lengkapkan maklumat pemohon, premis, tingkat dan dokumen. Penghantaran
+        demo menghasilkan resit rujukan; pengesahan pegawai tetap diperlukan.
       </Notice>
       <div className="draft-layout">
         <form
@@ -324,14 +339,9 @@ function DraftEditor({ context, draft }: { context: any; draft?: any }) {
             >
               Seterusnya <ArrowRight size={16} />
             </button>
-            <button
-              className="button secondary"
-              type="button"
-              disabled
-              title="Penghantaran rasmi belum tersedia"
-            >
-              Hantar Permohonan (belum tersedia)
-            </button>
+            {draft && <Link className="button secondary" to={`/permohonan/draf/${draft.id}/semakan`}>
+              Semak maklumat & dokumen
+            </Link>}
           </div>
         </form>
         <aside className="draft-side">
@@ -381,8 +391,8 @@ function DraftEditor({ context, draft }: { context: any; draft?: any }) {
               boleh kembali ke halaman ini melalui senarai draf.
             </p>
             <p>
-              Gunakan Seterusnya untuk mengisi maklumat premis. Penghantaran
-              rasmi belum tersedia.
+              Gunakan Seterusnya untuk mengisi maklumat premis. Semak semua
+              butiran dan dokumen sebelum meneruskan penghantaran demo.
             </p>
           </section>
         </aside>

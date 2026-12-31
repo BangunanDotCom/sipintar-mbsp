@@ -1,4 +1,5 @@
 import React from "react";
+import { DemoSubmission } from "./DemoSubmission";
 import { Link, Navigate, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -90,8 +91,9 @@ function PremisesSummary({ record, userId }: { record: any; userId: string }) {
         </p>
       </div>
       <Notice>
-        Penghantaran rasmi dan kelulusan tidak tersedia. Semakan ini hanya
-        memaparkan maklumat draf anda.
+        Semak semua maklumat dan dokumen. Jika mod demo tempatan diaktifkan,
+        gunakan bahagian penghantaran demo di bawah untuk mendapatkan resit latihan.
+        Kelulusan tetap memerlukan semakan pegawai MBSP.
       </Notice>
       <section className="panel">
         <h2>Status semakan kelengkapan draf</h2>
@@ -184,6 +186,7 @@ function PremisesSummary({ record, userId }: { record: any; userId: string }) {
       <FloorReview draftId={record.draftId} premises={p} />
       <PreliminaryDocumentChecklist draftId={record.draftId} userId={userId} capacity={record.capacity === "COMPANY" ? "COMPANY" : "INDIVIDUAL"} />
       <DraftDocumentReadiness draftId={record.draftId} userId={userId} />
+      <DemoSubmission draftId={record.draftId} userId={userId} />
       <div className="premises-actions">
         <Link
           className="button secondary"
@@ -195,9 +198,6 @@ function PremisesSummary({ record, userId }: { record: any; userId: string }) {
         <Link className="button" to="/dashboard">
           Kembali ke Dashboard
         </Link>
-        <button className="button secondary" disabled>
-          Hantar Permohonan (belum tersedia)
-        </button>
       </div>
     </>
   );

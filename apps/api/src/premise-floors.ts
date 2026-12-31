@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import { invalidateDocumentReviews } from "./document-review-context.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { Prisma } from "@prisma/client";
@@ -67,6 +68,7 @@ export async function premiseFloorRoutes(app: FastifyInstance) {
         data: { version: { increment: 1 } },
       });
       if (claim.count !== 1) fail(409, "Draf telah dikemas kini. Muat semula sebelum menyimpan.");
+      await invalidateDocumentReviews(tx, id, s.userId, s.activeRole);
       await tx.premiseFloor.deleteMany({ where: { draftId: id } });
       await tx.premiseFloor.createMany({
         data: input.floors.map((floor, position) => ({
