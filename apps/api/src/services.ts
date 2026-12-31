@@ -41,7 +41,7 @@ export async function inviteOfficer(actor: string, role: string, b: any) {
 export async function assignArea(s: any, b: any) {
   const area = await db.area.findUniqueOrThrow({ where: { id: b.areaId } });
   const scopes = s.assignments.map((a: any) => a.districtId);
-  if (scopes.every((d: any) => d && d !== area.districtId))
+  if (s.activeRole !== "PENGARAH_OPERASI" && scopes.every((d: any) => d !== area.districtId))
     fail(403, "Di luar kawasan kuasa.");
   const pic = await db.user.findUnique({
     where: { id: b.userId },
@@ -54,7 +54,7 @@ export async function assignArea(s: any, b: any) {
       (a) =>
         a.roleId === "PIC_KAWASAN" &&
         isCurrent(a) &&
-        (!a.districtId || a.districtId === area.districtId),
+        a.districtId === area.districtId,
     )
   )
     fail(400, "PIC tidak mempunyai pelantikan aktif bagi daerah ini.");
@@ -142,7 +142,7 @@ export async function dashboard(s: any) {
           .then((rows) =>
             rows.filter((a) =>
               current.some(
-                (r: any) => !r.districtId || r.districtId === a.area.districtId,
+                (r: any) => r.districtId === a.area.districtId,
               ),
             ),
           )
@@ -179,7 +179,7 @@ export async function resolvePic(areaId?: string) {
       (a) =>
         a.roleId === "PIC_KAWASAN" &&
         isCurrent(a) &&
-        (!a.districtId || a.districtId === area?.districtId),
+        a.districtId === area?.districtId,
     )
   )
     return { status: "PERLU PENENTUAN PPSK" };
