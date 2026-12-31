@@ -9,6 +9,7 @@ import { S3IntegrationStorage } from "./s3-integration-storage";
 // No mocks: real PostgreSQL, private filesystem, ClamAV TCP and browser sessions.
 let db: PrismaClient;
 let draftId: string;
+const additionalDraftIds: string[] = [];
 let owner: { id: string; email: string };
 let pic: { id: string; email: string };
 let s3: S3IntegrationStorage | undefined;
@@ -169,10 +170,10 @@ test.afterAll(async ({ browserName: _browserName }, testInfo) => {
       try {
         if (db && draftId) {
           const documents = await db.applicationDocument.findMany({
-            where: { draftId },
-            select: { storageKey: true },
+            where: { draftId: { in: [draftId, ...additionalDraftIds] } },
+            select: { storageKey: true, draftId: true },
           });
-          for (const doc of documents) await s3.track(doc.storageKey, draftId);
+          for (const doc of documents) await s3.track(doc.storageKey, doc.draftId);
         }
       } finally {
         await testInfo.attach("synthetic-s3-cleanup-manifest", {
@@ -242,9 +243,12 @@ async function upload(
     mimeType: "application/pdf",
     buffer: bytes,
   });
+  // Replacement is now explicit; adding another attachment is the UI default.
+  const action = row.getByRole("combobox");
+  if (await action.locator("option").count() > 1) await action.selectOption({ index: 1 });
   const response = page.waitForResponse(
     (r) =>
-      r.url().endsWith(`/documents/${category}`) &&
+      new URL(r.url()).pathname.endsWith(`/documents/${category}`) &&
       r.request().method() === "POST",
   );
   await row.getByRole("button", { name: /Muat naik/ }).click();
@@ -624,4 +628,108 @@ test("real upload quarantine scan and officer browser review with safety regress
       contexts.map((context) => context.close().catch(() => undefined)),
     );
   }
+});
+
+// Rehearsal receipts are separate from official application acceptance.
+test("multiple attachments and local demo submission persist through reload", async ({ browser }, testInfo) => {
+  const { runConfiguredDocumentScanBatch } = await import("../../apps/api/src/document-scan-runner");
+  const applicantContext = await browser.newContext({ baseURL: "http://localhost:5173" });
+  const page = await applicantContext.newPage();
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  const previous = await db.applicationDraft.findUniqueOrThrow({ where: { id: draftId }, include: { premises: true } });
+  const p = previous.premises!;
+  const created = await db.applicationDraft.create({ data: {
+    capacity: "INDIVIDUAL", initiatedByUserId: owner.id, officialApplicantUserId: owner.id,
+    initiatorSnapshot: { userId: owner.id, name: "DATA UJIAN" },
+    applicantSnapshot: { userId: owner.id, name: "DATA UJIAN", email: owner.email },
+    premises: { create: { address: p.address, postcode: p.postcode, lotNumber: p.lotNumber,
+      locality: p.locality, districtId: p.districtId, latitude: p.latitude, longitude: p.longitude,
+      locationSource: "USER_PIN", buildingType: p.buildingType, currentUse: p.currentUse,
+      involvedFloors: 1, accommodationUnits: 1, totalRooms: 1, floorAreaSqm: 40,
+      proposedWorkers: 1, certificateType: "NOT_APPLICABLE" } },
+    floors: { create: { floorLabel: "DATA UJIAN Tingkat Bawah", position: 1, rooms: 1, beds: 1,
+      workers: 1, areaSqm: 40, facilities: { toilets: 1, bathrooms: 1, sinks: 1,
+        diningTables: 1, diningChairs: 1, fireExtinguishers: 1 } } },
+  } });
+  additionalDraftIds.push(created.id);
+  try {
+    await login(page, owner.email);
+    await page.getByLabel("Peranan aktif", { exact: true }).selectOption("PEMOHON");
+    await page.goto(`/permohonan/draf/${created.id}/semakan`);
+    const row = page.getByRole("row").filter({ has: page.getByRole("rowheader", { name: "Pelan lokasi dan premis", exact: true }) });
+    await row.locator('input[type="file"]').setInputFiles([
+      { name: "collection-a.pdf", mimeType: "application/pdf", buffer: clean },
+      { name: "collection-b.pdf", mimeType: "application/pdf", buffer: clean },
+    ]);
+    await row.getByRole("button", { name: "Muat naik dokumen", exact: true }).click();
+    await expect(row).toContainText("2 fail");
+    await expect(row).toContainText("collection-a.pdf");
+    await expect(row).toContainText("collection-b.pdf");
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0v8AAAAASUVORK5CYII=", "base64");
+    for (const [label, name, mimeType, buffer] of [
+      ["Pelan susun atur setiap tingkat", "layout.pdf", "application/pdf", clean],
+      ["Bukti pemilikan atau kebenaran penggunaan premis", "ownership.pdf", "application/pdf", clean],
+      ["Gambar keadaan semasa premis", "photo.png", "image/png", png],
+    ] as const) {
+      const categoryRow = page.getByRole("row").filter({ has: page.getByRole("rowheader", { name: label, exact: true }) });
+      await categoryRow.locator('input[type="file"]').setInputFiles({ name, mimeType, buffer });
+      await categoryRow.getByRole("button", { name: "Muat naik dokumen", exact: true }).click();
+      await expect(categoryRow).toContainText(name);
+    }
+    const docs = await db.applicationDocument.findMany({ where: { draftId: created.id, supersededAt: null } });
+    expect(docs).toHaveLength(5);
+    if (s3) for (const doc of docs) await s3.track(doc.storageKey, created.id);
+    expect((await mutate(page, `/application-drafts/${created.id}/demo-submission`, { declaration: true })).status).toBe(409);
+    await runConfiguredDocumentScanBatch(db);
+    await page.getByRole("button", { name: "Semak kelayakan penghantaran demo" }).click();
+    await page.getByRole("checkbox").check();
+    await page.getByRole("button", { name: "Hantar Permohonan (DEMO)", exact: true }).click();
+    const section = page.getByRole("region", { name: "Penghantaran demo" });
+    await expect(section).toContainText("Permohonan diterima untuk demo");
+    const reference = await section.locator("strong").textContent();
+    expect(reference).toMatch(/^DEMO-/);
+    await page.reload();
+    await expect(page.getByRole("region", { name: "Penghantaran demo" })).toContainText(reference!);
+    const receipt = await db.auditLog.findFirstOrThrow({ where: { target: created.id, action: "APPLICATION_DEMO_SUBMITTED" } });
+    expect(receipt.metadata).toMatchObject({ demoOnly: true, officerValidationRequired: true });
+    const officerContext = await browser.newContext({ baseURL: "http://localhost:5173", acceptDownloads: true });
+    try {
+      const officer = await officerContext.newPage();
+      await login(officer, pic.email);
+      await expect(officer.getByRole("heading", { name: "Pengesahan dua faktor" })).toBeVisible();
+      const { decrypt } = await import("../../apps/api/src/core");
+      const { totp } = await import("../../apps/api/src/auth");
+      const factor = await db.mfaFactor.findUnique({ where: { userId: pic.id } });
+      let secret: string;
+      if (!factor?.verified) {
+        await officer.getByRole("button", { name: "Daftar MFA" }).click();
+        secret = (await officer.locator("code").textContent())!;
+      } else secret = decrypt(factor.encryptedSecret);
+      if (factor && factor.lastStep >= BigInt(Math.floor(Date.now() / 30000)))
+        await new Promise(resolve => setTimeout(resolve, 31000));
+      await officer.getByLabel("Kod pengesah 6 digit").fill(totp(secret).generate());
+      await officer.getByRole("button", { name: "Sahkan MFA" }).click();
+      if (!factor?.verified) await officer.getByRole("button", { name: "Saya telah menyimpan kod" }).click();
+      await officer.getByLabel("Peranan aktif", { exact: true }).selectOption("PIC_KAWASAN");
+      await officer.getByRole("button", { name: "Dokumen permohonan", exact: true }).click();
+      for (const name of ["collection-a.pdf", "collection-b.pdf"]) {
+        const card = officer.getByRole("article").filter({ hasText: name });
+        await expect(card).toBeVisible();
+        const downloaded = officer.waitForEvent("download");
+        await card.getByRole("link", { name: "Muat turun untuk semakan" }).click();
+        const download = await downloaded;
+        expect(await readFile((await download.path())!)).toEqual(clean);
+        await card.getByRole("combobox").selectOption("VERIFIED");
+        await card.getByLabel("Catatan semakan").fill("DATA UJIAN: lampiran berbilang disemak satu persatu.");
+        await card.getByRole("button", { name: "Rekod keputusan" }).click();
+        await expect(card).toHaveCount(0);
+      }
+      await page.getByRole("button", { name: "Semak semula senarai dokumen" }).click();
+      await expect(row).toContainText("Disahkan pegawai");
+    } finally { await officerContext.close(); }
+    expect((await db.applicationDraft.findUniqueOrThrow({ where: { id: created.id } })).status).toBe("DRAFT");
+    expect(errors).toEqual([]);
+    await page.screenshot({ path: testInfo.outputPath("demo-submission-receipt.png"), fullPage: true });
+  } finally { await applicantContext.close(); }
 });

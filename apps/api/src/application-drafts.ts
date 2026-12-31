@@ -7,6 +7,7 @@ import { validRepresentative } from "./company-invitations.js";
 import { loadDocumentSubmissionReadiness } from "./document-submission-readiness-db.js";
 import { validDraftApplicantContext, isDraftApplicantCapacity } from "./draft-applicant-context.js";
 import { documentReadinessGuidance } from "./document-readiness-guidance.js";
+import { demoSubmissionRoutes, demoSubmissionEnabled } from "./demo-submission.js";
 import {
   applicationDraftSchema,
   applicationDraftUpdateSchema,
@@ -114,6 +115,7 @@ function persisted(data: Awaited<ReturnType<typeof snapshots>>) {
   };
 }
 export async function applicationDraftRoutes(app: FastifyInstance) {
+  await demoSubmissionRoutes(app);
   app.get("/api/application-drafts/context", async (req) => {
     const s = await applicant(req);
     return {
@@ -288,6 +290,7 @@ export async function applicationDraftRoutes(app: FastifyInstance) {
         draftId: draft.id,
         ...readiness,
         guidance: documentReadinessGuidance(draft.capacity, readiness),
+        demoSubmissionEnabled: demoSubmissionEnabled(),
         submissionEnabled: false,
       };
     });

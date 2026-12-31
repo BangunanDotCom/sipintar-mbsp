@@ -21,5 +21,5 @@ export async function loadDocumentSubmissionReadiness(
   return documentSubmissionReadiness(capacity, documents.map((document) => ({
     ...document,
     supersededAt: document.supersededAt?.toISOString() ?? null,
-  })));
+  })), true);
 }

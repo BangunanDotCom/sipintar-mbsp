@@ -78,10 +78,11 @@ function upload(
   category = "premises_plan",
   payload: Buffer = bytes,
   headers = {},
+  query = "",
 ) {
   return app.inject({
     method: "POST",
-    url: `/api/application-drafts/${id}/documents/${category}`,
+    url: `/api/application-drafts/${id}/documents/${category}${query}`,
     headers: {
       "content-type": "application/octet-stream",
       "x-file-name": "plan.pdf",
@@ -169,6 +170,31 @@ afterEach(async () => {
 });
 
 describe("application document HTTP workflow (mock database and adapters)", () => {
+  it("appends without superseding and counts all active bytes under the parent lock", async () => {
+    await build();
+    f.tx.applicationDocument.findMany.mockResolvedValue([{ id: documentId, byteSize: 1024 }]);
+    expect((await upload("premises_plan", bytes, {}, "?append=true")).statusCode).toBe(201);
+    expect(f.tx.applicationDocument.updateMany).not.toHaveBeenCalled();
+    expect(f.tx.$queryRaw).toHaveBeenCalled();
+    f.tx.applicationDocument.findMany.mockResolvedValue([{ id: documentId, byteSize: 50 * 1024 * 1024 - bytes.length }]);
+    expect((await upload("premises_plan", bytes, {}, "?append=true")).statusCode).toBe(201);
+    f.tx.applicationDocument.findMany.mockResolvedValue([{ id: documentId, byteSize: 50 * 1024 * 1024 - bytes.length + 1 }]);
+    f.tx.applicationDocument.create.mockClear();
+    expect((await upload("premises_plan", bytes, {}, "?append=true")).statusCode).toBe(413);
+    expect(f.tx.applicationDocument.create).not.toHaveBeenCalled();
+  });
+  it("replaces only the named active attachment and rejects stale replacement IDs", async () => {
+    await build();
+    f.tx.applicationDocument.findMany.mockResolvedValue([{ id: documentId, byteSize: 50 * 1024 * 1024 }]);
+    expect((await upload("premises_plan", bytes, {}, `?replace=${documentId}`)).statusCode).toBe(201);
+    expect(f.tx.applicationDocument.updateMany).toHaveBeenCalledWith({
+      where: { draftId: id, category: "premises_plan", supersededAt: null, id: documentId },
+      data: { supersededAt: expect.any(Date) },
+    });
+    f.tx.applicationDocument.findMany.mockResolvedValue([]);
+    expect((await upload("premises_plan", bytes, {}, `?replace=${documentId}`)).statusCode).toBe(409);
+    expect((await upload("premises_plan", bytes, {}, `?append=true&replace=${documentId}`)).statusCode).toBe(400);
+  });
   it("releases no file bytes when the download audit transaction cannot commit", async () => {
     await build();
     f.user.user.kind = "OFFICER";

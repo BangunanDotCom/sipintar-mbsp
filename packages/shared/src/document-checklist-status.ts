@@ -60,6 +60,7 @@ export function isDocumentStatusRecord(value: unknown): value is DocumentStatusR
     && (record.supersededAt === null || isIsoTimestamp(record.supersededAt));
 }
 export type DocumentApiRecord = DocumentStatusRecord & {
+  id?: string;
   uploadedAt: string;
   byteSize: number;
   mimeType: string;
@@ -101,6 +102,7 @@ export function validatedDocumentResponse(value: unknown, expectedDraftId?: stri
   documents: DocumentApiRecord[];
   uploadPolicy: DocumentUploadPolicy[];
   uploadEnabled: boolean;
+  multipleDocuments: boolean;
 } | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const response = value as Record<string, unknown>;
@@ -120,6 +122,7 @@ export function validatedDocumentResponse(value: unknown, expectedDraftId?: stri
     documents: response.documents,
     uploadPolicy: unambiguousDocumentUploadPolicies(response.uploadPolicy),
     uploadEnabled: response.uploadEnabled,
+    multipleDocuments: response.multipleDocuments === true,
   };
 }
 
@@ -134,15 +137,16 @@ export type DocumentChecklistRow = {
 export function documentChecklistRows(
   capacity: "INDIVIDUAL" | "COMPANY",
   documents: readonly DocumentStatusRecord[],
+  multipleDocuments = false,
 ): DocumentChecklistRow[] {
   return preliminaryDocumentChecklist(capacity).map((requirement) => {
     const active = documents
       .filter((d) => d.category === requirement.category && d.supersededAt === null && Number.isSafeInteger(d.version) && d.version > 0)
       .sort((a, b) => b.version - a.version);
     const current = active[0] ?? null;
-    // Only one active version per category is valid. Any conflicting active
-    // records (including different versions) must never appear verified.
-    const conflictingActiveVersions = active.length > 1;
+    // Legacy callers fail closed on multiple active records. Collection-aware
+    // callers explicitly opt in to evaluating every attachment below.
+    const conflictingActiveVersions = !multipleDocuments && active.length > 1;
     // A superseded version cannot be newer than the only active version.
     // Treat inconsistent version history as a conflict, never as verified.
     const newerSupersededVersion = current !== null && documents.some((d) =>
@@ -160,6 +164,16 @@ export function documentChecklistRows(
     if (duplicateHistoricalVersions) state = "CONFLICT";
     else if (current) {
       if (conflictingActiveVersions || newerSupersededVersion) state = "CONFLICT";
+      else if (multipleDocuments) {
+        // Every attachment contributes to the category status. A clean newest
+        // attachment must never hide malware, rejection or an unknown status.
+        if (active.some(d => !["CLEAN", "PENDING", "SCANNING"].includes(d.scanStatus) ||
+          !["UNVERIFIED", "VERIFIED", "REJECTED"].includes(d.verificationStatus))) state = "UNSAFE";
+        else if (active.some(d => d.verificationStatus === "REJECTED")) state = "REJECTED";
+        else if (active.some(d => d.scanStatus !== "CLEAN")) state = "PENDING_SCAN";
+        else if (active.every(d => d.verificationStatus === "VERIFIED")) state = "VERIFIED";
+        else state = "PENDING_REVIEW";
+      }
       else if (current.scanStatus === "INFECTED" || current.scanStatus === "FAILED")
         state = "UNSAFE";
       else if (current.scanStatus === "PENDING" || current.scanStatus === "SCANNING") state = "PENDING_SCAN";

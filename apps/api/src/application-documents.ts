@@ -143,6 +143,11 @@ export async function applicationDocumentRoutes(app: FastifyInstance) {
         if (req.headers["content-type"] !== "application/octet-stream")
           fail(415, "Gunakan muat naik fail binari.");
         const fileName = documentFileName(req.headers["x-file-name"]);
+        const options = z.object({
+          append: z.enum(["true"]).optional(),
+          replace: z.uuid().optional(),
+        }).strict().parse(req.query);
+        if (options.append && options.replace) fail(400, "Pilih tambah atau ganti fail.");
         const mimeType = z
           .enum(["application/pdf", "image/jpeg", "image/png"])
           .parse(req.headers["x-file-type"]);
@@ -188,8 +193,23 @@ export async function applicationDocumentRoutes(app: FastifyInstance) {
             where: { draftId: id, category },
             _max: { version: true },
           });
-          await tx.applicationDocument.updateMany({
+          // The parent lock serializes concurrent uploads and replacements. Count
+          // actual stored bytes, including files still quarantined or rejected.
+          const active = await tx.applicationDocument.findMany({
             where: { draftId: id, category, supersededAt: null },
+            select: { id: true, byteSize: true },
+          });
+          if (options.replace && !active.some(d => d.id === options.replace))
+            fail(409, "Fail untuk diganti telah berubah. Muat semula senarai.");
+          const retained = options.append ? active : options.replace
+            ? active.filter(d => d.id !== options.replace) : [];
+          const setting = await tx.systemConfiguration.findUnique({ where: { key: uploadPolicyKey(kind) } });
+          const totalBytes = retained.reduce((sum, d) => sum + d.byteSize, 0) + prepared.byteSize;
+          if (totalBytes > uploadLimitMiB(kind, setting?.value) * 1024 * 1024)
+            fail(413, "Jumlah saiz semua fail aktif melebihi had kategori.");
+          if (!options.append) await tx.applicationDocument.updateMany({
+            where: { draftId: id, category, supersededAt: null,
+              ...(options.replace ? { id: options.replace } : {}) },
             data: { supersededAt: new Date() },
           });
           const result = await tx.applicationDocument.create({
@@ -452,6 +472,7 @@ export async function applicationDocumentRoutes(app: FastifyInstance) {
         documents,
         uploadPolicy,
         uploadEnabled,
+        multipleDocuments: true,
         submissionEnabled: false,
       };
     });

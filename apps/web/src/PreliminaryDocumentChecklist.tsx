@@ -24,7 +24,7 @@ export function PreliminaryDocumentChecklist({ draftId, capacity, userId }: {
   const documents = validated?.documents ?? [];
   const [uploading, setUploading] = useState(false);
   const [uploadMessage, setUploadMessage] = useState("");
-  const visible = documentChecklistRows(capacity, documents);
+  const visible = documentChecklistRows(capacity, documents, validated?.multipleDocuments);
   const [statusFilter, setStatusFilter] = useState<DocumentStatusFilter>("ALL");
   const [documentSearch, setDocumentSearch] = useState("");
   const [scopeFilter, setScopeFilter] = useState<DocumentScopeFilter>("ALL");
@@ -175,7 +175,8 @@ export function PreliminaryDocumentChecklist({ draftId, capacity, userId }: {
           <thead><tr><th scope="col">Dokumen</th><th scope="col">Pemakaian</th><th scope="col">Catatan</th><th scope="col">Format & saiz fail (panduan)</th><th scope="col">Rekod sistem</th><th scope="col">Tindakan seterusnya</th></tr></thead>
           <tbody>
             {filteredRows.map((item) => {
-              const current = item.current;
+              const activeFiles = documents.filter(d => d.category === item.category && !d.supersededAt);
+              const totalBytes = activeFiles.reduce((sum, d) => sum + d.byteSize, 0);
               return (
                 <tr key={item.category}>
                   <th scope="row">{item.label}</th>
@@ -184,33 +185,49 @@ export function PreliminaryDocumentChecklist({ draftId, capacity, userId }: {
                   <td>{policyByCategory.has(item.category) ? (
                     <>
                       {policyByCategory.get(item.category)!.mimeTypes.map(mimeLabel).join(", ")}
-                      {" · "}{policyByCategory.get(item.category)!.defaultMaxMiB} MiB (had semasa)
+                      {" · "}{policyByCategory.get(item.category)!.defaultMaxMiB} MiB (jumlah semua fail aktif)
+                      <br />Digunakan: {(totalBytes / 1024 / 1024).toFixed(2)} MiB · {activeFiles.length} fail
                     </>
                   ) : "Panduan belum tersedia"}</td>
-                  <td>{current ? `Versi ${current.version} · ${current.fileName} · ` : ""}{documentStatusLabels[item.state]}</td>
+                  <td>{documentStatusLabels[item.state]}<ul>{activeFiles.map(file => <li key={file.version}>
+                    {file.fileName} · {(file.byteSize / 1024 / 1024).toFixed(2)} MiB · {file.scanStatus} · {file.verificationStatus}
+                  </li>)}</ul></td>
                   <td>{documentNextStepLabels[item.state]}
                     {validated?.uploadEnabled && <form onSubmit={async event => {
                       event.preventDefault();
                       const form = event.currentTarget;
-                      const file = new FormData(form).get("file");
-                      if (!(file instanceof File) || !file.size) { setUploadMessage("Pilih fail dahulu."); return; }
+                      const data = new FormData(form);
+                      const files = data.getAll("file").filter((f): f is File => f instanceof File && f.size > 0);
+                      const replaceId = String(data.get("replace") || "");
+                      if (!files.length) { setUploadMessage("Pilih fail dahulu."); return; }
                       const policy = policyByCategory.get(item.category);
-                      if (!policy || !policy.mimeTypes.includes(file.type) || file.size > policy.defaultMaxMiB * 1024 * 1024) {
-                        setUploadMessage("Jenis atau saiz fail tidak dibenarkan. Semak panduan kategori."); return;
+                      const replaced = activeFiles.find(f => f.id === replaceId);
+                      const combined = totalBytes - (replaced?.byteSize || 0) + files.reduce((sum, f) => sum + f.size, 0);
+                      if (replaceId && files.length !== 1) { setUploadMessage("Pilih satu fail sahaja untuk menggantikan fail sedia ada."); return; }
+                      if (!policy || files.some(file => !policy.mimeTypes.includes(file.type)) || combined > policy.defaultMaxMiB * 1024 * 1024) {
+                        setUploadMessage("Jenis fail tidak dibenarkan atau jumlah saiz fail melebihi had kategori."); return;
                       }
                       setUploading(true); setUploadMessage("Sedang memuat naik fail…");
+                      let completed = 0;
                       try {
-                        await api(`/application-drafts/${draftId}/documents/${item.category}`, "POST", file);
+                        for (const file of files) {
+                          const options = replaceId ? `replace=${encodeURIComponent(replaceId)}` : "append=true";
+                          await api(`/application-drafts/${draftId}/documents/${item.category}?${options}`, "POST", file);
+                          completed++;
+                        }
                         form.reset();
-                        setUploadMessage("Fail diterima dalam kuarantin. Menunggu imbasan keselamatan dan pengesahan pegawai.");
-                        await query.refetch();
-                      } catch (error) { setUploadMessage(error instanceof Error ? error.message : "Muat naik gagal."); }
-                      finally { setUploading(false); }
+                        setUploadMessage(`${completed} fail diterima dalam kuarantin. Menunggu imbasan keselamatan dan pengesahan pegawai.`);
+                      } catch (error) { setUploadMessage(`${completed} fail diterima. ${error instanceof Error ? error.message : "Muat naik gagal."} Semak senarai sebelum mencuba semula.`); }
+                      finally { await query.refetch(); setUploading(false); }
                     }}>
-                      <label>Fail untuk {item.label}<input type="file" name="file" required
+                      <label>Tindakan<select name="replace" disabled={uploading}>
+                        <option value="">Tambah dokumen</option>
+                        {activeFiles.filter(f => f.id).map(file => <option key={file.id} value={file.id}>Ganti {file.fileName}</option>)}
+                      </select></label>
+                      <label>Fail untuk {item.label}<input type="file" name="file" required multiple
                         accept={policyByCategory.get(item.category)?.mimeTypes.join(",")} disabled={uploading} /></label>
                       <button type="submit" className="button secondary small" disabled={uploading}>
-                        {uploading ? "Sedang memuat naik…" : current ? "Muat naik versi baharu" : "Muat naik dokumen"}
+                        {uploading ? "Sedang memuat naik…" : "Muat naik dokumen"}
                       </button>
                     </form>}
                   </td>
