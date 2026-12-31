@@ -55,7 +55,9 @@ jobs:
           node-version: '22'
           cache: npm
       - name: Create ephemeral MFA key for isolated tests
-        run: echo "MFA_ENCRYPTION_KEY=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
+        run: |
+          echo "MFA_ENCRYPTION_KEY=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
+          echo "IDENTITY_DATA_KEY=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
       - name: Install and generate
         run: |
           npm ci
