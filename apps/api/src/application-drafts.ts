@@ -7,6 +7,7 @@ import { validRepresentative } from "./company-invitations.js";
 import { loadDocumentSubmissionReadiness } from "./document-submission-readiness-db.js";
 import { validDraftApplicantContext, isDraftApplicantCapacity } from "./draft-applicant-context.js";
 import { documentReadinessGuidance } from "./document-readiness-guidance.js";
+import { demoSubmissionRoutes, demoSubmissionEnabled } from "./demo-submission.js";
 import {
   applicationDraftSchema,
   applicationDraftUpdateSchema,
@@ -114,6 +115,7 @@ function persisted(data: Awaited<ReturnType<typeof snapshots>>) {
   };
 }
 export async function applicationDraftRoutes(app: FastifyInstance) {
+  await demoSubmissionRoutes(app);
   app.get("/api/application-drafts/context", async (req) => {
     const s = await applicant(req);
     return {
@@ -250,6 +252,10 @@ export async function applicationDraftRoutes(app: FastifyInstance) {
           409,
           "Draf telah dikemas kini dalam tab lain. Muat semula sebelum menyimpan.",
         );
+      if ((d.capacity !== data.capacity || d.companyId !== data.companyId ||
+          d.officialApplicantUserId !== data.officialApplicantUserId) &&
+          await tx.applicationDocument.findFirst({ where: { draftId: id }, select: { id: true } }))
+        fail(409, "Identiti pemohon tidak boleh ditukar selepas dokumen dimuat naik. Cipta draf baharu.");
       await tx.auditLog.create({
         data: {
           actorId: s.userId,
@@ -284,6 +290,7 @@ export async function applicationDraftRoutes(app: FastifyInstance) {
         draftId: draft.id,
         ...readiness,
         guidance: documentReadinessGuidance(draft.capacity, readiness),
+        demoSubmissionEnabled: demoSubmissionEnabled(),
         submissionEnabled: false,
       };
     });

@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import { invalidateDocumentReviews } from "./document-review-context.js";
 import { z } from "zod";
 import type { ApplicationPremises, Prisma } from "@prisma/client";
 import { db } from "./core.js";
@@ -120,6 +121,7 @@ export async function premisesRoutes(app: FastifyInstance) {
           "Draf telah dikemas kini dalam tab lain. Muat semula sebelum menyimpan.",
         );
       const data = {
+        // Parent version claim above serializes this change with document review.
         ...b.premises,
         certificateDate: b.premises.certificateDate
           ? new Date(b.premises.certificateDate + "T00:00:00Z")
@@ -132,6 +134,7 @@ export async function premisesRoutes(app: FastifyInstance) {
         create: { ...data, draftId: id },
         update: data,
       });
+      await invalidateDocumentReviews(tx, id, s.userId, s.activeRole);
       await tx.auditLog.create({
         data: {
           actorId: s.userId,

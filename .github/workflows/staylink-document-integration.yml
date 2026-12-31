@@ -1,0 +1,106 @@
+name: STAYLink document integration
+
+on:
+  pull_request:
+    branches: [staylink-mbsp-phase1]
+    paths:
+      - "apps/api/**"
+      - "apps/web/**"
+      - "packages/shared/**"
+      - "prisma/**"
+      - "tests/e2e/application-documents.spec.ts"
+      - "tests/e2e/s3-integration-storage.ts"
+      - "playwright.documents.config.ts"
+      - "playwright.config.ts"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/staylink-document-integration.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  document-integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://staylink_test:staylink_test@127.0.0.1:5432/staylink_documents_test
+      TEST_DATABASE_URL: postgresql://staylink_test:staylink_test@127.0.0.1:5432/staylink_documents_test
+      APP_ORIGIN: http://localhost:5173
+      API_PORT: "3001"
+      SMTP_HOST: 127.0.0.1
+      SMTP_PORT: "1025"
+      STAYLINK_DOCUMENT_UPLOAD_ENABLED: "true"
+      STAYLINK_DEMO_SUBMISSION_ENABLED: "true"
+      STAYLINK_DOCUMENT_STORE: local
+      STAYLINK_LOCAL_DOCUMENT_STORE_ENABLED: "true"
+      STAYLINK_DOCUMENT_SCAN_BATCH_ENABLED: "true"
+      STAYLINK_CLAMAV_ENABLED: "true"
+      STAYLINK_CLAMAV_HOST: 127.0.0.1
+      STAYLINK_CLAMAV_PORT: "3310"
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: staylink_test
+          POSTGRES_PASSWORD: staylink_test
+          POSTGRES_DB: staylink_documents_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U staylink_test -d staylink_documents_test"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+      mailpit:
+        image: axllent/mailpit:v1.27
+        ports: ["1025:1025", "8025:8025"]
+      clamav:
+        image: clamav/clamav:stable
+        ports: ["3310:3310"]
+        options: >-
+          --health-cmd "clamdcheck.sh"
+          --health-interval 10s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Configure disposable test keys and private quarantine
+        shell: bash
+        run: |
+          set -euo pipefail
+          task_mfa_key="$(openssl rand -hex 32)"
+          task_identity_key="$(openssl rand -hex 32)"
+          echo "::add-mask::$task_mfa_key"
+          echo "::add-mask::$task_identity_key"
+          echo "MFA_ENCRYPTION_KEY=$task_mfa_key" >> "$GITHUB_ENV"
+          echo "IDENTITY_DATA_KEY=$task_identity_key" >> "$GITHUB_ENV"
+          task_quarantine="$RUNNER_TEMP/staylink-document-integration-quarantine"
+          mkdir -p "$task_quarantine"
+          chmod 700 "$task_quarantine"
+          echo "STAYLINK_LOCAL_DOCUMENT_ROOT=$task_quarantine" >> "$GITHUB_ENV"
+      - run: npm ci
+      - run: npm run db:generate
+      - name: Migrate disposable PostgreSQL test database
+        run: npm run db:test:migrate
+      - name: Existing real PostgreSQL and SMTP API integration
+        env:
+          STAYLINK_DOCUMENT_UPLOAD_ENABLED: "false"
+          STAYLINK_DOCUMENT_STORE: disabled
+          STAYLINK_CLAMAV_ENABLED: "false"
+        run: npx vitest run tests/api.test.ts
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Browser upload, real ClamAV, PostgreSQL and officer MFA review
+        run: npx playwright test --config playwright.documents.config.ts
+      - name: Upload synthetic browser evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: document-integration-evidence
+          path: |
+            playwright-report/
+            test-results/
+          if-no-files-found: ignore
+          retention-days: 7

@@ -17,11 +17,12 @@ export type DocumentSubmissionReadiness = {
 export function documentSubmissionReadiness(
   capacity: "INDIVIDUAL" | "COMPANY",
   documents: readonly DocumentStatusRecord[],
+  multipleDocuments = false,
 ): DocumentSubmissionReadiness {
   const blockingCategories: SupportingDocumentCategory[] = [];
   // Never silently ignore an uploaded document that is outside the checklist
   // for this applicant capacity (for example a company letter on an individual draft).
-  const checklist = documentChecklistRows(capacity, documents);
+  const checklist = documentChecklistRows(capacity, documents, multipleDocuments);
   const allowedCategories = new Set(checklist.map((row) => row.category));
   const unexpectedActive = documents.some((document) =>
     !document.supersededAt && !allowedCategories.has(document.category));
@@ -30,11 +31,11 @@ export function documentSubmissionReadiness(
     // Optional documents may be absent, but an uploaded unsafe or rejected
     // optional document must never be silently accepted at submission.
     if (row.applicability === "IF_AVAILABLE" && row.state === "MISSING") continue;
-    // Exactly one active version per category is allowed. Older versions must
-    // be superseded; otherwise a clean newest file could mask an unsafe one.
+    // Legacy snapshots still require one active version. Collection snapshots
+    // inspect every active attachment through the aggregate category state.
     const active = documents.filter((d) => d.category === row.category && !d.supersededAt);
     const invalidVersions = active.some((d) => !Number.isSafeInteger(d.version) || d.version < 1);
-    if (invalidVersions || active.length > 1) {
+    if (invalidVersions || (!multipleDocuments && active.length > 1)) {
       blockingCategories.push(row.category as SupportingDocumentCategory);
       continue;
     }

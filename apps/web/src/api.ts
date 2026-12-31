@@ -33,14 +33,16 @@ export function api(path: string, method = "GET", body?: unknown) {
 }
 
 async function request(path: string, method: string, body?: unknown) {
+  const file = typeof File !== "undefined" && body instanceof File ? body : null;
   const r = await fetch(`/api${path}`, {
     method,
     credentials: "same-origin",
     headers: {
-      ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+      ...(file ? { "Content-Type": "application/octet-stream", "X-File-Name": encodeURIComponent(file.name), "X-File-Type": file.type }
+        : body !== undefined ? { "Content-Type": "application/json" } : {}),
       ...(method !== "GET" ? { "X-CSRF-Token": csrf } : {}),
     },
-    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    ...(body !== undefined ? { body: file ?? JSON.stringify(body) } : {}),
   });
   const data = await r.json();
   if (!r.ok)

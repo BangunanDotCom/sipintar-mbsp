@@ -7,6 +7,7 @@ type ReadinessResponse = {
   draftId: string;
   ready: boolean;
   submissionEnabled: boolean;
+  demoSubmissionEnabled?: boolean;
   guidance: {
     headline: string;
     message: string;
@@ -43,7 +44,9 @@ export function DraftDocumentReadiness({ draftId, userId }: { draftId: string; u
       ) : (
         <div aria-live="polite">
           <h3>{q.data.guidance.headline}</h3>
-          <p>{q.data.guidance.message}</p>
+          <p>{q.data.demoSubmissionEnabled && q.data.ready
+            ? "Dokumen memenuhi semakan awal. Teruskan ke bahagian Hantar Permohonan — DEMO TEMPATAN di bawah. Pengesahan pegawai masih diperlukan."
+            : q.data.guidance.message}</p>
           {q.data.guidance.integrityWarning && (
             <p role="alert">{q.data.guidance.integrityWarning}</p>
           )}
