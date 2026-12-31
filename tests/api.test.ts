@@ -349,6 +349,43 @@ describe("authentication, real PostgreSQL and test SMTP", () => {
     expect(() => decrypt(encrypted.slice(0, -2) + "ff")).toThrow();
   });
 });
+
+describe("pemangkuan daerah dan tetapan paparan sebenar", () => {
+  it("memberi kuasa sementara pada SPT, mengekalkan SPU dan menarik kuasa apabila tamat", async () => {
+    const director = await actor("PENGARAH_OPERASI");
+    const temporaryPpsk = await actor("PPSK", "SPU");
+    const now = new Date();
+    const from = new Date(now.getTime() - 86_400_000).toISOString().slice(0, 10);
+    const until = new Date(now.getTime() + 86_400_000).toISOString().slice(0, 10);
+    const body = { userId: temporaryPpsk.id, roleId: "PPSK", districtId: "SPT", from, until,
+      reason: "DATA UJIAN memangku PPSK daerah SPT" };
+    expect((await request(temporaryPpsk, "/api/areas", "POST", { name: `DATA UJIAN SPT ${randomUUID()}`, districtId: "SPT" })).statusCode).toBe(403);
+    expect((await request(temporaryPpsk, "/api/system/acting", "POST", body)).statusCode).toBe(403);
+    expect((await request(director, "/api/system/acting", "POST", { ...body, userId: director.id })).statusCode).toBe(403);
+    const created = await request(director, "/api/system/acting", "POST", body);
+    expect(created.statusCode).toBe(201);
+    expect((await request(director, "/api/system/acting", "POST", body)).statusCode).toBe(409);
+    expect((await request(temporaryPpsk, "/api/areas", "POST", { name: `DATA UJIAN SPT ${randomUUID()}`, districtId: "SPT" })).statusCode).toBe(200);
+    expect((await request(temporaryPpsk, "/api/areas", "POST", { name: `DATA UJIAN SPU ${randomUUID()}`, districtId: "SPU" })).statusCode).toBe(200);
+    expect((await request(temporaryPpsk, "/api/areas", "POST", { name: `DATA UJIAN SPS ${randomUUID()}`, districtId: "SPS" })).statusCode).toBe(403);
+    expect((await request(director, `/api/system/acting/${created.json().id}/end`, "POST", { reason: "DATA UJIAN pelantikan ditamatkan awal" })).statusCode).toBe(200);
+    expect((await request(temporaryPpsk, "/api/areas", "POST", { name: `DATA UJIAN SPT ${randomUUID()}`, districtId: "SPT" })).statusCode).toBe(401);
+    const fresh = await actor("PPSK", "SPU");
+    expect((await request(fresh, "/api/areas", "POST", { name: `DATA UJIAN SPT ${randomUUID()}`, districtId: "SPT" })).statusCode).toBe(403);
+  });
+  it("tidak mengubah kuasa melalui tetapan paparan pegawai", async () => {
+    const director = await actor("PENGARAH_OPERASI");
+    expect((await request(director, `/api/system/visibility/${pic.id}`, "POST", {
+      field: "areas", visible: false, reason: "DATA UJIAN sembunyikan menu kawasan",
+    })).statusCode).toBe(200);
+    expect((await request(pic, "/api/system/my-visibility")).json().areas).toBe(false);
+    expect((await request(pic, "/api/areas")).statusCode).toBe(200);
+    expect((await request(director, `/api/system/visibility/${director.id}`, "POST", {
+      field: "areas", visible: false, reason: "DATA UJIAN cuba hadkan Pengarah",
+    })).statusCode).toBe(403);
+    expect((await request(director, "/api/system/my-visibility")).json()).toEqual({});
+  });
+});
 describe("companies, IDOR and secure document storage", () => {
   it("creates a company with unverified representative", async () => {
     const r = await request(applicant, "/api/companies", "POST", {

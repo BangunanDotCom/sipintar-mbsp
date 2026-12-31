@@ -3,6 +3,7 @@ import { premiseFloorRoutes } from "./premise-floors.js";
 import { applicationDocumentRoutes } from "./application-documents.js";
 import { delegationLimitMiB, validateDelegationPdf, UPLOAD_CATEGORIES, uploadLimitMiB, uploadPolicyKey, uploadCategoryForKey } from "./upload-policy.js";
 import { applicationDraftRoutes } from "./application-drafts.js";
+import { systemSettingsRoutes } from "./system-settings.js";
 import argon2 from "argon2";
 import { protectIdentification } from "./identity.js";
 import { identificationSchema } from "../../../packages/shared/src/index.js";
@@ -33,9 +34,10 @@ const roleSchema = z.enum(
   Object.keys(roles) as [keyof typeof roles, ...(keyof typeof roles)[]],
 );
 const scopedDistricts = (s: any) =>
-  s.assignments.some((a: any) => !a.districtId)
+  s.activeRole === "PENGARAH_OPERASI" ||
+  (s.activeRole === "PENTADBIR_OPERASI" && s.assignments.some((a: any) => !a.districtId))
     ? undefined
-    : s.assignments.map((a: any) => a.districtId);
+    : s.assignments.map((a: any) => a.districtId).filter(Boolean);
 async function ownCompany(req: any, companyId: string) {
   const s = await authorize(req, "companies");
   const representative = await db.companyRepresentative.findUnique({
@@ -46,6 +48,7 @@ async function ownCompany(req: any, companyId: string) {
   return s;
 }
 export async function routes(app: FastifyInstance) {
+  await systemSettingsRoutes(app);
   await companyInvitationRoutes(app);
   await applicationDraftRoutes(app);
   await premisesRoutes(app);
@@ -379,6 +382,10 @@ export async function routes(app: FastifyInstance) {
       .parse(req.body);
     if (["PEMOHON", "WAKIL_SYARIKAT"].includes(b.roleId))
       fail(400, "Pilih peranan pegawai.");
+    if (["PIC_KAWASAN", "PPSK", "ARKITEK_KAWASAN"].includes(b.roleId) && !b.districtId)
+      fail(400, "Daerah wajib bagi jawatan kawasan.");
+    if (b.roleId === "PENGARAH_OPERASI" && b.districtId)
+      fail(400, "Pengarah Bangunan mempunyai skop semua daerah.");
     if (b.endsAt && new Date(b.endsAt) <= new Date(b.startsAt || Date.now()))
       fail(400, "Julat pelantikan tidak sah.");
     if (!(await db.department.findUnique({ where: { id: b.departmentId } })))
@@ -460,6 +467,10 @@ export async function routes(app: FastifyInstance) {
       ["PEMOHON", "WAKIL_SYARIKAT"].includes(b.roleId)
     )
       fail(400, "Pelantikan pegawai sahaja.");
+    if (["PIC_KAWASAN", "PPSK", "ARKITEK_KAWASAN"].includes(b.roleId) && !b.districtId)
+      fail(400, "Daerah wajib bagi jawatan kawasan.");
+    if (b.roleId === "PENGARAH_OPERASI" && b.districtId)
+      fail(400, "Pengarah Bangunan mempunyai skop semua daerah.");
     if (b.endsAt && new Date(b.endsAt) <= new Date(b.startsAt))
       fail(400, "Julat tarikh tidak sah.");
     if (!(await db.department.findUnique({ where: { id: b.departmentId } })))
@@ -529,7 +540,7 @@ export async function routes(app: FastifyInstance) {
           (a) =>
             a.roleId === "PIC_KAWASAN" &&
             isCurrent(a) &&
-            (!districts || !a.districtId || districts.includes(a.districtId)),
+            !!a.districtId && (!districts || districts.includes(a.districtId)),
         ),
       )
       .map((u) => ({
@@ -703,7 +714,7 @@ export async function routes(app: FastifyInstance) {
   });
   app.get("/api/audit", async (req) => {
     const s = await session(req);
-    if (s.activeRole === "PENTADBIR_ICT") {
+    if (s.activeRole === "PENTADBIR_ICT" || s.activeRole === "PENGARAH_OPERASI") {
       await authorize(req, "audit.all");
       await audit(s.userId, s.activeRole, "AUDIT_READ");
       return db.auditLog.findMany({

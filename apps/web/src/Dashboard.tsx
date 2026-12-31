@@ -30,6 +30,7 @@ import {
 } from "../../../packages/shared/src/index";
 import { Notice, Loading } from "./main";
 import { DraftList } from "./ApplicationDraft";
+import SystemSettings from "./SystemSettings";
 type Field = {
   name: string;
   label: string;
@@ -242,6 +243,11 @@ export default function Dashboard() {
     queryFn: () => api("/dashboard"),
     enabled: !!me?.activeRole && !me?.mfaRequired && me?.user?.emailVerified,
   });
+  const myVisibility = useQuery<Record<string, boolean>>({
+    queryKey: ["system", "my-visibility", me?.activeRole],
+    queryFn: () => api("/system/my-visibility"),
+    enabled: !!me?.activeRole && !me?.mfaRequired && me?.user?.emailVerified,
+  });
   if (meQuery.isPending) return <Loading />;
   if (meQuery.isError)
     return (
@@ -260,6 +266,7 @@ export default function Dashboard() {
     ["notifications", "Notifikasi", Bell, true],
     ["users", "Pengguna & pelantikan", Users, actions.includes("users.manage")],
     ["areas", "Kawasan & penugasan", MapPin, actions.includes("areas.read")],
+    ["settings", "Tetapan Sistem", Settings, actions.includes("areas.read") || actions.includes("view.manage") || actions.includes("roles.delegate")],
     [
       "templates",
       "Pengurusan templat",
@@ -328,7 +335,7 @@ export default function Dashboard() {
         )}
         <nav>
           {menus
-            .filter((x) => x[3])
+            .filter((x) => x[3] && (me.activeRole === "PENGARAH_OPERASI" || myVisibility.data?.[String(x[0])] !== false))
             .map(([key, label, Icon]: any) => (
               <button
                 key={key}
@@ -727,6 +734,7 @@ export default function Dashboard() {
             {tab === "companies" && <Companies />}
             {tab === "users" && <UsersPanel />}
             {tab === "areas" && <Areas actions={actions} />}
+            {tab === "settings" && <SystemSettings actions={actions} />}
             {tab === "templates" && <Templates />}
             {tab === "config" && (
               <Config
